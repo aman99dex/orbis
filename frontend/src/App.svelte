@@ -37,7 +37,7 @@
   let current = $state<string | null>(null) // the open document; null is Home
   let doc = $state<api.Doc | null>(null)
   // Editor, or Draw for a drawing, which takes no pasted images
-  let editor = $state<Pick<Editor, 'flush' | 'sync' | 'unsaved' | 'conflicted'> & Partial<Pick<Editor, 'addImages'>>>()
+  let editor = $state<Pick<Editor, 'flush' | 'sync' | 'unsaved' | 'conflicted'> & Partial<Pick<Editor, 'addImages' | 'goto'>>>()
   let sidebar = $state<Sidebar>()
   let mode = $state<Mode>('view')
   let presenting = $state(false)
@@ -180,7 +180,7 @@
   async function openAt(path: string, line: number) {
     await open(path, { m: 'edit' })
     await tick()
-    if (current === path && mode === 'edit') editor?.goto(line)
+    if (current === path && mode === 'edit') editor?.goto?.(line)
   }
 
   async function present() {

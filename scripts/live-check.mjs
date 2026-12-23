@@ -147,16 +147,19 @@ try {
   await part('html', async () => {
     await jump('page'); await crumb('Projects/page.html'); await sleep(800)
     const ctx = () => contexts.filter((c) => c.origin === '://' || c.origin.includes('vault') || c.origin === 'null').pop()
-    await wheel('.stage iframe', 3000, 5)
     await shot('html')
     const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()
     const frame = targets.find((t) => t.type === 'iframe' && t.url.includes('vault'))
-    let r
+    let r, f
     const code = `JSON.stringify([getComputedStyle(document.querySelector('h1')).color, scrollY + innerHeight >= document.documentElement.scrollHeight - 2])`
-    if (frame) {
-      const f = new WebSocket(frame.webSocketDebuggerUrl); await new Promise((r) => f.addEventListener('open', r))
-      r = await new Promise((r) => { f.addEventListener('message', (m) => r(JSON.parse(m.data))); f.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: code } })) }); f.close()
-    } else r = await send('Runtime.evaluate', { expression: code, contextId: ctx()?.id })
+    if (frame) { f = new WebSocket(frame.webSocketDebuggerUrl); await new Promise((r) => f.addEventListener('open', r)) }
+    await until(async () => {
+      await wheel('.stage iframe', 3000, 5)
+      r = f ? await new Promise((r) => { f.addEventListener('message', (m) => r(JSON.parse(m.data)), { once: true }); f.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: code } })) })
+        : await send('Runtime.evaluate', { expression: code, contextId: ctx()?.id })
+      return r?.result?.result?.value?.endsWith('true]')
+    }, 12000)
+    f?.close()
     check('an HTML page loads its stylesheet and scrolls to its end', r?.result?.result?.value === '["rgb(1, 2, 3)",true]', JSON.stringify(r?.result?.result?.value ?? r))
   })
 
@@ -194,6 +197,50 @@ try {
     check('two agents writing one note at once lose nothing', lines.size === 60, `${lines.size} of 60`)
   })
 
+  await part('drawing', async () => {
+    await mcp.call('orbis_write', { path: 'flow.excalidraw', content: JSON.stringify({ type: 'excalidraw', elements: [
+      { type: 'rectangle', id: 'a', x: 0, y: 0, width: 160, height: 60, label: { text: 'Start' } }, { type: 'ellipse', id: 'b', x: 260, y: 0, width: 160, height: 60 },
+      { type: 'arrow', x: 160, y: 30, width: 100, height: 0, start: { id: 'a' }, end: { id: 'b' } }] }), title: 'Flow chart', summary: 'A drawing' })
+    await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Flow chart')`))
+    await jump('Flow chart')
+    check('a drawing written by an agent opens on the canvas', (await crumb('flow.excalidraw')) && await until(() => js(`return !!document.querySelector('.excalidraw canvas.interactive')`), 20000)); await sleep(800)
+    const box = await js(`const r = document.querySelector('.excalidraw canvas.interactive').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height * 0.75]`)
+    await mouse('mouseMoved', ...box); await key('r', 'KeyR'); await sleep(200)
+    await mouse('mousePressed', ...box, { button: 'left', clickCount: 1 })
+    for (let i = 1; i <= 5; i++) await mouse('mouseMoved', box[0] + i * 20, box[1] + i * 10, { button: 'left', buttons: 1 })
+    await mouse('mouseReleased', box[0] + 100, box[1] + 50, { button: 'left', clickCount: 1 })
+    check('drawing a shape saves the file', await until(() => JSON.parse(disk('flow.excalidraw')).elements.filter((e) => !e.isDeleted).length === 5, 8000), JSON.parse(disk('flow.excalidraw')).elements.map((e) => e.type).join())
+    await shot('drawing')
+  })
+
+  await part('find, tags and tasks', async () => {
+    writeFileSync(join(A, 'Zoo.md'), '---\ntags: animals\n---\n# Zoo\n\nThe zebra sleeps.\n\n- [ ] feed the zebra due: 2020-01-02\n')
+    await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Zoo')`))
+    await key('f', 'KeyF', 10); await until(() => js(`return document.activeElement?.getAttribute('aria-label') === 'Find'`))
+    await type('zebra'); await until(() => js(`return document.querySelectorAll('.pane.find mark').length === 2`))
+    await click(btn('Replace', `document.querySelector('.stage')`)); await click(`document.querySelector('[aria-label="Replace with"]')`); await type('okapi')
+    await until(() => js(`return document.querySelectorAll('.pane.find ins').length === 2`)); await click(`document.querySelector('.pane.find .apply')`)
+    check('replace changes the notes', await until(() => !disk('Zoo.md').includes('zebra') && disk('Zoo.md').includes('feed the okapi')), disk('Zoo.md'))
+    await shot('replace'); await click(btn('Undo this replace'))
+    check('and can be undone', await until(() => disk('Zoo.md').includes('feed the zebra')))
+    await click(btn('Tags', `document.querySelector('.stage')`))
+    await click(`[...document.querySelectorAll('.tags .all button')].find(b => b.textContent.startsWith('#animals'))`)
+    await js(`const i = document.querySelector('[aria-label="New name for the tag"]'); i.focus(); i.select()`); await type('beasts'); await key('Enter', 'Enter', 0, 13)
+    check('renaming a tag edits the note', await until(() => disk('Zoo.md').includes('beasts')), disk('Zoo.md').slice(0, 60))
+    await click(btn('Tasks', `document.querySelector('.stage')`))
+    await click(`[...document.querySelectorAll('.pane.tasks li')].find(l => l.textContent.includes('feed the zebra')).querySelector('input[type=checkbox]')`)
+    check('ticking in the task list edits the note', await until(() => disk('Zoo.md').includes('- [x] feed the zebra')))
+  })
+
+  await part('pdf', async () => {
+    const body = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+      '<< /Length 48 >>\nstream\nBT /F1 18 Tf 20 100 Td (Xylophone invoice) Tj ET\nendstream', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
+    let pdf = '%PDF-1.4\n'; const at = body.map((o, i) => { const p = pdf.length; pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; return p })
+    const x = pdf.length; pdf += `xref\n0 6\n0000000000 65535 f \n${at.map((p) => String(p).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`
+    writeFileSync(join(A, 'scan.pdf'), pdf); writeFileSync(join(A, 'broken.pdf'), '%PDF-1.4\nnot really')
+    check('text inside a PDF is found', await until(async () => (await mcp.call('orbis_search', { query: 'xylophone' })).includes('scan.pdf'), 20000))
+  })
+
   await part('locked', async () => {
     chmodSync(join(A, 'Projects/Deep/locked.md'), 0o444)
     await jump('Locked'); if (!(await crumb('Projects/Deep/locked.md'))) throw new Error('Locked did not open')
@@ -209,7 +256,7 @@ try {
   // The page tries every way it knows to call the app; docs in the file itself.
   await part('hostile page', async () => {
     writeFileSync(join(A, 'Projects/hostile.html'), readFileSync(new URL('../src-tauri/tests/hostile.html', import.meta.url)))
-    await until(() => js(`return !!document.querySelector('[role=tree]') && (window.__said = [], onmessage = (e) => e.data?.hostile && window.__said.push(e.data.hostile + ': ' + e.data.value), true)`))
+    await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Hostile page') && (window.__said = [], onmessage = (e) => e.data?.hostile && window.__said.push(e.data.hostile + ': ' + e.data.value), true)`))
     await jump('Hostile page'); if (!(await crumb('Projects/hostile.html'))) throw new Error('it did not open')
     const ran = await until(() => js(`return window.__said.some((s) => s.startsWith('done'))`), 30000)
     await sleep(2500); await shot('hostile')
