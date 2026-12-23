@@ -68,17 +68,30 @@
   const outsideChange = Annotation.define<boolean>()
 
   const isNote = /\.(md|markdown)$/i.test(path)
-  let words = $state(0)
+  let counts = $state.raw({ words: 0, chars: 0, picked: false })
+  let counting: ReturnType<typeof setTimeout>
   let outline = $state.raw<Heading[]>([])
   let preview = $state<HTMLElement>()
   let html = $state('')
   let later: ReturnType<typeof setTimeout>
 
+  // Words and characters of the text below the frontmatter, or of what is selected in it.
+  function count(text = view.state.doc.toString(), body = stripFrontmatter(text)) {
+    const front = text.length - body.length, ranges = view.state.selection.ranges.filter((r) => !r.empty)
+    const part = ranges.length ? ranges.map((r) => text.slice(Math.max(r.from, front), Math.max(r.to, front))).join('\n') : body
+    counts = {
+      words: part.match(/[\p{L}\p{N}]+(?:['’_-][\p{L}\p{N}]+)*/gu)?.length ?? 0,
+      chars: part.length - (part.match(/[\n\uDC00-\uDFFF]/g)?.length ?? 0), // line breaks don't count, an emoji counts once
+      picked: ranges.length > 0,
+    }
+  }
+  const many = (n: number, what: string) => `${n.toLocaleString('en-US')} ${what}${n === 1 ? '' : 's'}`
+
   // Outline, word count and preview are worked out after typing pauses, not on each key.
   function summarise() {
     if (!view) return
     const text = view.state.doc.toString(), body = stripFrontmatter(text)
-    words = body.match(/[\p{L}\p{N}]+(?:['’_-][\p{L}\p{N}]+)*/gu)?.length ?? 0
+    count(text, body)
     if (!isNote) return
     outline = headings(body)
     html = split ? render(body, true) : ''
@@ -277,6 +290,8 @@
         basicSetup,
         syntaxHighlighting(orbisHighlight),
         EditorView.lineWrapping,
+        // The system's spell checker, for writing only; CodeMirror turns it off by default.
+        /\.(md|markdown|txt)$/.test(p) ? EditorView.contentAttributes.of({ spellcheck: 'true', autocorrect: 'off', autocapitalize: 'off' }) : [],
         // markdown() is also what makes Enter continue lists and task lists.
         md ? [
           markdown({ base: markdownLanguage, codeLanguages: languages, extensions: orbisSyntax }),
@@ -286,6 +301,7 @@
         keymap.of([{ key: 'Mod-s', run: () => { flush(); return true } }]),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) { clearTimeout(later); later = setTimeout(summarise, 300) }
+          else if (u.selectionSet && (counts.picked || !u.state.selection.main.empty)) { clearTimeout(counting); counting = setTimeout(count, 200) }
           if (!u.docChanged || u.transactions.some((tr) => tr.annotation(outsideChange))) return
           status = 'unsaved'
           clearTimeout(timer)
@@ -314,7 +330,7 @@
     view.focus()
     summarise()
     // App flushes before it switches away, so nothing is left to save here.
-    return () => { clearTimeout(timer); clearTimeout(later); view.destroy() }
+    return () => { clearTimeout(timer); clearTimeout(later); clearTimeout(counting); view.destroy() }
   })
 </script>
 
@@ -337,7 +353,7 @@
     {/if}
     <Outline items={outline} onjump={jump} />
   </div>
-  <div class="status"><span class="words">{words} {words === 1 ? 'word' : 'words'}</span><span aria-live="polite">{status === 'saved' ? 'Saved' : status === 'saving' ? 'Saving…' : 'Unsaved'}</span></div>
+  <div class="status"><span class="words">{many(counts.words, 'word')}</span><span class="more">{many(counts.chars, 'character')}{counts.picked ? ' selected' : counts.words ? ` · ${Math.ceil(counts.words / 230)} min read` : ''}</span><span aria-live="polite">{status === 'saved' ? 'Saved' : status === 'saving' ? 'Saving…' : 'Unsaved'}</span></div>
 </div>
 
 <style>
@@ -346,7 +362,8 @@
   .panes.split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .host { min-height: 0; }
   .preview { overflow: auto; border-left: 1px solid var(--line); position: relative; }
-  .words { margin-right: 10px; }
+  .words, .more { margin-right: 10px; }
+  @media (max-width: 900px) { .more { display: none; } }
   .conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; background: var(--sheet-2); border-bottom: 1px solid var(--line); font-weight: 600; }
   .conflict span { flex: 1; min-width: 20ch; }
   .conflict button { border: 1.5px solid var(--line); background: var(--sheet); }

@@ -5,6 +5,7 @@ import { type EditorState, Prec, StateField, type Text } from '@codemirror/state
 import { Decoration, type DecorationSet, EditorView, keymap, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view'
 import { frontmatterLength } from './changes'
 import { draw, maths, watch } from './enhance'
+import { noSpell } from './live'
 import { fixRefs, render } from './md'
 
 type Kind = 'math' | 'mermaid' | 'table'
@@ -102,8 +103,13 @@ class Drawn extends WidgetType {
 }
 
 function blockSet(s: EditorState, blocks: Block[], path: string): DecorationSet {
-  return Decoration.set(blocks.filter((b) => !touched(s, b.from, b.to))
-    .map((b) => Decoration.replace({ widget: new Drawn(b.kind, b.source, path), block: true }).range(b.from, b.to)))
+  const out = []
+  for (const b of blocks) {
+    if (!touched(s, b.from, b.to)) out.push(Decoration.replace({ widget: new Drawn(b.kind, b.source, path), block: true }).range(b.from, b.to))
+    // Open for editing: TeX and diagram source are not prose.
+    else if (b.kind !== 'table') for (let at = b.from; at <= b.to; at = s.doc.lineAt(at).to + 1) out.push(Decoration.line({ attributes: noSpell }).range(at))
+  }
+  return Decoration.set(out)
 }
 
 function inlineSet(view: EditorView, blocks: Block[], path: string): DecorationSet {
@@ -118,7 +124,7 @@ function inlineSet(view: EditorView, blocks: Block[], path: string): DecorationS
         let code = false
         for (let n: { name: string; parent: any } | null = syntaxTree(state).resolveInner(a, 1); n; n = n.parent)
           if (/^(FencedCode|CodeBlock|InlineCode|URL)$/.test(n.name)) code = true
-        if (!code && !touched(state, a, b)) out.push(Decoration.replace({ widget: new Drawn('inline', (m[1] ?? m[2]).trim(), path) }).range(a, b))
+        if (!code) out.push((touched(state, a, b) ? Decoration.mark({ attributes: noSpell }) : Decoration.replace({ widget: new Drawn('inline', (m[1] ?? m[2]).trim(), path) })).range(a, b))
       }
     }
   }
