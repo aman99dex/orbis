@@ -35,8 +35,15 @@ Order follows SPEC.md build order. Each task: tests green (`go test ./...`) befo
 
 ## 0.2: Rust rewrite and beyond
 - [x] Rust + Tauri port, Linux, new design and logo, open any folder, agent changes to review, 12 MCP tools with editing
-- [ ] Writing: live formatting, `/` menu, tables, maths, diagrams, code colours, side by side
-- [ ] Drawing: Excalidraw files and embeds
-- [ ] Presenting: presenter window, laser, pen, themes, PDF/HTML export
-- [ ] Properties, table/board views, backlinks, rename keeps links, daily notes, templates
+- [x] Writing: live formatting, `/` menu, tables, maths, diagrams, code colours, side by side, pasted pictures and tables
+- [x] Drawing: Excalidraw files and embeds
+- [x] Presenting: presenter window, laser, pen, themes, PDF/HTML export
+- [x] Properties, table/board/calendar views, backlinks, rename keeps links, daily notes, templates
+- [x] Find and replace, tags and tasks pages, search inside PDFs
+- [x] Quick capture from a global shortcut
+- [x] Import from Notion and Obsidian; agent skill
+- [x] Four fresh reviews (interface, security, data safety, first use), findings fixed
 - [ ] Release 0.2.0 (tag) after Aman has tried it
+- [ ] Use it by hand on a Mac and on Linux (only automatic checks so far)
+- [ ] By hand: drop files on the window, a real second screen, print and save dialogs, the capture shortcut, a real Notion export
+- [ ] Signed installers (needs paid certificates)

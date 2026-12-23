@@ -22,8 +22,13 @@ User stories:
 | `mcp` | `orbis mcp` stdio server exposing search/read/write/neighbors/list/import | index, vault |
 | `ui-shell` | App window: sidebar tree, search, viewers (md/html/pdf/image/text), MD/HTML editor | index, vault |
 | `graph` | Graph view, filters, focus N hops | index, ui-shell |
-| `slides` | Present MD as slides, HTML full-screen | ui-shell |
-| `portability` | Zip export/import, reindex after import | vault, index |
+| `slides` | Present MD as slides (themes, laser, pen, speaker notes, second-screen presenter window), HTML full-screen, PDF and HTML export | ui-shell |
+| `writing` | Live formatting, `/` menu, tables, maths, diagrams, code colours, side by side, daily notes, templates | ui-shell |
+| `drawing` | Excalidraw files (`.excalidraw`, Obsidian's `.excalidraw.md`), shown inside notes | ui-shell |
+| `views` | `.view.json` files: table, board and calendar over notes' properties; Tags and Tasks pages | index, ui-shell |
+| `find` | Find and replace in all notes with preview and undo; rename and merge tags | vault |
+| `capture` | Small window from a global shortcut that adds a line to today's note | ui-shell |
+| `portability` | Zip export/import, reindex after import; bring in a Notion export or a folder of notes | vault, index |
 | `memory-bridge` | Optional forward to Agentic_Memory (`orbis_recall`) when configured | mcp |
 | `release` | CI builds: Windows installer + `.exe`, macOS universal `.app`/`.dmg`, Linux AppImage + `.deb` | all |
 
@@ -40,7 +45,8 @@ Build order: `vault → index → mcp` (dogfood with Claude Code from here) `→
 | Watcher | `notify` | |
 | Frontend | Svelte 5 + TypeScript + Vite | Compiles small |
 | Editor | CodeMirror 6 | MD + HTML modes |
-| MD render | markdown-it | |
+| MD render | markdown-it, KaTeX (maths), Mermaid (diagrams) | Loaded only when a note needs them |
+| Drawing | Excalidraw (React) | Loaded only when a drawing is open |
 | Graph | sigma.js + graphology (WebGL) | Stays smooth at 10k nodes |
 | PDF / images | Native webview; pdf.js on Linux, where the webview has no viewer | |
 
@@ -56,6 +62,8 @@ Build order: `vault → index → mcp` (dogfood with Claude Code from here) `→
   files/      anything else
   .orbis/meta/<relpath>.json  cards for non-MD files (included in zip)
   .orbis/index.db             SQLite cache (excluded from zip, rebuilt on demand)
+  .orbis/history/<relpath>/   earlier versions of a file, for undo and restore
+  .orbis/agent/<relpath>.json agent changes waiting for review
 ```
 
 Subfolders inside each type folder are free-form. Grouping across types uses the `project:` field.
@@ -84,9 +92,15 @@ Links are also parsed from `[[wikilinks]]`, MD links and HTML `<a href>` to vaul
 | `orbis_search` | `query`, `type?`, `tag?`, `project?`, `limit=10` | cards (path, type, title, summary, tags, updated) |
 | `orbis_read` | `path`, `max_chars?` | text content; for PDF/image: card + absolute path |
 | `orbis_write` | `type`, `title`, `content`, `summary`, `tags?`, `project?`, `path?`, `session?` | path written |
+| `orbis_edit` | exact text, a section by heading, or a task; `revision?` | new revision |
+| `orbis_append` | `path`, text, `heading?` | new revision |
+| `orbis_update_card` | card fields and note properties | new revision |
 | `orbis_import` | `src_path`, `summary`, `tags?`, `project?` | path (copies a PDF/image/any file in) |
-| `orbis_neighbors` | `path`, `depth=1` | cards + edges |
-| `orbis_list` | `type?`, `project?`, `limit=20` (most recent first) | cards |
+| `orbis_neighbors` | `path`, `depth=1` | backlinks with their line, cards + edges |
+| `orbis_list` | `type?`, `tag?`, `project?`, `since?`, a property, or `show: tags/tasks` | cards, most recent first |
+| `orbis_move` | `path`, `new_path` | new path, notes whose links were updated |
+| `orbis_delete` | `path` | goes to the recycle bin; files still linking to it |
+| `orbis_history` | `path`, `version?`, `restore?` | saved versions |
 | `orbis_recall` | `query` | only registered when memory-bridge is configured |
 
 `orbis mcp` runs headless (no window), so agents work even when the app is closed. GUI and MCP processes share the folder; each watches it and updates the SQLite cache (WAL mode).
@@ -143,8 +157,7 @@ docs/rust-port-contract.md → commands between the UI and the shell
 
 ## Risks
 
-- **Windows GUI binary + stdio:** a GUI-subsystem `.exe` may not get usable stdin/stdout when spawned by an agent. Verify in the `mcp` slice; fallback is a tiny second binary `orbis-mcp` shipped alongside.
-- **macOS builds** need a Mac (or CI `macos-latest`); unsigned apps show a Gatekeeper warning until signing is set up.
+- **macOS and Linux windows** are built and unit-tested on GitHub but not yet used by hand; unsigned apps show a Gatekeeper warning until signing is set up.
 - **Two processes, one SQLite file:** WAL + short transactions; if contention shows up, the MCP process becomes read-only and writes files only (watcher indexes them).
 
 ## Decisions (resolved 2026-11-04)
@@ -154,7 +167,7 @@ docs/rust-port-contract.md → commands between the UI and the shell
 3. **External loads in HTML pages allowed** by default; a setting blocks them.
 4. **Unsigned v1** builds; signing later.
 5. **Graph hubs:** tags, projects and sessions are hub nodes (file → #tag), not pairwise edges, so a popular tag never creates N² edges. Neighbors treats file→hub→file as one hop and skips hubs with > 50 members.
-6. Added `gopkg.in/yaml.v3` for frontmatter.
+6. ~~Added `gopkg.in/yaml.v3` for frontmatter~~ `serde_yaml_ng` since the Rust version.
 7. **GPU stays on** (2026-11-06, Aman: "I don't care for size, I want it to work well"). WebView2's GPU process costs ~95 MB (total ~260 MB idle at 1k files); turning it off reached 187 MB but forces software WebGL for the orbit graph.
 8. **Personal repo:** `github.com/aman99dex/orbis` (not the neofloai org).
 9. **Agentic Memory works locally** (2026-11-06, Aman): besides `MEMORY_URL`, Orbis runs the `agentic-memory` CLI (PATH or `ORBIS_MEMORY_CMD`) so no server is needed; agents pass their project folder, the app shows a Memory view (briefing + recall).
