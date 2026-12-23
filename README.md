@@ -2,8 +2,8 @@
 
 # Orbis: a local-first knowledge base for you and your AI coding agents (MCP)
 
-Local-first context for humans and coding agents. One small desktop app keeps your notes, HTML pages,
-agent artifacts, PDFs and images in a plain folder, lets you read, edit and present them, shows how they
+Local-first context for humans and coding agents. One desktop app keeps your notes, drawings, HTML pages,
+PDFs and images in a plain folder, lets you write, draw, organise and present them, shows how they
 connect, and lets any MCP-capable agent (Claude Code, Claude Desktop, Cursor, Codex, …) search and write
 to the same place. Your files stay on your machine. Written in Rust with [Tauri](https://tauri.app).
 
@@ -38,6 +38,42 @@ The builds aren't code-signed, so your system warns you once.
   `APPIMAGE_EXTRACT_AND_RUN=1`.
 - A blank window on NVIDIA graphics: start with `WEBKIT_DISABLE_DMABUF_RENDERER=1`. Orbis sets this itself
   when it detects the NVIDIA driver.
+
+## What you can do with it
+
+On a Mac, read `Ctrl` as `⌘`. `Ctrl /` in the app lists every shortcut.
+
+- **Write.** Markdown that formats as you type: headings, tables, tasks, code, callouts, `$maths$` and Mermaid
+  diagrams are drawn in place, and turn back into plain text where your cursor is. Type `/` to insert something,
+  `[[` to link a note. Paste a picture and it is saved next to your notes; paste from a web page and it becomes
+  clean Markdown. The files stay ordinary `.md`.
+- **Draw.** Excalidraw is built in and works offline. Drawings are standard `.excalidraw` files; show one inside a
+  note with `![[flow.excalidraw]]`.
+- **Present.** `F5` turns any note into slides, split on `---` or on headings. Themes, columns, steps, a laser and
+  a pen, and a presenter window with your notes, the next slide and a timer. Export as PDF or as one HTML file.
+- **Organise.** Give notes properties and see a folder as a table, a board or a calendar. One list of all tasks,
+  one of all tags (rename or merge a tag everywhere). Links to a note keep working when you rename or move it, and each note
+  shows what links to it. **Orbit** (`Ctrl G`) draws the connections.
+- **Find.** `Ctrl K` jumps to any file or command. `Ctrl Shift F` finds and replaces across every note, shows each
+  change first, and can undo it. Text inside PDFs is searched too.
+- **Capture.** `Ctrl Shift Space`, from any app while Orbis is running, adds a line to today's note.
+- **Read anything.** HTML pages, PDFs, images and code open in the same window. HTML runs in a sandbox that can't
+  reach the app or your other files.
+- **Work with agents.** What an agent changes is marked in the note with its name, and you keep or undo it. If you
+  both edit at once, nothing is overwritten without asking.
+- **Undo the past.** Earlier versions of every changed file are kept on your computer.
+
+### Coming from Notion or Obsidian
+
+Choose *Bring notes in* from the settings menu.
+
+- **Obsidian:** open your vault as it is. Wikilinks, embeds, aliases, nested tags, callouts and comments work, and
+  nothing is moved or converted.
+- **Notion:** export as *Markdown & CSV* (or HTML) and pick the zip. The ids go from the names, links are fixed,
+  and database columns become properties. It all lands in a new folder.
+
+There is no account and no sync service. To use the same notes on two computers, keep the folder in Dropbox,
+OneDrive, iCloud, Syncthing or a Git repository.
 
 ## Build it yourself
 
@@ -163,13 +199,6 @@ Orbis holds your files; Agentic Memory remembers facts and past sessions. With i
 
 For the app, set the variable as a user environment variable; for agents, put it in the MCP config
 (`claude mcp add orbis -e ORBIS_MEMORY_CMD=... -- /usr/bin/orbis mcp`).
-
-## The app
-
-Sidebar by type with search (`Ctrl K`), reader for Markdown/HTML/PDF/images/text, editor with autosave
-(`Ctrl E`), card panel (what agents see), **Orbit** graph (`Ctrl G`) where the focused file sits in the
-centre and each hop is a ring, slides from Markdown split on `---` (`F5`), export/import in the footer.
-HTML pages run in a sandbox that can't reach the app. On macOS use `⌘` for `Ctrl`.
 
 ## How it stores things
 
