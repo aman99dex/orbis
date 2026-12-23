@@ -1,4 +1,4 @@
-# Orbis
+# Orbis: a local-first knowledge base for you and your AI coding agents (MCP)
 
 Local-first context for humans and coding agents. One small desktop app keeps your notes, HTML pages,
 agent artifacts, PDFs and images in a plain folder, lets you read, edit and present them, shows how they
@@ -88,3 +88,9 @@ ORBIS_BIN=build/bin/orbis.exe go test . -run TestStdioSmoke   # prove the GUI bu
 
 Spec and decisions: [SPEC.md](SPEC.md). Task log: [tasks/todo.md](tasks/todo.md).
 Releases: `git tag vX.Y.Z && git push origin vX.Y.Z` → [.github/workflows/release.yml](.github/workflows/release.yml) builds the Windows installer, portable exe and macOS app, and publishes them with fixed names so the Download links above always point at the newest.
+
+## Related projects
+
+- [Agentic_Memory](https://github.com/aman99dex/Agentic_Memory): long-term memory for AI agents and Claude Code
+- [postgres-mcp-raw](https://github.com/aman99dex/postgres-mcp-raw): Postgres MCP server in Go with no SDK
+- [Decentralised-P2P-File-Sharing](https://github.com/aman99dex/Decentralised-P2P-File-Sharing): encrypted peer-to-peer file transfer in Go
