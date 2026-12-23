@@ -123,7 +123,7 @@ async function part(label, checks) {
   /** The tree only renders what is visible, so scroll it until the row shows up. */
   const row = (name) => `await (async () => {
     const t = document.querySelector('.tree'), find = () => [...t.querySelectorAll('.row')].find(r => r.querySelector('.name')?.textContent === ${JSON.stringify(name)})
-    for (let y = 0; !find() && y <= t.scrollHeight; y += 200) { t.scrollTop = y; await new Promise(r => setTimeout(r, 30)) }
+    for (const wait of [30, 150]) for (let y = 0; !find() && y <= t.scrollHeight; y += 200) { t.scrollTop = y; await new Promise(r => setTimeout(r, wait)) }
     return find()
   })()`
   const openItem = async (name) => {

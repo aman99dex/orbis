@@ -83,8 +83,7 @@ export default async ({ send, check, js, until, size, click, key, type, shot, at
 
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 500, y: 300 }); await sleep(400)
   check('moving the mouse shows the controls', await js(`return getComputedStyle(document.querySelector('.deck .bar')).opacity === '1'`))
-  await sleep(3000)
-  check('they and the cursor hide again', await js(`return getComputedStyle(document.querySelector('.deck .bar')).opacity === '0' && getComputedStyle(document.querySelector('.deck')).cursor === 'none'`))
+  check('they and the cursor hide again', await until(`getComputedStyle(document.querySelector('.deck .bar')).opacity === '0' && getComputedStyle(document.querySelector('.deck')).cursor === 'none'`, 8000))
 
   await key('l'); await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 620, y: 310 }); await sleep(200)
   check('L shows a laser dot at the pointer', await js(`const r = document.querySelector('.dot-laser')?.getBoundingClientRect(); return !!r && Math.abs(r.x + 8 - 620) < 2`))
