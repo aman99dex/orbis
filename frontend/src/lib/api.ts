@@ -85,6 +85,10 @@ export const memoryMode = () => call<'local' | 'server' | ''>('memory_mode')
 export const memoryContext = () => call<string>('memory_context')
 export const recall = (q: string) => call<string>('recall', { q })
 export const setFullscreen = (on: boolean) => call<null>('set_fullscreen', { on })
+/** The second window of a talk. False means none opened (one screen and not `anyway`). */
+export const presenter = (open: boolean, anyway = false) => call<boolean>('presenter', { open, anyway })
+/** "" if cancelled. */
+export const exportHtml = (name: string, html: string) => call<string>('export_html', { name, html })
 
 /** URL of a vault file, served by the `vault` scheme. Slashes stay, so relative links inside HTML pages work. */
 export const vaultURL = (path: string): string =>

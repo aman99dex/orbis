@@ -163,6 +163,16 @@
     presenting = true
   }
 
+  async function exportAs(kind: 'pdf' | 'slides' | 'html') {
+    if (!current) return
+    try {
+      await open(current, { m: mode }) // the file as it is now, typed text included
+      if (!doc || editor?.unsaved()) return
+      const { exportDoc } = await import('./lib/present')
+      notice = (await exportDoc(doc, kind)) || notice
+    } catch (e) { fail(e) }
+  }
+
   // Re-read the open file after it may have changed; the editor decides what to keep.
   async function reload() {
     const p = current
@@ -363,6 +373,8 @@
     { label: 'Theme: Dark', icon: 'settings', run: () => (theme = 'dark') },
     { label: 'Show connections', icon: 'graph', hint: `${modKey} G`, run: () => setMode('orbit') },
     ...(canPresent ? [{ label: 'Present this document', icon: 'present' as const, hint: 'F5', run: present }] : []),
+    ...(doc?.card.type === 'note' && doc.text ? ([['Export as PDF', 'pdf'], ['Export slides as PDF', 'slides'], ['Export as HTML', 'html']] as const)
+      .map(([label, kind]) => ({ label, icon: 'file' as const, run: () => exportAs(kind) })) : []),
     { label: 'Connect an agent', icon: 'plus', run: () => connect?.showModal() },
     { label: 'Open today’s note', icon: 'note', hint: `${modKey} D`, run: openDaily },
     ...templates(cards).map((t) => ({ label: `New from template: ${t.path.slice('templates/'.length, -3)}`, icon: 'note' as const, run: () => openMade(() => fromTemplate(cards, t.path, sidebar?.folderForNew() ?? 'notes'), 'edit') })),
@@ -531,7 +543,7 @@
 </dialog>
 
 {#if presenting && doc}
-  <Slides {doc} onclose={() => (presenting = false)} />
+  <Slides {doc} onclose={() => { presenting = false; reload() }} />
 {/if}
 
 {#if dropping}

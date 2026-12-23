@@ -102,6 +102,8 @@ const edges = (): Edge[] => [
   { from: 'notes/long-handbook.md', to: 'notes/auth-decision.md', kind: 'link' },
 ]
 
+let view: Window | null = null
+
 export async function invoke(cmd: string, a: Record<string, any>): Promise<unknown> {
   switch (cmd) {
     case 'root': return 'mock'
@@ -224,6 +226,14 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
       write(`${brought!.folder}/Home.md`, '# Home\n\nImported.\n')
       return brought
     }
+    // The mock has "one screen"; `anyway` opens the presenter view as a browser window.
+    case 'presenter': {
+      if (!a.open) { view?.close(); view = null; return false }
+      if (!a.anyway) return false
+      view = window.open('#presenter', 'orbis-presenter', 'width=1100,height=720')
+      return !!view
+    }
+    case 'export_html': (window as any).__mock.exported = { name: a.name, html: a.html }; return `C:\\Users\\you\\${a.name}`
     default: throw `unknown command ${cmd}`
   }
 }

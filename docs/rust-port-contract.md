@@ -29,6 +29,8 @@ What the UI, the shell and the file scheme agree on.
 | `memory_context` | | string |
 | `recall` | `q` | string |
 | `set_fullscreen` | `on` | null |
+| `presenter` | `open, anyway` | bool: a second window for the talk is open. With two screens the main window goes full screen on the other one; with one, nothing opens unless `anyway`. It has no permissions and no vault files |
+| `export_html` | `name, html` | path written (native save dialog), "" if cancelled |
 
 Added for the redesign (docs/design/mockup.src.html):
 
