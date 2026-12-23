@@ -70,13 +70,8 @@ export default async ({ send, check, js, until, size, wheel, click, key, type, s
   await shot('calendar')
 
   // 2,000 notes: only what is in sight is in the page.
-  await js(`window.__mock.write('big/Table.view.json', '{"view":"table"}')`); await pause(800)
-  await open('Table.view.json big')
-  await js(`const r = [...document.querySelectorAll('.tree .row')].find(r => r.title === 'big' || r.querySelector('.name')?.textContent === 'big'); r?.scrollIntoView()`)
-  if (!(await js(`return document.querySelector('.crumb')?.dataset.path === 'big/Table.view.json'`))) {
-    await js(`window.__mock.write('All.view.json', '{"view":"table","folder":"big","sort":{"by":"title"}}')`); await pause(800)
-    await open('All.view')
-  }
+  await js(`window.__mock.write('big/Everything.view.json', '{"view":"table","sort":{"by":"title"}}')`); await pause(800)
+  await open('Everything')
   await until(`document.querySelector('td .open')`, 15000)
   const rows = await js(`return document.querySelectorAll('tbody tr').length`)
   check('2,000 notes render only the visible rows', rows < 80 && (await js(`return document.querySelector('.count').textContent`)).includes('2001'), String(rows))

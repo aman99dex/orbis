@@ -3,13 +3,14 @@
 import type MarkdownIt from 'markdown-it'
 type Md = InstanceType<typeof MarkdownIt>
 
-// Whichever starts first wins: a code fence, inline code or a comment.
-const PARTS = /(^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:^ {0,3}\2[`~]*[ \t]*$|(?![\s\S])))?)|(`+)(?:(?!\3)[^\n])+?\3|%%[\s\S]*?%%/gm
+// Whichever starts first wins: a code fence, inline code, a comment (%% or HTML, which slides
+// use for steps and notes) or the ||| between slide columns.
+const PARTS = /(^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:^ {0,3}\2[`~]*[ \t]*$|(?![\s\S])))?)|(`+)(?:(?!\3)[^\n])+?\3|%%[\s\S]*?%%|<!--[\s\S]*?-->|^\|\|\|[ \t]*$/gm
 
 /** Comments leave only their line breaks, so line numbers (checkboxes, edit marks) still hold.
  *  A `%%` with no partner is text. */
 export const hideComments = (s: string) =>
-  s.includes('%%') ? s.replace(PARTS, (m) => (m.startsWith('%%') ? m.replace(/[^\n]/g, '') : m)) : s
+  /%%|<!--|\|\|\|/.test(s) ? s.replace(PARTS, (m) => (/^(%%|<!--|\|\|\|)/.test(m) ? m.replace(/[^\n]/g, '') : m)) : s
 
 const BLOCK_ID = /(?:^|[ \t]+)\^([A-Za-z0-9-]+)[ \t]*$/
 

@@ -15,6 +15,7 @@
     "core:window:allow-is-maximized",
     "core:window:allow-close",
     "core:window:allow-destroy",
+    "core:webview:allow-print",
     "allow-root",
     "allow-cards",
     "allow-search",
