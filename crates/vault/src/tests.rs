@@ -432,6 +432,11 @@ fn rename_keeps_links_working() {
     assert_eq!(r.updated, ["notes/archive/big plan.md", "notes/hub.md", "work/w.md"]);
     assert_eq!(v.history("notes/hub.md").unwrap().len(), 1);
 
+    put("fm.md", "---\nlinks: ['[[todo.txt]]', todo.txt]\n---\n");
+    put("todo.txt", "");
+    v.rename_linked("todo.txt", "done.txt").unwrap();
+    assert_eq!(raw("fm.md"), "---\nlinks: ['[[done.txt]]', done.txt]\n---\n");
+
     // A rename must not steal another file's bare link.
     put("x/a/todo.md", "");
     put("y.md", "");

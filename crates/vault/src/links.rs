@@ -248,7 +248,9 @@ fn relink(text: &str, was: &str, src: &str, from: &str, to: &str, old: &Names, n
             let i = at + span.start + i;
             let before = text[..i].chars().next_back();
             let after = text[i + from.len()..].chars().next();
-            if matches!(before, Some(' ' | '[' | '"' | '\'' | ',')) && matches!(after, None | Some(',' | ']' | '"' | '\'' | '\r' | '\n')) {
+            // Wikilinks were dealt with above; editing one twice would mangle it.
+            let done = text[..i].ends_with("[[") || edits.iter().any(|e| e.0 < i + from.len() && i < e.1);
+            if !done && matches!(before, Some(' ' | '[' | '"' | '\'' | ',')) && matches!(after, None | Some(',' | ']' | '"' | '\'' | '\r' | '\n')) {
                 edits.push((i, i + from.len(), to.to_string()));
             }
         }

@@ -65,6 +65,10 @@ export default async ({ send, check, js, until, size, wheel, click, key, type, s
   check('a card added in a column has its value', await until(`${lane('todo')}.textContent.includes('Epsilon')`))
   await shot('board')
 
+  await click(await button('Calendar')); await pause()
+  check('the calendar shows a note on its date', await until(`[...document.querySelectorAll('.days time')].some(t => t.getAttribute('datetime') === '2026-12-24' && t.parentElement.textContent.includes('Alpha'))`))
+  await shot('calendar')
+
   // 2,000 notes: only what is in sight is in the page.
   await js(`window.__mock.write('big/Table.view.json', '{"view":"table"}')`); await pause(800)
   await open('Table.view.json big')
