@@ -197,7 +197,7 @@ async function scrolling({ send, check, js, until, size, wheel, click, key, type
   check('editor scrolls with the mouse wheel', st > 1000, `scrollTop=${st}`)
   await click([x, y])
   await type('TYPED-BY-TEST ')
-  check('typing in the editor autosaves', await until(`document.querySelector('.wrap .status')?.textContent === 'Saved' && window.__mock.read('notes/long-handbook.md').includes('TYPED-BY-TEST')`))
+  check('typing in the editor autosaves', await until(`document.querySelector('.wrap .status span:last-child')?.textContent === 'Saved' && window.__mock.read('notes/long-handbook.md').includes('TYPED-BY-TEST')`))
   await shot('editor')
 
   await click(await button('Read'))
