@@ -37,9 +37,11 @@ async function colour(code: HTMLElement, lang: string) {
   code.replaceChildren(out)
 }
 
-const dark = () => {
-  const t = document.documentElement.dataset.theme
-  return t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches
+// The page's own colours, so a diagram looks at home in every theme.
+function look(box: HTMLElement) {
+  const css = getComputedStyle(box), v = (name: string) => css.getPropertyValue(name).trim()
+  const [ink, soft, sheet, line] = [v('--ink'), v('--sheet-2'), v('--sheet'), v('--ink-2')]
+  return { background: sheet, primaryColor: soft, primaryTextColor: ink, primaryBorderColor: v('--chrome-2'), secondaryColor: sheet, tertiaryColor: sheet, lineColor: line, textColor: ink, fontSize: '15px' }
 }
 
 let drawn = 0, queue: Promise<unknown> = Promise.resolve()
@@ -48,7 +50,7 @@ let drawn = 0, queue: Promise<unknown> = Promise.resolve()
 function draw(box: HTMLElement, source: string) {
   const job = queue.then(async () => {
     const [{ default: mermaid }, { default: purify }] = await Promise.all([import('mermaid'), import('dompurify')])
-    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark() ? 'dark' : 'neutral', htmlLabels: false, fontFamily: 'sans-serif',
+    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'base', themeVariables: look(box), htmlLabels: false, fontFamily: getComputedStyle(box).fontFamily,
       secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'themeCSS', 'fontFamily', 'htmlLabels'] } as Parameters<typeof mermaid.initialize>[0])
     const id = `mermaid-${++drawn}`
     try {

@@ -327,8 +327,7 @@
     {/if}
     <Outline items={outline} onjump={jump} />
   </div>
-  <span class="words">{words} {words === 1 ? 'word' : 'words'}</span>
-  <span class="status" aria-live="polite">{status === 'saved' ? 'Saved' : status === 'saving' ? 'Saving…' : 'Unsaved'}</span>
+  <div class="status"><span class="words">{words} {words === 1 ? 'word' : 'words'}</span><span aria-live="polite">{status === 'saved' ? 'Saved' : status === 'saving' ? 'Saving…' : 'Unsaved'}</span></div>
 </div>
 
 <style>
@@ -337,7 +336,7 @@
   .panes.split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .host { min-height: 0; }
   .preview { overflow: auto; border-left: 1px solid var(--line); position: relative; }
-  .words { position: absolute; left: 16px; bottom: 10px; font-size: 13.5px; color: var(--ink-2); background: var(--sheet); padding: 1px 8px; border-radius: 99px; }
+  .words { margin-right: 10px; }
   .conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; background: var(--sheet-2); border-bottom: 1px solid var(--line); font-weight: 600; }
   .conflict span { flex: 1; min-width: 20ch; }
   .conflict button { border: 1.5px solid var(--line); background: var(--sheet); }
