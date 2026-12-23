@@ -2624,6 +2624,7 @@ name = "orbis-mcp"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "orbis-index",
  "orbis-vault",
  "rmcp",

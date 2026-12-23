@@ -132,19 +132,23 @@ args = ["mcp"]
 
 | Tool | What it does |
 |---|---|
-| `orbis_search` | Ranked full-text search → cards |
-| `orbis_list` | Recent cards, filter by type / tag / project |
-| `orbis_neighbors` | Linked files and files sharing a tag, project or session |
-| `orbis_read` | One file's card + text (PDFs/images: card + absolute path) |
+| `orbis_search` | Ranked full-text search → cards with the matching line |
+| `orbis_list` | Cards by type, tag, project, property or "changed since"; or all tags with counts; or open tasks with due dates |
+| `orbis_neighbors` | Backlinks with their line, plus files sharing a tag, project or session |
+| `orbis_read` | One file's card + text, or only its outline, one section or a line range (PDFs/images: card + absolute path) |
 | `orbis_write` | Create or replace a note/page/artifact with its card |
 | `orbis_import` | Copy a PDF, image or any file in with a card |
-| `orbis_edit` | Exact-text replacements in a file; all apply or none |
+| `orbis_edit` | Exact-text replacements, replace or insert around one section, tick a task; all apply or none |
 | `orbis_append` | Add to the end of a file, or under a heading in Markdown |
-| `orbis_update_card` | Change title, summary, tags, project or links, not the body |
-| `orbis_move` | Rename or move a file with its card; never overwrites |
+| `orbis_update_card` | Change title, summary, tags, project, links or properties, not the body |
+| `orbis_move` | Rename or move a file with its card, updating links to it; never overwrites |
 | `orbis_delete` | Move a file to the recycle bin |
 | `orbis_history` | List a file's saved versions, or restore one |
 | `orbis_recall` | Recall facts and past sessions from [Agentic Memory](https://github.com/aman99dex/Agentic_Memory), when it's set up (below) |
+
+Text files are also MCP resources (`orbis://notes/plan.md`), and there are two prompts, *Load context for this
+project* and *Save what we learned*. [docs/agent-skill/SKILL.md](docs/agent-skill/SKILL.md) is a ready skill file
+that teaches an agent to use Orbis well; *Connect an agent* in the app copies it.
 
 ## Agentic Memory (optional)
 

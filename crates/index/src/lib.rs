@@ -232,6 +232,14 @@ impl Index {
         card(&self.db(), rel)
     }
 
+    /// Every tag (lowercase) with the number of files that have it, most used first.
+    pub fn tags(&self) -> Result<Vec<(String, i64)>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT dst, count(DISTINCT src) AS n FROM edges WHERE kind = 'tag' GROUP BY dst ORDER BY n DESC, dst")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Paths of files that link to `rel`.
     pub fn backlinks(&self, rel: &str) -> Result<Vec<String>> {
         let db = self.db();
