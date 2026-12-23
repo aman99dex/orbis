@@ -515,7 +515,8 @@ impl Server {
         let rel = existing(v, &i.path)?;
         let raw = v.read_raw(&rel)?;
         let textual = is_text(&rel) || is_textual(&rel, &raw);
-        let all = String::from_utf8_lossy(&raw);
+        // A PDF or image is never turned into text.
+        let all = String::from_utf8_lossy(if textual { &raw } else { &[] });
         let body = if is_md(&rel) { &all[body_start(&all)..] } else { &all };
         let total = body.split_inclusive('\n').count();
         let outline = i.outline.unwrap_or(false);
