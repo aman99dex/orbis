@@ -123,6 +123,7 @@
     if (r.key === 'pins') return
     sel = r.key
     draft = r.folder ? r.path.slice(r.path.lastIndexOf('/') + 1) : r.name
+    before = draft
     renaming = r.key
   }
 
@@ -139,11 +140,12 @@
   }
 
   let cancelled = false
+  let before = '' // what the rename box held at first: a title may hold characters a file name can't
   function commit() {
     const name = draft.trim(), from = renaming, parent = adding
     renaming = ''
     adding = null
-    if (cancelled || !name) { cancelled = false; return }
+    if (cancelled || !name || (from && name === before.trim())) { cancelled = false; return }
     if (from.startsWith('d:')) onrenamefolder(from.slice(2), name)
     else if (from) onrename(from.slice(2), name)
     else if (parent !== null) {

@@ -85,7 +85,7 @@
   // App calls this on every way out, so what was typed is on disk first. False: it could not be saved.
   let saving: Promise<boolean> | null = null
   export function flush(): Promise<boolean> {
-    if (saving) return saving
+    if (saving) return saving.then((ok) => ok && flush()) // typed since that save began
     if (!dirty) return Promise.resolve(true)
     const card = { ...doc.card, title, summary, tags: allTags, project }
     addTag()

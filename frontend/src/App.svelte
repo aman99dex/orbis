@@ -152,10 +152,19 @@
   const fail = (e: unknown) => { error = String(e) }
 
   // Every way out of the editor goes through here, so typed text is on disk first.
-  let goneWarned = ''
+  let goneWarned = '', cardWarned = ''
   async function leave() {
-    if ((!editor || (await editor.flush())) && ((await cardPanel?.flush()) ?? true)) return true
-    if (!current || cards.some((c) => c.path === current)) return false
+    const typed = !editor || (await editor.flush())
+    if (typed && ((await cardPanel?.flush()) ?? true)) { cardWarned = ''; return true }
+    if (!current) return false
+    if (cards.some((c) => c.path === current)) {
+      if (!typed) return false
+      // A card that can't be saved (a read-only note, broken properties) must not lock you in.
+      if (cardWarned === current) { cardWarned = ''; return true }
+      cardWarned = current
+      error = `${error.replace(/\.$/, '')}. Leaving again discards what you typed in the info panel.`
+      return false
+    }
     // The file is gone, so there is nowhere to save to: warn once, then let go.
     if (goneWarned === current) return true
     goneWarned = current
@@ -349,6 +358,7 @@
     try {
       if (!(await leave())) return
       const d = await api.openDoc(path)
+      if (!d.text) throw `${path} can't be duplicated: it isn't readable text, or it is too large`
       const dir = path.slice(0, path.lastIndexOf('/') + 1), file = path.slice(dir.length)
       const ext = file.match(/\.view\.json$/i)?.[0] ?? file.slice(file.lastIndexOf('.'))
       const have = new Set(cards.map((c) => c.path.toLowerCase()))
@@ -656,7 +666,7 @@
       const by = os === 'mac'
         ? (e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey ? (e.key === '[' ? -1 : e.key === ']' ? 1 : 0) : 0)
         : (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey ? (e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0) : 0)
-      if (by && !presenting && !document.querySelector('dialog[open]') && !(e.target as HTMLElement).closest?.('.excalidraw')) {
+      if (by && !presenting && !document.querySelector('dialog[open]') && !(e.target as HTMLElement).closest?.(os === 'mac' ? '.excalidraw, .cm-editor' : '.excalidraw')) { // ⌘[ and ⌘] indent in the editor
         e.preventDefault()
         e.stopPropagation()
         go(by)

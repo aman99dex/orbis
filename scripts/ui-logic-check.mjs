@@ -32,6 +32,14 @@ assert.equal(keepEndings(mixed, 'aX\nb\nc\nd\n'), 'aX\r\nb\nc\r\nd\r\n')
 assert.equal(keepEndings(mixed, 'a\nb\nnew\nc\nd\n'), 'a\r\nb\nnew\r\nc\r\nd\r\n')
 assert.equal(keepEndings('a\rb\rc', 'a\nbX\nc\nd'), 'a\rbX\rc\rd')
 assert.equal(keepEndings('one', 'one\ntwo'), 'one\ntwo')
+for (let i = 0; i < 20000; i++) { // whatever the mixture and the edit, the lines come back as typed
+  const pick = (a) => a[Math.floor(Math.random() * a.length)]
+  const old = Array.from({ length: pick([0, 1, 3, 6, 9]) }, () => pick(['a', 'b', '']) + pick(['\n', '\r\n', '\r'])).join('') + pick(['', 'z'])
+  const plain = old.replace(/\r\n?/g, '\n'), edited = plain.split('\n')
+  assert.equal(keepEndings(old, plain), old)
+  edited.splice(pick([0, 1, 2, 5]), pick([0, 1, 2]), ...pick([[], ['x'], ['', ''], ['a', '']]))
+  assert.equal(keepEndings(old, edited.join('\n')).replace(/\r\n?/g, '\n'), edited.join('\n'))
+}
 assert.deepEqual(diffLines(['a', 'c'], ['a', 'b', 'c']), [{ start: 1, end: 2, removed: [] }])
 assert.deepEqual(diffLines(['a', 'b', 'c'], ['a', 'c']), [{ start: 1, end: 1, removed: ['b'] }])
 // Too different: give up rather than hang; far-apart edits in a long file stay cheap.

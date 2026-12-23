@@ -273,5 +273,7 @@ export function keepEndings(old: string, next: string): string {
     a += h.removed.length
     b = h.end
   }
-  return now.map((line, i) => line + (i < now.length - 1 ? (own[i] ?? most) : '')).join('')
+  const end = (i: number) => (i < now.length - 1 ? (own[i] ?? most) : '')
+  // A lone \r right before a \n would read as one line end and swallow the empty line between them.
+  return now.map((line, i) => line + (end(i) === '\r' && now[i + 1] === '' && end(i + 1) === '\n' ? '\r\n' : end(i))).join('')
 }
