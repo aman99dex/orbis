@@ -6,7 +6,7 @@
   import { buildTree, flatten, parentOf, type Row } from './tree'
   import { fileManager, modKey } from './platform'
 
-  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, onpalette, onfolder, ontheme, onexport, onimportzip, onmemory, onconnect, onbring }: {
+  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, ontheme, onexport, onimportzip, onmemory, onconnect, onbring }: {
     cards: Card[]; folders: string[]; changed: Set<string>; current: string | null
     info: FolderInfo | null; theme: string; memory: boolean
     onopen: (path: string, newTab?: boolean) => void
@@ -18,6 +18,7 @@
     onreveal: (path: string | null) => void
     onview: (kind: 'table' | 'board', folder: string) => void
     blockExternal: boolean; onblock: () => void
+    capture: string; captureNote: string; oncapture: (shortcut: string) => void
     onpalette: () => void
     onfolder: (path: string | null) => void
     ontheme: (t: string) => void
@@ -260,6 +261,12 @@
         <button role="menuitemradio" aria-checked={theme === v} onclick={pick(() => ontheme(v))}><span class="tick">{#if theme === v}<Icon name="check" />{/if}</span>{label}</button>
       {/each}
       <hr />
+      <p>Quick capture</p>
+      {#each [['CommandOrControl+Shift+Space', `${modKey} Shift Space`], ['CommandOrControl+Alt+Space', `${modKey} Alt Space`], ['Alt+Shift+N', 'Alt Shift N'], ['off', 'Off']] as [v, label] (v)}
+        <button role="menuitemradio" aria-checked={capture === v} onclick={pick(() => oncapture(v))}><span class="tick">{#if capture === v}<Icon name="check" />{/if}</span>{label}</button>
+      {/each}
+      {#if captureNote}<p class="why">{captureNote}</p>{/if}
+      <hr />
       <button role="menuitemcheckbox" aria-checked={blockExternal} onclick={pick(onblock)}><span class="tick">{#if blockExternal}<Icon name="check" />{/if}</span>Block external loads in HTML pages</button>
       <button role="menuitem" onclick={pick(onconnect)}><span class="tick"></span>Connect an agent</button>
       {#if memory}<button role="menuitem" onclick={pick(onmemory)}><span class="tick"></span>Memory</button>{/if}
@@ -325,6 +332,7 @@
   .menu .cur { font-weight: 700; }
   .menu .cur :global(.i:last-child) { margin-left: auto; }
   .menu p { margin: 4px 8px; font-size: 14px; font-weight: 700; color: var(--ink-2); }
+  .menu p.why { font-weight: 500; }
   .menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 4px; }
   .tick { display: flex; width: 17px; }
 </style>

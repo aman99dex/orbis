@@ -58,6 +58,7 @@
     "allow-bring-preview",
     "allow-bring-import",
     "allow-presenter",
-    "allow-export-html"
+    "allow-export-html",
+    "allow-set-capture-shortcut"
   ]
 }

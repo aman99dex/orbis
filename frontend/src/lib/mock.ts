@@ -189,6 +189,17 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
       .filter((p) => /\.md$/i.test(p) && (a.folder ? p.startsWith(`${a.folder}/`) : !p.startsWith('templates/')))
       .sort().map((p) => ({ path: p, title: card(p).title, updated: 0, props: props(p) }))
     case 'set_property': setProperty(a.path, a.key, a.value); return null
+    case 'set_capture_shortcut': return null
+    case 'capture_close': (window as any).__captureClosed = true; return null
+    case 'capture_append': {
+      const d = new Date(), path = `notes/daily/${d.toLocaleDateString('sv')}.md`, body = String(a.text).trim()
+      if (body) {
+        const old = files.get(path) ?? `# ${d.toLocaleDateString('sv')}\n\n`
+        write(path, `${old}${old.endsWith('\n') ? '' : '\n'}- ${d.toTimeString().slice(0, 5)} ${body.replace(/\n/g, '\n  ')}\n`)
+      }
+      ;(window as any).__captureClosed = true
+      return null
+    }
     case 'create_text': if (!files.has(a.path)) write(a.path, a.content); return null
     case 'references': {
       const stem = a.path.split('/').pop()!.replace(/\.md$/, ''), title = card(a.path).title.toLowerCase()

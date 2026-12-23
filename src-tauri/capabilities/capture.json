@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "capture",
+  "description": "The quick-capture box: it can add to today's note and close itself, nothing else. See src/capture.rs.",
+  "windows": ["capture"],
+  "permissions": ["allow-capture-append", "allow-capture-close"]
+}

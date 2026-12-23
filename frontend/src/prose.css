@@ -57,3 +57,5 @@
 .prose .tok-string, .prose .tok-number, .prose .tok-literal, .prose .tok-atom, .prose .tok-bool { color: var(--agent); }
 .prose .tok-comment { color: var(--ink-3); font-style: italic; }
 .prose .tok-meta, .prose .tok-operator, .prose .tok-punctuation, .prose .tok-propertyName { color: var(--ink-2); }
+/* Ctrl/Cmd +, - and 0. Not on slides. */
+.reader .prose, .preview .prose { zoom: var(--text-scale, 1); }

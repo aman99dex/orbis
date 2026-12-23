@@ -37,7 +37,7 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   async function posOfText(word) {
     return js(`const w = document.createTreeWalker(document.querySelector('.cm-content'), 4); let n; while ((n = w.nextNode())) { const i = n.data.indexOf(${JSON.stringify(word)}); if (i >= 0) { n.parentElement.scrollIntoView({ block: 'center' }); const r = document.createRange(); r.setStart(n, i + 1); r.setEnd(n, i + 2); const b = r.getBoundingClientRect(); return [b.x + 1, b.y + b.height / 2] } }`)
   }
-  const end = async () => { await click(await at('.cm-line:last-child')); await key('End', 2) }
+  const end = async () => { await click(await at('.cm-content .cm-line')); await key('End', 2) } // a note may end in a drawn table
   const saved = (has) => until(`window.__mock.read('notes/writing.md').includes(${JSON.stringify(has)})`)
   const option = `[...document.querySelectorAll('.cm-tooltip-autocomplete li')]`
 

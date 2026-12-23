@@ -7,6 +7,7 @@ const COMMANDS: &[&str] = &[
     "rows", "set_property", "references", "create_text", "set_block_external",
     "bring_preview", "bring_import",
     "presenter", "export_html",
+    "set_capture_shortcut", "capture_append", "capture_close",
 ];
 
 fn main() {

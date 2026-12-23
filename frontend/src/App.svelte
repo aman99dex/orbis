@@ -15,6 +15,7 @@
   import Slides from './lib/Slides.svelte'
   import Memory from './lib/Memory.svelte'
   import BringIn from './lib/BringIn.svelte'
+  import Shortcuts from './lib/Shortcuts.svelte'
   import { isMod, modKey } from './lib/platform'
   import { agentName, ago, findFile } from './lib/changes'
   import skill from '../../docs/agent-skill/SKILL.md?raw'
@@ -46,6 +47,12 @@
   let memoryMode = $state('')
   let bringIn = $state<BringIn>()
   let theme = $state(read('orbis-theme'))
+  let shortcuts = $state<Shortcuts>()
+  let focusMode = $state(false)
+  let textScale = $state(Number(read('orbis-text-scale')) || 1)
+  const resize = (step: number) => (textScale = step ? Math.min(2, Math.max(0.7, Math.round((textScale + step) * 10) / 10)) : 1)
+  let capture = $state(read('orbis-capture') || 'CommandOrControl+Shift+Space')
+  let captureNote = $state('')
 
   function read(key: string): string {
     try { return localStorage.getItem(key) || '' } catch { return '' }
@@ -59,6 +66,14 @@
     store('orbis-theme', theme)
   })
   $effect(() => store('orbis-panel', panel ? 'on' : 'off'))
+  $effect(() => {
+    document.documentElement.style.setProperty('--text-scale', String(textScale))
+    store('orbis-text-scale', String(textScale))
+  })
+  $effect(() => {
+    store('orbis-capture', capture)
+    api.setCaptureShortcut(capture === 'off' ? '' : capture).then(() => (captureNote = ''), (e) => (captureNote = String(e)))
+  })
 
   // Tabs are remembered per folder, once they have been restored.
   let restored = $state(false)
@@ -372,6 +387,11 @@
     { label: 'Theme: System', icon: 'settings', run: () => (theme = '') },
     { label: 'Theme: Light', icon: 'settings', run: () => (theme = 'light') },
     { label: 'Theme: Dark', icon: 'settings', run: () => (theme = 'dark') },
+    { label: 'Focus mode', icon: 'panel', hint: `${modKey} .`, run: () => (focusMode = !focusMode) },
+    { label: 'Larger text', icon: 'settings', hint: `${modKey} =`, run: () => resize(0.1) },
+    { label: 'Smaller text', icon: 'settings', hint: `${modKey} -`, run: () => resize(-0.1) },
+    { label: 'Normal text size', icon: 'settings', hint: `${modKey} 0`, run: () => resize(0) },
+    { label: 'Keyboard shortcuts', icon: 'settings', hint: `${modKey} /`, run: () => shortcuts?.show() },
     { label: 'Show connections', icon: 'graph', hint: `${modKey} G`, run: () => setMode('orbit') },
     ...(canPresent ? [{ label: 'Present this document', icon: 'present' as const, hint: 'F5', run: present }] : []),
     ...(doc?.card.type === 'note' && doc.text ? ([['Export as PDF', 'pdf'], ['Export slides as PDF', 'slides'], ['Export as HTML', 'html']] as const)
@@ -454,24 +474,40 @@
       else if (e.key === 'F5' && current) { e.preventDefault(); present() }
     }
     window.addEventListener('keydown', keys)
+    // Before the editor sees them: Mod+/ there would wrap the line in a comment.
+    const early = (e: KeyboardEvent) => {
+      if (!isMod(e) || e.altKey || presenting) return
+      const k = e.key.toLowerCase()
+      if (k === '/') shortcuts?.show()
+      else if (document.querySelector('dialog[open]')) return
+      else if (k === '=' || k === '+') resize(0.1)
+      else if (k === '-' || k === '_') resize(-0.1)
+      else if (k === '0') resize(0)
+      else if (k === '.') focusMode = !focusMode
+      else return
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    window.addEventListener('keydown', early, true)
     const links = (e: Event) => {
       const { updated, failed } = (e as CustomEvent<{ updated: string[]; failed: string[] }>).detail
       if (updated.length) notice = `Updated links in ${updated.length} ${updated.length === 1 ? 'note' : 'notes'}`
       if (failed.length) error = `Couldn't update the links in ${failed.join(', ')}`
     }
     window.addEventListener('orbis:links', links)
-    return () => { off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('orbis:links', links) }
+    return () => { off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('keydown', early, true); window.removeEventListener('orbis:links', links) }
   })
 
   const crumb = $derived(doc ? [...doc.card.path.split('/').slice(0, -1), doc.card.title].join(' / ') : '')
 </script>
 
-<div class="app">
+<div class="app" class:focus={focusMode}>
   <Titlebar {tabs} {current} {home} {cards} onhome={goHome} onselect={(p) => open(p)} onclose={closeTab} />
 
   <Sidebar bind:this={sidebar} {cards} {folders} {changed} {current} {info} {theme} memory={!!memoryMode}
     onopen={openFile} onnew={create} onnewfolder={createFolder} onimport={importFiles} onrename={rename} ontrash={remove}
     onreveal={reveal} onview={openView} {blockExternal} onblock={() => (blockExternal = !blockExternal)} onpalette={() => (palette = true)} onfolder={openFolder} ontheme={(t) => (theme = t)}
+    {capture} {captureNote} oncapture={(c) => (capture = c)}
     onexport={exportZip} onimportzip={importZip} onmemory={() => setMode('memory')} onconnect={() => connect?.showModal()} onbring={() => bringIn?.show()} />
 
   <main class="sheet">
@@ -519,7 +555,7 @@
         </div>
       </div>
 
-      {#if panel && doc && mode !== 'orbit' && mode !== 'memory' && !isView(doc.card.path)}
+      {#if panel && !focusMode && doc && mode !== 'orbit' && mode !== 'memory' && !isView(doc.card.path)}
         <CardPanel {doc} onopen={(p) => open(p, { m: 'view' })} onsave={(card) => change(() => api.saveCard(card))} onprop={(key, value) => change(() => api.setProperty(current!, key, value))}
           onrestore={(id) => change(() => api.restore(current!, id))} ondelete={remove} />
       {/if}
@@ -530,6 +566,8 @@
 {#if palette}
   <Palette {cards} {commands} onopen={openFile} onclose={() => (palette = false)} />
 {/if}
+
+<Shortcuts bind:this={shortcuts} {capture} />
 
 <BringIn bind:this={bringIn} onfolder={() => openFolder(null)} ondone={refresh} />
 
@@ -591,6 +629,11 @@
 
   .drop { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 20px; background: #17122b80; pointer-events: none; }
   .drop span { display: flex; align-items: center; gap: 10px; padding: 22px 30px; border: 2.5px dashed var(--agent); border-radius: 14px; background: var(--sheet); font-size: 20px; font-weight: 700; }
+
+  /* Focus mode: the page and nothing else. */
+  .app.focus { grid-template-columns: minmax(0, 1fr); }
+  .app.focus > :global(aside) { display: none; }
+  .app.focus .sheet { border-radius: 0; }
 
   @media (max-width: 900px) { .app { --side: 208px; } .panel { display: none; } }
 </style>
