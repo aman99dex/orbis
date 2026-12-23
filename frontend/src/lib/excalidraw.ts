@@ -1,5 +1,5 @@
 // The Excalidraw (React) half. Only ever loaded with a dynamic import, see scene.ts.
-import { createElement as h } from 'react'
+import { createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   CaptureUpdateAction, Excalidraw, MainMenu, convertToExcalidrawElements, exportToBlob, exportToSvg,
@@ -7,6 +7,9 @@ import {
 } from '@excalidraw/excalidraw'
 import '@excalidraw/excalidraw/index.css'
 import type { Raw } from './scene'
+
+// untyped: hoisting leaves two copies of React's types, which don't match each other
+const h = createElement as (type: any, props?: any, ...children: any[]) => any
 
 export type Scene = { elements: any[]; appState: any; files: Record<string, any> }
 
