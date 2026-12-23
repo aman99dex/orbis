@@ -6,6 +6,7 @@ const COMMANDS: &[&str] = &[
     "create_folder", "set_title", "rename", "import_paths", "version_content", "agent_changes", "keep_change", "undo_change",
     "rows", "set_property", "references", "create_text", "set_block_external",
     "bring_preview", "bring_import",
+    "set_capture_shortcut", "capture_append", "capture_close",
 ];
 
 fn main() {

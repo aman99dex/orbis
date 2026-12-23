@@ -29,6 +29,7 @@
   import Changes from './Changes.svelte'
   import Outline from './Outline.svelte'
   import { live, orbisSyntax } from './live'
+  import { drawnBlocks } from './blocks'
   import { completions } from './complete'
   import { alignOnLeave, nextCell, nextRow, prevCell } from './tables'
   import { inserting, linkImages } from './insert'
@@ -270,7 +271,7 @@
         // markdown() is also what makes Enter continue lists and task lists.
         md ? [
           markdown({ base: markdownLanguage, codeLanguages: languages, extensions: orbisSyntax }),
-          noteView, live(path, links), completions, alignOnLeave, inserting(path, onerror),
+          noteView, live(path, links), drawnBlocks(path), completions, alignOnLeave, inserting(path, onerror),
         ] : /\.(html?|svg)$/.test(p) ? htmlLanguage() : [],
         EditorView.domEventObservers({ scroll: () => follower() }),
         keymap.of([{ key: 'Mod-s', run: () => { flush(); return true } }]),
@@ -283,7 +284,7 @@
         }),
         EditorView.theme({
           '&': { height: '100%', background: 'var(--sheet)', color: 'var(--ink)' },
-          '.cm-scroller': { fontFamily: /\.(md|markdown|txt)$/.test(p) ? 'var(--read)' : 'var(--mono)', fontSize: /\.(md|markdown|txt)$/.test(p) ? '16.5px' : '14px', lineHeight: '1.65' },
+          '.cm-scroller': { fontFamily: /\.(md|markdown|txt)$/.test(p) ? 'var(--read)' : 'var(--mono)', fontSize: /\.(md|markdown|txt)$/.test(p) ? 'calc(16.5px * var(--text-scale, 1))' : '14px', lineHeight: '1.65' },
           '.cm-content': { maxWidth: '760px', margin: '0 auto', padding: '14px 8px 120px', caretColor: 'var(--agent)' },
           '.cm-gutters': { background: 'var(--sheet)', border: 'none', color: 'var(--ink-3)', fontFamily: 'var(--ui)', fontSize: '13px' },
           '.cm-activeLine, .cm-activeLineGutter': { background: 'color-mix(in srgb, var(--sheet-2) 60%, transparent)' },

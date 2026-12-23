@@ -22,6 +22,7 @@ use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use crate::capture;
 use crate::folders::{self, Folder, Saves};
 
 /// Largest text file the editor loads.
@@ -29,40 +30,40 @@ const MAX_TEXT: usize = 8 << 20;
 /// Autosaves within this long of a snapshot don't take another.
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(600);
 
-struct App {
+pub(crate) struct App {
     current: RwLock<Arc<Folder>>,
     mem: Option<Memory>,
     /// Where the remembered folders live.
     recents: PathBuf,
 }
 
-type Cmd<T> = std::result::Result<T, String>;
+pub(crate) type Cmd<T> = std::result::Result<T, String>;
 
-fn text<T>(r: Result<T>) -> Cmd<T> {
+pub(crate) fn text<T>(r: Result<T>) -> Cmd<T> {
     r.map_err(|e| format!("{e:#}"))
 }
 
 impl App {
     /// The open folder. Each command takes it once and stays on it.
-    fn folder(&self) -> Arc<Folder> {
+    pub(crate) fn folder(&self) -> Arc<Folder> {
         self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
-fn changed(handle: &AppHandle, paths: Vec<String>) {
+pub(crate) fn changed(handle: &AppHandle, paths: Vec<String>) {
     let _ = handle.emit("vault-changed", paths);
 }
 
 /// The file on disk has changed (or gone); a stale cache entry is healed by the watcher
 /// or the next start.
-fn reindex(f: &Folder, path: &str) {
+pub(crate) fn reindex(f: &Folder, path: &str) {
     let here = f.ix.v.resolve(path).is_ok_and(|p| p.is_file());
     if let Err(e) = if here { f.ix.put(path) } else { f.ix.remove(path) } {
         eprintln!("orbis: index {path}: {e:#}");
     }
 }
 
-fn lock(saves: &Saves) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, (Instant, String)>> {
+pub(crate) fn lock(saves: &Saves) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, (Instant, String)>> {
     saves.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -691,7 +692,7 @@ fn app_origin() -> &'static str {
     }
 }
 
-fn is_app_url(url: &Url) -> bool {
+pub(crate) fn is_app_url(url: &Url) -> bool {
     Url::parse(app_origin()).is_ok_and(|app| {
         url.scheme() == app.scheme() && url.host_str() == app.host_str() && url.port() == app.port()
     })
@@ -794,7 +795,15 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
     let window = window.decorations(false).shadow(true);
     #[cfg(target_os = "macos")]
     let window = window.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
-    window.build()?;
+    capture::init(handle); // before the page can ask for a shortcut
+    let main = window.build()?;
+    // The capture box must not keep the app running on its own.
+    let app = handle.clone();
+    main.on_window_event(move |e| {
+        if matches!(e, tauri::WindowEvent::Destroyed) {
+            capture::capture_close(app.clone());
+        }
+    });
 
     sync_behind(handle, folder);
     Ok(())
@@ -806,7 +815,8 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
         keep_change, undo_change,
         root, cards, search, open_doc, save_content, save_image, save_card, create, trash, import_files, neighbors,
         graph, history, restore, open_external, agent_command, export_zip, import_zip, memory_mode, memory_context,
-        recall, set_fullscreen, rows, set_property, references, create_text, set_block_external, bring_preview, bring_import
+        recall, set_fullscreen, rows, set_property, references, create_text, set_block_external, bring_preview, bring_import,
+        capture::set_capture_shortcut, capture::capture_append, capture::capture_close
     ]
 }
 

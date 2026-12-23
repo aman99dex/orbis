@@ -1,5 +1,6 @@
 // Pasting and dropping: images are saved in the folder and linked, a URL over selected
 // text makes a link.
+import { syntaxTree } from '@codemirror/language'
 import { EditorView } from '@codemirror/view'
 import { saveImage } from './api'
 
@@ -31,14 +32,35 @@ async function add(v: EditorView, path: string, files: File[], onerror: (e: stri
 
 const images = (d: DataTransfer | null) => [...(d?.files ?? [])].filter((f) => f.type.startsWith('image/'))
 
+const inCode = (v: EditorView) => {
+  for (let n: { name: string; parent: any } | null = syntaxTree(v.state).resolveInner(v.state.selection.main.from, -1); n; n = n.parent)
+    if (/^(FencedCode|CodeBlock|InlineCode)$/.test(n.name)) return true
+  return false
+}
+
+// Web pages paste as Markdown. False leaves the paste to the editor, as plain text.
+function pasteRich(e: ClipboardEvent, v: EditorView) {
+  const data = e.clipboardData, html = data?.getData('text/html')
+  if (!html || data!.types.includes('vscode-editor-data') || !/<(h[1-6]|a\s[^>]*href|ul|ol|table|blockquote|pre|strong|em|b|i|img|p)[\s>/]/i.test(html) || inCode(v)) return false
+  e.preventDefault()
+  const plain = data!.getData('text/plain')
+  import('./paste').then((m) => m.toMarkdown(html), () => '').then((md) => {
+    v.dispatch(v.state.replaceSelection(md || plain.replace(/\r\n?/g, '\n')), { userEvent: 'input.paste', scrollIntoView: true })
+  })
+  return true
+}
+
 export function inserting(path: string, onerror: (e: string) => void) {
+  let asPlain = false // Ctrl/Cmd+Shift+V
   return EditorView.domEventHandlers({
+    keydown(e) { asPlain = e.shiftKey && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v'; return false },
+    keyup() { asPlain = false; return false },
     paste(e, v) {
       const files = images(e.clipboardData)
       // Office apps put a picture of the text beside the text; the text wins.
       if (files.length && !e.clipboardData!.getData('text/plain')) { e.preventDefault(); add(v, path, files, onerror); return true }
       const url = e.clipboardData?.getData('text/plain').trim() ?? '', { from, to, empty } = v.state.selection.main
-      if (empty || !/^https?:\/\/\S+$/i.test(url)) return false
+      if (empty || !/^https?:\/\/\S+$/i.test(url)) return !asPlain && pasteRich(e, v)
       const text = v.state.sliceDoc(from, to)
       if (/[\n[\]]/.test(text) || /^https?:/i.test(text)) return false
       e.preventDefault()

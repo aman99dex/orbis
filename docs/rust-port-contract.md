@@ -46,6 +46,9 @@ Added for the redesign (docs/design/mockup.src.html):
 | `set_property` | `path, key, value` (null removes) | null; only that frontmatter key changes |
 | `references` | `path` | `{linked, mentions}`, each `{path, line}[]` |
 | `create_text` | `path, content` | null; `.md` and `.view.json` only, never overwrites |
+| `set_capture_shortcut` | `shortcut` ("" = off) | null; rejects with why quick capture can't be on (taken, no display support) |
+| `capture_append` | `text` | null; adds `- HH:MM text` to today's daily note, then closes the box. Capture window only |
+| `capture_close` | | null; capture window only |
 | `set_block_external` | `on` | null; vault pages may load nothing from outside |
 | `import_paths` | `paths` (absolute, from drag and drop) | string[] |
 | `version_content` | `path, id` | string |

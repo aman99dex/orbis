@@ -55,6 +55,7 @@
     "allow-create-text",
     "allow-set-block-external",
     "allow-bring-preview",
-    "allow-bring-import"
+    "allow-bring-import",
+    "allow-set-capture-shortcut"
   ]
 }

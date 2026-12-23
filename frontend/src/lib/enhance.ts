@@ -16,7 +16,7 @@ export function enhance(el: HTMLElement): Promise<void> {
   return Promise.all(jobs).then(() => {})
 }
 
-async function maths(el: HTMLElement) {
+export async function maths(el: HTMLElement) {
   const [{ default: katex }] = await Promise.all([import('katex'), import('katex/dist/katex.min.css')])
   const tex = el.textContent ?? ''
   el.title = tex
@@ -47,7 +47,7 @@ function look(box: HTMLElement) {
 let drawn = 0, queue: Promise<unknown> = Promise.resolve()
 
 // mermaid keeps global state, so diagrams are drawn one at a time.
-function draw(box: HTMLElement, source: string) {
+export function draw(box: HTMLElement, source: string) {
   const job = queue.then(async () => {
     const [{ default: mermaid }, { default: purify }] = await Promise.all([import('mermaid'), import('dompurify')])
     mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'base', themeVariables: look(box), htmlLabels: false, fontFamily: getComputedStyle(box).fontFamily,
@@ -67,6 +67,8 @@ function draw(box: HTMLElement, source: string) {
   queue = job.catch(() => {})
   return job
 }
+
+export { watch }
 
 async function diagram(code: HTMLElement) {
   const pre = code.parentElement!, source = code.textContent ?? ''
