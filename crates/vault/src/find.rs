@@ -263,7 +263,15 @@ fn retagged(text: &str, from: &str, to: &str) -> Result<Option<(String, usize)>>
         let swapped = (!dropped).then(|| key_lines(fm, "tags")).flatten().and_then(|span| {
             static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#?[\p{Alphabetic}\p{N}_/-]+").unwrap());
             let (key, rest) = fm[span.clone()].split_once(':')?;
-            let rest = WORD.replace_all(rest, |c: &regex::Captures| renamed(&c[0], from, to).unwrap_or_else(|| c[0].to_string()));
+            // Comments keep their words.
+            let rest: String = rest
+                .split_inclusive('\n')
+                .map(|l| {
+                    let comment = if l.trim_start().starts_with('#') { 0 } else { l.find(" #").unwrap_or(l.len()) };
+                    let (value, comment) = l.split_at(comment);
+                    format!("{}{comment}", WORD.replace_all(value, |c: &regex::Captures| renamed(&c[0], from, to).unwrap_or_else(|| c[0].to_string())))
+                })
+                .collect();
             let mut fm = fm.to_string();
             fm.replace_range(span, &format!("{key}:{rest}"));
             (front_tags(&format!("---\n{fm}---\n")) == new).then_some(fm)
@@ -335,7 +343,7 @@ impl Vault {
     pub fn find(&self, find: &Find, with: &str) -> Result<Found> {
         let re = pattern(find)?;
         let mut out = Found::default();
-        let mut total = 0;
+        let (mut total, mut more) = (0, false);
         let all = self.each_text(|path, text| {
             let Some(text) = text else {
                 out.unreadable.push(path.to_string());
@@ -348,6 +356,7 @@ impl Vault {
                     continue;
                 }
                 if total == MAX_HITS {
+                    more = true;
                     break;
                 }
                 total += 1;
@@ -364,7 +373,7 @@ impl Vault {
             if !hits.is_empty() {
                 out.files.push(FileHits { path: path.to_string(), revision: revision_of(text.as_bytes()), hits });
             }
-            total < MAX_HITS
+            !more
         })?;
         out.capped = !all;
         Ok(out)

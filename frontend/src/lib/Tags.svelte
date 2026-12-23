@@ -3,7 +3,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import * as api from './api'
   import Undo from './Undo.svelte'
   import './panes.css'
@@ -43,7 +43,8 @@
   function choose(tag: string) {
     picked = tag; name = tag; removing = false; error = ''
   }
-  $effect(() => { if (current && !name) name = current.tag })
+  // Coming back to the view: fill the box once, not again when it is emptied to retype.
+  $effect(() => { const t = current?.tag; if (t) untrack(() => { name ||= t }) })
 
   async function change(to: string | null) {
     if (!current) return

@@ -36,7 +36,7 @@ fn find_replace_and_undo() {
 
 #[test]
 fn tags_are_listed_renamed_and_removed() {
-    let text = "---\n# kept\ntags: [Work/a, home]\nversion: 1.10\n---\n# Heading\n#work and `#work` http://x/#work [t](#work)\n```\n#work\n```\n<b style=\"c: #work\"> #workshop #1\n";
+    let text = "---\n# kept\ntags: [Work/a, home] # work notes\nversion: 1.10\n---\n# Heading\n#work and `#work` http://x/#work [t](#work)\n```\n#work\n```\n<b style=\"c: #work\"> #workshop #1\n";
     let (_d, v) = vault(&[("n.md", text)]);
     let tags: Vec<String> = v.tags().unwrap().into_iter().map(|t| t.tag).collect();
     assert_eq!(tags, ["home", "work", "Work/a", "workshop"]);
