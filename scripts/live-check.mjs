@@ -206,6 +206,17 @@ try {
     check('and saves once it can', disk('Projects/Deep/locked.md').includes('TRY!'))
   })
 
+  // The page tries every way it knows to call the app; docs in the file itself.
+  await part('hostile page', async () => {
+    writeFileSync(join(A, 'Projects/hostile.html'), readFileSync(new URL('../src-tauri/tests/hostile.html', import.meta.url)))
+    await until(() => js(`return !!document.querySelector('[role=tree]') && (window.__said = [], onmessage = (e) => e.data?.hostile && window.__said.push(e.data.hostile + ': ' + e.data.value), true)`))
+    await jump('Hostile page'); if (!(await crumb('Projects/hostile.html'))) throw new Error('it did not open')
+    const ran = await until(() => js(`return window.__said.some((s) => s.startsWith('done'))`), 30000)
+    await sleep(2500); await shot('hostile')
+    const made = readdirSync(A, { recursive: true }).filter((f) => f.includes('pwned'))
+    check('a hostile page cannot reach the app', ran && !made.length && (await js(`return !!document.querySelector('.crumb')`)), made.join() || (await js(`return window.__said.filter((s) => /EVENT|parent access|another vault/.test(s)).join(' | ')`)))
+  })
+
   await part('close', async () => {
     await jump('Day 3'); await sleep(500)
     if (!(await js(`return !!document.querySelector('.cm-content')`))) await key('e', 'KeyE', 2)

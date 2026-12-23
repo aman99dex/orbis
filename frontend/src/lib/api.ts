@@ -39,6 +39,8 @@ export const cards = () => call<Card[]>('cards')
 export const search = (q: string) => call<Card[]>('search', { q })
 export const openDoc = (path: string) => call<Doc>('open_doc', { path })
 export const saveContent = (path: string, content: string, revision: string) => call<string>('save_content', { path, content, revision })
+/** Saves a pasted or dropped image in the folder; resolves to its path. The bytes go raw, not as JSON. */
+export const saveImage = (bytes: Uint8Array) => (mock ? mock.invoke('save_image', { bytes }) : invoke('save_image', bytes)) as Promise<string>
 export const saveCard = (card: Card) => call<string>('save_card', { card })
 /** Changes only the title, so the rest of the card stays as it is on disk. */
 export const setTitle = (path: string, title: string) => call<null>('set_title', { path, title })

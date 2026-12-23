@@ -1,20 +1,6 @@
-# Rust port: shared contract
+# UI and shell contract
 
-Orbis moves from Go + Wails to Rust + Tauri 2. The Go code (`main.go`, `gui.go`, `internal/`) is the
-reference for behaviour and is deleted at the end. Vault format and `orbis mcp` stay compatible.
-
-## Ownership (one writer per path)
-
-| Part | Paths |
-|---|---|
-| vault (done) | `crates/vault/` |
-| index | `crates/index/` |
-| mcp | `crates/mcp/` |
-| portable + release | `crates/portable/`, `.github/`, `README.md`, `scripts/build-*` |
-| shell | `src-tauri/`, root `Cargo.toml` `members` |
-| frontend | `frontend/`, root `package.json` + lockfile, `scripts/ui-check.mjs` |
-
-Public signatures in the crates' `lib.rs` are fixed. If one can't work, report it; don't change it.
+What the UI, the shell and the file scheme agree on.
 
 ## Commands (`invoke(name, args)`, camelCase args; errors reject with a string)
 
@@ -25,6 +11,7 @@ Public signatures in the crates' `lib.rs` are fixed. If one can't work, report i
 | `search` | `q` | Card[] (limit 50) |
 | `open_doc` | `path` | `{card, content, text, size, revision}`; `content` is the raw file incl. frontmatter, empty for binaries and text > 8 MiB (then `text` is false) |
 | `save_content` | `path, content, revision` | new revision. Rejects with a message starting `CONFLICT` if the file's revision is no longer `revision` |
+| `save_image` | the image's bytes as the raw request body | path of the new file in `images/`; PNG, JPEG, GIF, WebP, AVIF or BMP by content, up to 20 MB |
 | `save_card` | `card` | new revision |
 | `trash` | `path` | boolean; native confirm first, then recycle bin |
 | `import_files` | | string[] (native picker) |
@@ -77,5 +64,3 @@ Range requests are supported. A page served from here must never be able to call
 
 - Smallest code that works; match the style of `crates/vault`. No abstractions for later.
 - Never touch the real `~/Orbis`; tests use temp folders.
-- Don't commit, push or switch branches. Don't edit another owner's paths.
-- Use your own build cache: `CARGO_TARGET_DIR=target-<part>`.

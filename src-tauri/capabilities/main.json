@@ -20,6 +20,7 @@
     "allow-search",
     "allow-open-doc",
     "allow-save-content",
+    "allow-save-image",
     "allow-save-card",
     "allow-create",
     "allow-trash",

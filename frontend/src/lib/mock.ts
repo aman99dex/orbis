@@ -118,6 +118,15 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
       write(a.path, a.content)
       return rev(a.content)
     }
+    case 'save_image': {
+      const b = a.bytes as Uint8Array
+      const ext = b[0] === 0x89 ? 'png' : b[0] === 0xff ? 'jpg' : b[0] === 0x47 ? 'gif' : b[0] === 0x52 ? 'webp' : ''
+      if (!ext) throw 'that isn\'t an image'
+      let path = `images/pasted.${ext}`
+      for (let i = 2; files.has(path); i++) path = `images/pasted-${i}.${ext}`
+      write(path, Array.from(b, (c) => String.fromCharCode(c)).join(''))
+      return path
+    }
     case 'save_card': {
       const c = a.card as Card
       const body = read(c.path).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '')
@@ -211,6 +220,8 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
 }
 
 export const vaultURL = (path: string) => {
+  const image = path.match(/\.(png|jpe?g|gif|webp)$/i)?.[1].toLowerCase().replace('jpg', 'jpeg')
+  if (image) return `data:image/${image};base64,${btoa(files.get(path) ?? '')}`
   const type = path.endsWith('.pdf') ? 'application/pdf' : 'text/html'
   return `data:${type};charset=utf-8,${encodeURIComponent(files.get(path) ?? '')}`
 }
