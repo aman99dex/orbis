@@ -26,7 +26,8 @@
   let tabs = $state<string[]>([])
   let current = $state<string | null>(null) // the open document; null is Home
   let doc = $state<api.Doc | null>(null)
-  let editor = $state<Editor>()
+  // Editor, or Draw for a drawing, which takes no pasted images
+  let editor = $state<Pick<Editor, 'flush' | 'sync' | 'unsaved' | 'conflicted'> & Partial<Pick<Editor, 'addImages'>>>()
   let sidebar = $state<Sidebar>()
   let mode = $state<Mode>('view')
   let presenting = $state(false)
@@ -228,7 +229,7 @@
       await refresh()
       // Images dropped on a note being written go into the note.
       const note = mode === 'edit' && /\.(md|markdown)$/i.test(current ?? '')
-      if (note && editor && ps?.length && ps.every((p) => /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(p))) { editor.addImages(ps); return }
+      if (note && editor && ps?.length && ps.every((p) => /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(p))) { editor.addImages?.(ps); return }
       if (ps?.length) { notice = `Added ${ps.length} ${ps.length === 1 ? 'file' : 'files'}`; await open(ps[0]) }
     } catch (e) { fail(e) }
   }

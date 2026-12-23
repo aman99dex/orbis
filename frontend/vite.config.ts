@@ -8,7 +8,8 @@ import {svelte} from '@sveltejs/vite-plugin-svelte'
 // Excalidraw's fonts ship with the app (public/excalidraw, ignored by git): without them it goes to a CDN.
 const drawingFonts = (): Plugin => ({
   name: 'orbis-drawing-fonts',
-  buildStart() {
+  // `config`, not later: the dev server lists public/ before the build hooks run
+  config() {
     const entry = createRequire(import.meta.url).resolve('@excalidraw/excalidraw')
     cpSync(join(dirname(entry), 'fonts'), fileURLToPath(new URL('public/excalidraw/fonts', import.meta.url)), {recursive: true})
   },
