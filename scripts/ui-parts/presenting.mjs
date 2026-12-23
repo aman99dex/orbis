@@ -141,7 +141,7 @@ export default async ({ send, check, js, until, size, click, key, type, shot, at
   await command('Export as HTML')
   await until('window.__mock.exported', 20000)
   const out = await js(`return window.__mock.exported`)
-  check('HTML export is one file with no script and no slide comments', out?.name === 'talk.html' && out.html.includes('default-src') && !/<script/i.test(out.html) && !out.html.includes('remember the demo') && out.html.includes('const answer'), out?.name)
+  check('HTML export is one file with no script and no slide comments', out?.name === 'talk.html' && out.html.includes('default-src') && !/<script/i.test(out.html) && !out.html.includes('remember the demo') && out.html.replace(/<[^>]+>/g, '').includes('const answer'), out?.name)
   check('its fonts are inside', !!out && !/url\("(?!data:)/.test(out.html))
 
   await js(`window.print = () => {}`)
