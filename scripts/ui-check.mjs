@@ -4,9 +4,10 @@
 // in parallel. It starts its own dev server and browsers and stops only those.
 //
 //   node scripts/ui-check.mjs [screenshot-prefix]     # prints PASS/FAIL, exits 1 on failure
+//   ONLY=views,links node scripts/ui-check.mjs             # just these parts; JOBS=3 runs three at a time
 //   BROWSER_PATH=/path/to/chrome node scripts/ui-check.mjs
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -508,7 +509,13 @@ async function orbit({ send, check, js, until, size, key, type, shot, load }) {
 
 const started = Date.now()
 try {
-  await Promise.all([part('scrolling', scrolling), part('views', views), part('safety', safety), part('creating', creating), part('screens', screens), part('links', links), part('orbit', orbit)])
+  const parts = { scrolling, views, safety, creating, screens, links, orbit }
+  // Each scripts/ui-parts/<name>.mjs adds a part: `export default async (tools) => {...}`.
+  const dir = new URL('./ui-parts/', import.meta.url)
+  for (const f of existsSync(dir) ? readdirSync(dir) : []) parts[f.replace(/\.mjs$/, '')] = (await import(new URL(f, dir))).default
+  const run = Object.entries(parts).filter(([name]) => !process.env.ONLY || process.env.ONLY.split(',').includes(name))
+  const next = async () => { for (let p; (p = run.shift());) await part(...p) }
+  await Promise.all(Array.from({ length: Number(process.env.JOBS) || 7 }, next))
 } finally {
   clearTimeout(watchdog)
   await cleanup()
