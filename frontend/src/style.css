@@ -5,7 +5,7 @@
   --ink: #17122B; --ink-2: #4B4465; --ink-3: #6E6789;
   --line: #E4DBF6; --agent: #0A469E; --agent-soft: #E3EDFC;
   --btn: #17122B; --btn-ink: #FFF4D6;
-  --danger: #A4231C;
+  --danger: #A4231C; --mark: #DCC8FF;
   --ui: "Sofia Sans Semi Condensed Variable", "Bahnschrift", system-ui, sans-serif;
   --read: "Literata Variable", Georgia, serif;
   --mono: "Cascadia Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
@@ -18,7 +18,7 @@
     --sheet: #211A3C; --sheet-2: #2A2249;
     --ink: #F1EBFF; --ink-2: #C3B8DF; --ink-3: #9C90BD;
     --line: #382E5E; --agent: #8DBBFF; --agent-soft: #22345C;
-    --btn: #CDB2FF; --btn-ink: #17122B; --danger: #FF9C93;
+    --btn: #CDB2FF; --btn-ink: #17122B; --danger: #FF9C93; --mark: #5A479C;
     color-scheme: dark;
   }
 }
@@ -27,7 +27,7 @@
   --sheet: #211A3C; --sheet-2: #2A2249;
   --ink: #F1EBFF; --ink-2: #C3B8DF; --ink-3: #9C90BD;
   --line: #382E5E; --agent: #8DBBFF; --agent-soft: #22345C;
-  --btn: #CDB2FF; --btn-ink: #17122B; --danger: #FF9C93;
+  --btn: #CDB2FF; --btn-ink: #17122B; --danger: #FF9C93; --mark: #5A479C;
   color-scheme: dark;
 }
 /* Older names, still used by the document views. */

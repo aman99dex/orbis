@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import MarkdownIt from 'markdown-it'
 import { agentName, anchors, bodyOffset, diffLines, findFile, frontmatterLength, keepEdits, markBlocks, splitSlides, stripFrontmatter, tasks, toggleTask, wikilinks } from '../frontend/src/lib/changes.ts'
+import { hideComments, section } from '../frontend/src/lib/obsidian.ts'
 import { isMod } from '../frontend/src/lib/platform.ts'
 
 // Diff: applying the hunks to the old lines must give the new ones, for random edits.
@@ -72,7 +73,8 @@ assert.match(w.render('| a |\n|---|\n| [[note\\|alias]] |'), /<a href="orbis-wik
 assert.match(w.render('[[note\\|alias]]'), /href="orbis-wiki:note">alias</)
 assert.match(w.render('[[#Here]]'), /<a href="#Here">Here<\/a>/)
 assert.match(w.render('![[pics/cat.png|200]]'), /<img data-embed="pics\/cat.png" alt="pics\/cat.png" width="200">/)
-assert.match(w.render('![[other note]]'), /<a href="orbis-wiki:other%20note">/)
+assert.match(w.render('![[other note]]'), /<a href="orbis-wiki:other%20note" data-transclude="">/)
+assert.match(w.render('![[pics/cat.png|300x200]]'), / width="300" height="200">/)
 assert.match(w.render('![[x" onerror="y.png]]'), /data-embed="x&quot; onerror=&quot;y.png"/)
 
 // Finding the file a link means.
@@ -106,4 +108,33 @@ assert.deepEqual(keepEdits({ title: 'typed' }, null, fresh), fresh)
 // Ctrl is the editor's own on a Mac.
 const ctrl = { ctrlKey: true, metaKey: false }, meta = { ctrlKey: false, metaKey: true }
 assert.deepEqual([isMod(ctrl, 'mac'), isMod(meta, 'mac'), isMod(ctrl, 'windows'), isMod(ctrl, 'linux')], [false, true, true, true])
+// Obsidian habits.
+assert.equal(hideComments('a %%x%% b\n%%\ny\n%%\nc'), 'a  b\n\n\n\nc')
+assert.equal(hideComments('`%%a%%`\n```\n%%b%%\n```\n50% and %% alone'), '`%%a%%`\n```\n%%b%%\n```\n50% and %% alone')
+const low = (s) => s.toLowerCase()
+assert.equal(section('# A\n## B\nb\n### C\nc\n## D\nd', 'B', low), '## B\nb\n### C\nc')
+assert.equal(section('one\n\ntwo\nlines ^x\n\nthree', '^x', low), 'two\nlines ^x')
+assert.equal(section('- a ^i\n  - kid\n- b', '^i', low), '- a ^i\n  - kid')
+assert.equal(section('para\n\n^y\n\nz', '^y', low), 'para')
+assert.equal(section('a', 'nope', low), null)
+
 console.log('ui logic: all passed')
+
+// Slide syntax (frontend/src/lib/deck.ts).
+{
+  const { parseSlide, themeOf, withTheme } = await import('../frontend/src/lib/deck.ts')
+  assert.deepEqual(splitSlides('a\n<!-- notes:\n---\n## x\n-->\n---\nb'), ['a\n<!-- notes:\n---\n## x\n-->', 'b'])
+  const s = parseSlide('## T\n\nleft\n<!-- step -->\nmore\n|||\n+ one\n\n<!-- notes: hidden -->\nNote: say this\nand this')
+  assert.equal(s.head, '## T')
+  assert.equal(s.notes, 'hidden\n\nsay this\nand this')
+  assert.deepEqual(s.segments.map((x) => [x.col, x.step, x.md.trim()]), [[0, false, 'left'], [0, true, 'more'], [1, false, '+ one \u2063']])
+  assert.equal(parseSlide('# Only\n## heading').layout, 'title')
+  assert.equal(parseSlide('![[a.png]]').layout, 'image')
+  assert.equal(parseSlide('```\n<!-- step -->\n|||\nNote: code\n```').segments[0].md, '```\n<!-- step -->\n|||\nNote: code\n```')
+  assert.equal(parseSlide('Note: mid-slide stays\n\ntext').notes, '')
+  for (const [before, after] of [['# a\n', '---\ntheme: dark\n---\n# a\n'], ['---\r\ntags: x\r\n---\r\nb', '---\r\ntheme: dark\r\ntags: x\r\n---\r\nb']]) {
+    assert.equal(withTheme(before, 'dark'), after)
+    assert.equal(themeOf(after), 'dark')
+  }
+  assert.equal(withTheme('---\ntags: x\ntheme: paper\n---\nb', ''), '---\ntags: x\n---\nb')
+}

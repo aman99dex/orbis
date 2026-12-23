@@ -14,6 +14,9 @@ use tempfile::NamedTempFile;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+mod bring;
+pub use bring::{Brought, Skipped, Source, bring, is_notion, preview};
+
 /// Caps total uncompressed bytes so a hostile zip can't fill the disk.
 // ponytail: fixed 8 GiB; make it a flag if real vaults get bigger.
 const MAX_IMPORT: u64 = 8 << 30;

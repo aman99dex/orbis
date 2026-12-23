@@ -8,6 +8,7 @@ const changes = new Map<string, { path: string; by: string; at: string; base: st
 const dirs = new Set(['notes', 'notes/ideas', 'pages', 'pdfs'])
 const listeners = new Set<(paths: string[]) => void>()
 let stamp = 0
+let brought: import('./api').Brought | null = null
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const emit = (paths: string[]) => setTimeout(() => listeners.forEach((f) => f(paths)), 30)
@@ -67,19 +68,42 @@ function card(path: string): Card {
   const get = (k: string) => fm.match(new RegExp(`^${k}: *(.*)$`, 'm'))?.[1] ?? ''
   const type = /\.(md|markdown|txt)$/i.test(path) ? 'note' : /\.pdf$/i.test(path) ? 'pdf' : /\.(png|jpe?g|gif|webp|svg)$/i.test(path) ? 'image' : /\.html?$/i.test(path) ? 'page' : /\.excalidraw$/i.test(path) ? 'drawing' : 'file'
   return {
-    path, type, title: get('title') || c.match(/<title>(.*?)<\/title>/)?.[1] || c.match(/^# +(.+)$/m)?.[1] || path.split('/').pop()!.replace(/\.(md|excalidraw)$/, ''),
+    path, type, title: get('title') || c.match(/<title>(.*?)<\/title>/)?.[1] || c.match(/^# +((?!.*\{\{).+)$/m)?.[1] || path.split('/').pop()!.replace(/\.(md|excalidraw|view\.json)$/, ''),
     // the words in a drawing, so the mock's search finds them too
     summary: get('summary') || (type === 'drawing' ? [...c.matchAll(/"text": *"([^"]*)"/g)].map((w) => w[1]).join(' ') : ''), tags: get('tags') ? get('tags').split(', ') : undefined,
+    aliases: get('aliases') ? get('aliases').split(', ') : undefined,
     created_by: 'human', updated: '2026-01-01T00:00:00Z',
   }
 }
 const all = () => [...files.keys()].map(card)
+const CARD_KEYS = ['title', 'summary', 'tags', 'project', 'links', 'created_by', 'session']
+const FM = /^---\r?\n([\s\S]*?)\r?\n?---\r?\n/
+function props(path: string): Record<string, any> {
+  const out: Record<string, any> = {}
+  for (const line of read(path).match(FM)?.[1].split('\n') ?? []) {
+    const m = line.match(/^([^:#\s][^:]*):\s*(.*?)\r?$/)
+    if (!m || CARD_KEYS.includes(m[1])) continue
+    try { out[m[1]] = JSON.parse(m[2]) } catch { out[m[1]] = m[2] }
+  }
+  return out
+}
+function setProperty(path: string, key: string, value: unknown) {
+  const text = read(path), fm = text.match(FM)
+  const lines = (fm?.[1] ?? '').split('\n').filter(Boolean)
+  const at = lines.findIndex((l) => l.startsWith(`${key}:`))
+  const line = value === null ? [] : [`${key}: ${typeof value === 'string' && !/^["\[{]|^(true|false|\d+)$/.test(value) ? value : JSON.stringify(value)}`]
+  lines.splice(at < 0 ? lines.length : at, at < 0 ? 0 : 1, ...line)
+  const body = fm ? text.slice(fm[0].length) : text
+  write(path, lines.length ? `---\n${lines.join('\n')}\n---\n${body}` : body)
+}
 const linked: Edge[] = []
 const edges = (): Edge[] => [
   ...linked,
   { from: 'notes/long-handbook.md', to: 'pages/architecture.html', kind: 'link' },
   { from: 'notes/long-handbook.md', to: 'notes/auth-decision.md', kind: 'link' },
 ]
+
+let view: Window | null = null
 
 export async function invoke(cmd: string, a: Record<string, any>): Promise<unknown> {
   switch (cmd) {
@@ -91,7 +115,7 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
     }
     case 'open_doc': {
       const content = read(a.path)
-      return { card: card(a.path), content, text: !a.path.endsWith('.pdf'), size: content.length, revision: rev(content) }
+      return { props: /\.md$/i.test(a.path) ? props(a.path) : {}, card: card(a.path), content, text: !a.path.endsWith('.pdf'), size: content.length, revision: rev(content) }
     }
     case 'save_content': {
       await sleep(150)
@@ -167,9 +191,33 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
       const v = versions.get(a.path), m = changes.get(a.path)
       if (v) { versions.set(a.to, v); versions.delete(a.path) }
       if (m) { changes.set(a.to, { ...m, path: a.to }); changes.delete(a.path) }
-      emit([a.path, a.to])
-      return a.to
+      const stem = (p: string) => p.split('/').pop()!.replace(/\.md$/, '')
+      const updated: string[] = []
+      for (const [p, c] of files) {
+        const next = c.replaceAll(`[[${stem(a.path)}]]`, `[[${stem(a.to)}]]`)
+        if (next !== c && /\.md$/.test(p)) { write(p, next, true); updated.push(p) }
+      }
+      emit([a.path, a.to, ...updated])
+      return { path: a.to, updated, failed: [] }
     }
+    case 'rows': return [...files.keys()]
+      .filter((p) => /\.md$/i.test(p) && (a.folder ? p.startsWith(`${a.folder}/`) : !p.startsWith('templates/')))
+      .sort().map((p) => ({ path: p, title: card(p).title, updated: 0, props: props(p) }))
+    case 'set_property': setProperty(a.path, a.key, a.value); return null
+    case 'create_text': if (!files.has(a.path)) write(a.path, a.content); return null
+    case 'references': {
+      const stem = a.path.split('/').pop()!.replace(/\.md$/, ''), title = card(a.path).title.toLowerCase()
+      const linked: unknown[] = [], mentions: unknown[] = []
+      for (const [p, c] of files) {
+        if (p === a.path || !p.endsWith('.md')) continue
+        const lines = c.split('\n'), link = lines.find((l) => l.includes(`[[${stem}`) || l.includes(`${stem}.md)`))
+        const said = lines.find((l) => l.toLowerCase().includes(title))
+        if (link) linked.push({ path: p, line: link.trim() })
+        else if (said) mentions.push({ path: p, line: said.trim() })
+      }
+      return { linked, mentions }
+    }
+    case 'set_block_external': return null
     case 'import_paths': return []
     case 'version_content': return versions.get(a.path)!.find((v) => v.id === a.id)!.content
     case 'agent_changes': return [...changes.values()].filter((c) => files.has(c.path) && rev(read(c.path)) === c.revision).sort((x, y) => y.at.localeCompare(x.at))
@@ -186,6 +234,21 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
     case 'export_zip': return ''
     case 'import_zip': case 'open_external': case 'set_fullscreen': return null
     case 'memory_mode': return ''
+    case 'bring_preview':
+      brought = { folder: a.kind === 'notion' ? 'Notion' : 'My notes', pages: 3, databases: a.kind === 'notion' ? 1 : 0, files: 2, skipped: [{ name: '../evil.md', reason: 'points outside the folder' }] }
+      return brought
+    case 'bring_import': {
+      write(`${brought!.folder}/Home.md`, '# Home\n\nImported.\n')
+      return brought
+    }
+    // The mock has "one screen"; `anyway` opens the presenter view as a browser window.
+    case 'presenter': {
+      if (!a.open) { view?.close(); view = null; return false }
+      if (!a.anyway) return false
+      view = window.open('#presenter', 'orbis-presenter', 'width=1100,height=720')
+      return !!view
+    }
+    case 'export_html': (window as any).__mock.exported = { name: a.name, html: a.html }; return `C:\\Users\\you\\${a.name}`
     default: throw `unknown command ${cmd}`
   }
 }

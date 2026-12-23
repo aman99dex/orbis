@@ -6,7 +6,7 @@
   import { buildTree, flatten, parentOf, type Row } from './tree'
   import { fileManager, modKey } from './platform'
 
-  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onimport, onrename, ontrash, onreveal, onpalette, onfolder, ontheme, onexport, onimportzip, onmemory, onconnect }: {
+  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, onpalette, onfolder, ontheme, onexport, onimportzip, onmemory, onconnect, onbring }: {
     cards: Card[]; folders: string[]; changed: Set<string>; current: string | null
     info: FolderInfo | null; theme: string; memory: boolean
     onopen: (path: string, newTab?: boolean) => void
@@ -16,10 +16,12 @@
     onrename: (path: string, name: string) => void
     ontrash: (path: string) => void
     onreveal: (path: string | null) => void
+    onview: (kind: 'table' | 'board', folder: string) => void
+    blockExternal: boolean; onblock: () => void
     onpalette: () => void
     onfolder: (path: string | null) => void
     ontheme: (t: string) => void
-    onexport: () => void; onimportzip: () => void; onmemory: () => void; onconnect: () => void
+    onexport: () => void; onimportzip: () => void; onmemory: () => void; onconnect: () => void; onbring: () => void
   } = $props()
 
   const ROW = 32
@@ -143,7 +145,7 @@
   function rowMenu(r: Row, x: number, y: number) {
     sel = r.key
     target = r
-    at = { x: Math.min(x, innerWidth - 232), y: Math.min(y, innerHeight - (r.folder ? 120 : 196)) }
+    at = { x: Math.min(x, innerWidth - 232), y: Math.min(y, innerHeight - (r.folder ? 184 : 196)) }
     tree?.focus()
     open = 'row'
   }
@@ -259,8 +261,10 @@
         <button role="menuitemradio" aria-checked={theme === v} onclick={pick(() => ontheme(v))}><span class="tick">{#if theme === v}<Icon name="check" />{/if}</span>{label}</button>
       {/each}
       <hr />
+      <button role="menuitemcheckbox" aria-checked={blockExternal} onclick={pick(onblock)}><span class="tick">{#if blockExternal}<Icon name="check" />{/if}</span>Block external loads in HTML pages</button>
       <button role="menuitem" onclick={pick(onconnect)}><span class="tick"></span>Connect an agent</button>
       {#if memory}<button role="menuitem" onclick={pick(onmemory)}><span class="tick"></span>Memory</button>{/if}
+      <button role="menuitem" onclick={pick(onbring)}><span class="tick"></span>Bring notes in</button>
       <button role="menuitem" onclick={pick(onexport)}><span class="tick"></span>Export everything as a zip</button>
       <button role="menuitem" onclick={pick(onimportzip)}><span class="tick"></span>Import a zip</button>
     </div>
@@ -271,6 +275,10 @@
       {#if !t.folder}<button role="menuitem" onclick={pick(() => startRename(t))}><Icon name="edit" />Rename</button>{/if}
       <button role="menuitem" onclick={pick(() => onnew('note', t.folder ? t.path : parentOf(t.path)))}><Icon name="note" />New note here</button>
       <button role="menuitem" onclick={pick(() => newFolder(t.folder ? t.path : parentOf(t.path)))}><Icon name="folder" />New folder here</button>
+      {#if t.folder}
+        <button role="menuitem" onclick={pick(() => onview('table', t.path))}><Icon name="file" />Table view</button>
+        <button role="menuitem" onclick={pick(() => onview('board', t.path))}><Icon name="file" />Board view</button>
+      {/if}
       <button role="menuitem" onclick={pick(() => onreveal(t.path))}><Icon name="upload" />Show in {fileManager}</button>
       {#if !t.folder}<hr /><button role="menuitem" onclick={pick(() => ontrash(t.path))}><Icon name="close" />Move to recycle bin</button>{/if}
     </div>

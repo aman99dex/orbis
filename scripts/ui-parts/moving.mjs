@@ -1,0 +1,41 @@
+// Bringing notes in, and Obsidian habits in the reader.
+export default async ({ check, js, until, size, click, key, type, shot, at, button, menuItem, byText, openItem, agentWrites, posOf }) => {
+  const dialogText = () => js(`return document.querySelector('dialog.bring[open]')?.innerText ?? ''`)
+
+  await click(await at('.gear'))
+  await click(await menuItem('Bring notes in'))
+  check('settings menu opens "Bring notes in"', (await dialogText()).includes('Open an Obsidian vault'), await dialogText())
+  await shot('bring-choices')
+  await click(await posOf(`[...document.querySelectorAll('.way')].find(w => w.textContent.includes('Notion'))`))
+  const preview = await dialogText()
+  check('Notion preview shows counts and what is left out', preview.includes('3 pages, 1 database, 2 other files') && preview.includes('../evil.md'), preview)
+  await shot('bring-preview')
+  await click(await button('Import'))
+  check('import reports where it went', await until(`document.querySelector('dialog.bring')?.innerText.includes('Imported')`), await dialogText())
+  await click(await button('Done'))
+
+  await size(720, 480)
+  await key('k', 2); await type('Bring notes'); await key('Enter')
+  check('palette opens it, and it fits 720x480', await js(`const r = document.querySelector('dialog.bring[open]').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.right <= innerWidth`))
+  await shot('bring-small')
+  await key('Escape')
+  await size(1320, 840)
+
+  await agentWrites('notes/target.md', '---\naliases: Other name\n---\n# Target\n\nIntro.\n\n## Part two\n\nSECOND-PART with [[host]] and ![[host]] and - nothing.\n\n## Part three\n\nThird.\n\nA block to point at. ^blk\n')
+  await agentWrites('notes/host.md', '# Host\n\nShown %%hidden-inline%% text.\n\n%%\nHIDDEN-BLOCK\n%%\n\n- [ ] tick me\n\n![[target#Part two]]\n\n![[target^blk]]\n\n![[host]]\n\n[[Other name]] and `%%kept%%`.\n')
+  await new Promise((r) => setTimeout(r, 400))
+  await openItem('Host')
+  await until(`document.querySelectorAll('.prose .embed').length >= 2`)
+  const read = () => js(`return document.querySelector('.prose').innerText`)
+  const t = await read()
+  check('comments are hidden, code keeps them', !t.includes('hidden-inline') && !t.includes('HIDDEN-BLOCK') && t.includes('%%kept%%'), t)
+  check('a heading embed shows only that section', t.includes('SECOND-PART') && !t.includes('Third.'), t)
+  check('a block embed shows the block, without its marker', t.includes('A block to point at.') && !t.includes('^blk'), t)
+  check('embeds cannot loop', await js(`return document.querySelectorAll('.prose .embed').length`) === 2, String(await js(`return document.querySelectorAll('.prose .embed').length`)))
+  await shot('embeds')
+  await click(await at('.prose input[type="checkbox"]'))
+  check('ticking still edits the right line', await until(`window.__mock.read('notes/host.md').includes('- [x] tick me')`))
+  await click(await byText('.prose a.wiki', 'Other name'))
+  check('an alias link opens the note', await until(`document.querySelector('.crumb')?.dataset.path === 'notes/target.md'`))
+
+}

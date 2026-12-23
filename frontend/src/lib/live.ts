@@ -173,7 +173,7 @@ const look = EditorView.theme({
   // Table header cells are tagged as headings; keep every column the same width.
   '.cm-line.cm-codeblock span': { fontFamily: 'inherit', fontSize: 'inherit' },
   '.cm-code': { fontFamily: 'var(--mono)', fontSize: '.88em', background: 'var(--sheet-2)', borderRadius: '4px', padding: '1px 3px' },
-  '.cm-mark': { background: 'var(--chrome-3)', borderRadius: '3px' },
+  '.cm-mark': { background: 'var(--mark)', borderRadius: '3px' },
   '.cm-link': { color: 'var(--agent)', textDecoration: 'underline', textUnderlineOffset: '3px' },
   '.cm-wiki': { textDecorationStyle: 'dotted' },
   '.cm-task': { width: '17px', height: '17px', margin: '0 9px 0 0', verticalAlign: '-2px', cursor: 'pointer' },

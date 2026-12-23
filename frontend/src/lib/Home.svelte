@@ -3,10 +3,10 @@
   import Icon from './Icon.svelte'
   import { agentName } from './changes'
 
-  let { cards, changes, onopen, onnew, onfolder, onconnect, onimport }: {
+  let { cards, changes, onopen, onnew, onfolder, onconnect, onimport, onbring }: {
     cards: Card[]; changes: AgentChange[]
     onopen: (p: string, newTab?: boolean) => void
-    onnew: () => void; onfolder: () => void; onconnect: () => void; onimport: () => void
+    onnew: () => void; onfolder: () => void; onconnect: () => void; onimport: () => void; onbring: () => void
   } = $props()
 
   // "2 min ago", "Yesterday", "Monday", as on the mockup's home screen.
@@ -42,6 +42,7 @@
     </div>
     {#if !cards.length}
       <button class="add" onclick={onimport}><Icon name="upload" />Add files from this computer</button>
+      <button class="add" onclick={onbring}><Icon name="folder" />Bring notes in from Obsidian or Notion</button>
     {/if}
 
     {#if changed.length}

@@ -16,7 +16,7 @@ re!(HTML_TAG, r"(?is)<(script|style)[^>]*>.*?</(script|style)>|<[^>]+>");
 re!(HTML_TITLE, r"(?is)<title[^>]*>(.*?)</title>");
 re!(MD_HEADING, r"(?m)^#[ \t]+(.+)$");
 re!(MD_MARKS, r"(?m)\[\[(?:[^\]|]*\|)?([^\]]+)\]\]|!?\[([^\]]*)\]\([^)]*\)|^#{1,6}[ \t]+|^[ \t]*[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|^>[ \t]?|^[-*_]{3,}[ \t]*$|\*\*|__|`+");
-re!(WIKI_LINK, r"\[\[([^\]|#\\]+)\\?(?:[#|][^\]]*)?\]\]"); // "\|" is how a table writes the alias bar
+re!(WIKI_LINK, r"\[\[([^\]|#^\\]+)\\?(?:[#|^][^\]]*)?\]\]"); // "\|" is how a table writes the alias bar
 re!(YAML_KEY, r"^[\w][\w .-]*:(\s|$)");
 re!(MD_LINK, r"\]\(([^)\s]+)");
 re!(HREF_LINK, r#"(?i)(?:href|src)\s*=\s*["']([^"']+)["']"#);
@@ -88,7 +88,9 @@ pub(crate) fn default_title(rel: &str, body: &str) -> String {
         None
     };
     match found.map(|m| m[1].trim().to_string()) {
-        Some(t) if !t.is_empty() => t,
+        // A template's heading is a placeholder until a note is made from it.
+        Some(t) if !t.is_empty() && !t.contains("{{") => t,
+        _ if base(rel).len() > 10 && rel.to_ascii_lowercase().ends_with(".view.json") => base(rel)[..base(rel).len() - 10].to_string(),
         // Code and data files keep their extension: "style.css", not "style".
         _ if type_for_ext(split_ext(rel).1) == "file" => base(rel).to_string(),
         _ => split_ext(base(rel)).0.to_string(),
@@ -132,7 +134,7 @@ pub fn extract_links(rel: &str, body: &str) -> Vec<String> {
 }
 
 /// Resolves `link` found in `from`; None if it leaves the vault.
-fn join(from: &str, link: &str) -> Option<String> {
+pub(crate) fn join(from: &str, link: &str) -> Option<String> {
     let mut parts: Vec<&str> = from.split('/').collect();
     parts.pop();
     if link.starts_with('/') {
@@ -151,7 +153,7 @@ fn join(from: &str, link: &str) -> Option<String> {
 }
 
 /// "my%20plan.md" → "my plan.md"; anything that isn't valid stays as written.
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

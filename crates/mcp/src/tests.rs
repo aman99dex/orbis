@@ -285,7 +285,10 @@ async fn append_card_history_move() {
     fails(&c, "orbis_move", json!({"path": p, "new_path": "notes/ref.md"}), "already exists").await;
     fails(&c, "orbis_move", json!({"path": p, "new_path": "notes/done"}), "extension").await;
     let m = ok(&c, "orbis_move", json!({"path": p, "new_path": "notes/archive/log2.md"})).await;
-    assert_eq!(m, json!({"path": "notes/archive/log2.md", "linked_from": ["notes/ref.md"]}));
+    assert_eq!(m, json!({"path": "notes/archive/log2.md", "updated_links": ["notes/ref.md"]}));
+    ok(&c, "orbis_update_card", json!({"path": "notes/ref.md", "properties": {"status": "open", "n": 2}})).await;
+    let l = ok(&c, "orbis_list", json!({"property": "status", "value": "OPEN"})).await;
+    assert_eq!(l["results"][0]["properties"], json!({"status": "open", "n": 2}));
     let all = ok(&c, "orbis_list", json!({})).await;
     assert!(paths(&all).contains(&"notes/archive/log2.md") && !paths(&all).contains(&p), "{all}");
 }

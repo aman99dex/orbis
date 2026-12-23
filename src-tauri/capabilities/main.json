@@ -49,6 +49,15 @@
     "allow-agent-changes",
     "allow-keep-change",
     "allow-undo-change",
-    "allow-save-export"
+    "allow-save-export",
+    "allow-rows",
+    "allow-set-property",
+    "allow-references",
+    "allow-create-text",
+    "allow-set-block-external",
+    "allow-bring-preview",
+    "allow-bring-import",
+    "allow-presenter",
+    "allow-export-html"
   ]
 }

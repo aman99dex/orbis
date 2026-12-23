@@ -15,8 +15,12 @@
   import Graph from './lib/Graph.svelte'
   import Slides from './lib/Slides.svelte'
   import Memory from './lib/Memory.svelte'
+  import BringIn from './lib/BringIn.svelte'
   import { isMod, modKey } from './lib/platform'
   import { findFile } from './lib/changes'
+  import ViewPane from './lib/ViewPane.svelte'
+  import { isView, makeView, type View } from './lib/view'
+  import { daily, fromTemplate, templates } from './lib/notes'
 
   type Mode = 'view' | 'edit' | 'orbit' | 'memory'
   let cards = $state<api.Card[]>([])
@@ -41,6 +45,7 @@
   let agentCmd = $state('')
   let connect = $state<HTMLDialogElement>()
   let memoryMode = $state('')
+  let bringIn = $state<BringIn>()
   let theme = $state(read('orbis-theme'))
 
   function read(key: string): string {
@@ -160,6 +165,16 @@
     presenting = true
   }
 
+  async function exportAs(kind: 'pdf' | 'slides' | 'html') {
+    if (!current) return
+    try {
+      await open(current, { m: mode }) // the file as it is now, typed text included
+      if (!doc || editor?.unsaved()) return
+      const { exportDoc } = await import('./lib/present')
+      notice = (await exportDoc(doc, kind)) || notice
+    } catch (e) { fail(e) }
+  }
+
   // Re-read the open file after it may have changed; the editor decides what to keep.
   async function reload() {
     const p = current
@@ -196,8 +211,9 @@
     if (!name || !card || name === card.title) return
     const open_ = current === path, was = mode
     try {
+      // Renaming rewrites links in other notes, maybe the one being typed in.
+      if (!(await leave())) return
       if (open_) {
-        if (!(await leave())) return
         current = null; doc = null // no editor may save to the old name while it moves
       }
       const file = path.slice(path.lastIndexOf('/') + 1), dot = file.lastIndexOf('.')
@@ -303,6 +319,24 @@
 
   const reveal = (p: string | null) => api.reveal(p).catch(fail)
 
+  // Makes a file that may already exist, then opens it.
+  async function openMade(make: () => Promise<string>, m: Mode) {
+    try {
+      if (!(await leave())) return
+      const p = await make()
+      await refresh()
+      await open(p, { m })
+    } catch (e) { fail(e) }
+  }
+  const openView = (kind: View['view'], folder = sidebar?.folderForNew() ?? '') => openMade(() => makeView(kind, folder), 'view')
+  const openDaily = () => openMade(() => daily(cards), 'edit')
+
+  let blockExternal = $state(read('orbis-block-external') === 'on')
+  $effect(() => {
+    store('orbis-block-external', blockExternal ? 'on' : 'off')
+    api.setBlockExternal(blockExternal).then(reload, fail)
+  })
+
   // A link to a note that isn't there yet offers to write it, next to the note that asked.
   let missing = $state<{ name: string; from: string } | null>(null)
   function openWiki(name: string) {
@@ -337,12 +371,21 @@
     { label: 'New drawing', icon: 'drawing', run: () => create('drawing') },
     { label: 'New HTML page', icon: 'page', run: () => create('page') },
     { label: 'Open another folder', icon: 'folder', run: () => openFolder(null) },
+    { label: 'Bring notes in', icon: 'upload', run: () => bringIn?.show() },
     { label: 'Theme: System', icon: 'settings', run: () => (theme = '') },
     { label: 'Theme: Light', icon: 'settings', run: () => (theme = 'light') },
     { label: 'Theme: Dark', icon: 'settings', run: () => (theme = 'dark') },
     { label: 'Show connections', icon: 'graph', hint: `${modKey} G`, run: () => setMode('orbit') },
     ...(canPresent ? [{ label: 'Present this document', icon: 'present' as const, hint: 'F5', run: present }] : []),
+    ...(doc?.card.type === 'note' && doc.text ? ([['Export as PDF', 'pdf'], ['Export slides as PDF', 'slides'], ['Export as HTML', 'html']] as const)
+      .map(([label, kind]) => ({ label, icon: 'file' as const, run: () => exportAs(kind) })) : []),
     { label: 'Connect an agent', icon: 'plus', run: () => connect?.showModal() },
+    { label: 'Open today’s note', icon: 'note', hint: `${modKey} D`, run: openDaily },
+    ...templates(cards).map((t) => ({ label: `New from template: ${t.path.slice('templates/'.length, -3)}`, icon: 'note' as const, run: () => openMade(() => fromTemplate(cards, t.path, sidebar?.folderForNew() ?? 'notes'), 'edit') })),
+    { label: 'New table view', icon: 'file', run: () => openView('table') },
+    { label: 'New board view', icon: 'file', run: () => openView('board') },
+    { label: 'New calendar view', icon: 'file', run: () => openView('calendar') },
+    { label: `Block external loads in HTML pages: ${blockExternal ? 'on' : 'off'}`, icon: 'settings', run: () => (blockExternal = !blockExternal) },
     ...(memoryMode ? [{ label: 'Memory', icon: 'file' as const, run: () => setMode('memory') }] : []),
   ])
 
@@ -400,6 +443,7 @@
       }
       if (mod && k === 'k') { e.preventDefault(); palette = true }
       else if (mod && k === 'n') { e.preventDefault(); create('note') }
+      else if (mod && k === 'd') { e.preventDefault(); openDaily() }
       else if (mod && k === 'w') { e.preventDefault(); if (current) closeTab(current) }
       else if (e.ctrlKey && e.key === 'Tab') { e.preventDefault(); cycle(e.shiftKey ? -1 : 1) }
       else if (mod && k === 'e' && doc?.text && !drawing) { e.preventDefault(); toggleMode('edit') }
@@ -407,7 +451,13 @@
       else if (e.key === 'F5' && current) { e.preventDefault(); present() }
     }
     window.addEventListener('keydown', keys)
-    return () => { off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys) }
+    const links = (e: Event) => {
+      const { updated, failed } = (e as CustomEvent<{ updated: string[]; failed: string[] }>).detail
+      if (updated.length) notice = `Updated links in ${updated.length} ${updated.length === 1 ? 'note' : 'notes'}`
+      if (failed.length) error = `Couldn't update the links in ${failed.join(', ')}`
+    }
+    window.addEventListener('orbis:links', links)
+    return () => { off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('orbis:links', links) }
   })
 
   const crumb = $derived(doc ? [...doc.card.path.split('/').slice(0, -1), doc.card.title].join(' / ') : '')
@@ -418,8 +468,8 @@
 
   <Sidebar bind:this={sidebar} {cards} {folders} {changed} {current} {info} {theme} memory={!!memoryMode}
     onopen={openFile} onnew={create} onnewfolder={createFolder} onimport={importFiles} onrename={rename} ontrash={remove}
-    onreveal={reveal} onpalette={() => (palette = true)} onfolder={openFolder} ontheme={(t) => (theme = t)}
-    onexport={exportZip} onimportzip={importZip} onmemory={() => setMode('memory')} onconnect={() => connect?.showModal()} />
+    onreveal={reveal} onview={openView} {blockExternal} onblock={() => (blockExternal = !blockExternal)} onpalette={() => (palette = true)} onfolder={openFolder} ontheme={(t) => (theme = t)}
+    onexport={exportZip} onimportzip={importZip} onmemory={() => setMode('memory')} onconnect={() => connect?.showModal()} onbring={() => bringIn?.show()} />
 
   <main class="sheet">
     {#if error}<p class="bar error" role="alert"><span>{error}</span><button onclick={() => (error = '')}>Dismiss</button></p>{/if}
@@ -460,16 +510,18 @@
               <Editor bind:this={editor} {doc} onsaved={saved} onerror={(e) => (error = e)} onchange={change} {split}
                 links={{ open: (p) => open(p), wiki: openWiki, external: (u) => api.openExternal(u).catch(fail) }} />
             {/key}
+          {:else if doc && isView(doc.card.path)}
+            {#key doc.card.path}<ViewPane {doc} onopen={(p) => open(p, { m: 'view' })} onerror={fail} />{/key}
           {:else if doc}
             <Viewer {doc} onchange={change} onopen={(p) => open(p, { m: 'view' })} onwiki={openWiki} onexternal={(u) => api.openExternal(u).catch(fail)} />
           {:else if !current}
-            <Home {cards} {changes} onopen={openFile} onnew={() => create('note')} onfolder={() => openFolder(null)} onconnect={() => connect?.showModal()} onimport={importFiles} />
+            <Home {cards} {changes} onopen={openFile} onnew={() => create('note')} onfolder={() => openFolder(null)} onconnect={() => connect?.showModal()} onimport={importFiles} onbring={() => bringIn?.show()} />
           {/if}
         </div>
       </div>
 
-      {#if panel && doc && mode !== 'orbit' && mode !== 'memory'}
-        <CardPanel {doc} onopen={(p) => open(p, { m: 'view' })} onsave={(card) => change(() => api.saveCard(card))}
+      {#if panel && doc && mode !== 'orbit' && mode !== 'memory' && !isView(doc.card.path)}
+        <CardPanel {doc} onopen={(p) => open(p, { m: 'view' })} onsave={(card) => change(() => api.saveCard(card))} onprop={(key, value) => change(() => api.setProperty(current!, key, value))}
           onrestore={(id) => change(() => api.restore(current!, id))} ondelete={remove} />
       {/if}
     </div>
@@ -479,6 +531,8 @@
 {#if palette}
   <Palette {cards} {commands} onopen={openFile} onclose={() => (palette = false)} />
 {/if}
+
+<BringIn bind:this={bringIn} onfolder={() => openFolder(null)} ondone={refresh} />
 
 <dialog class="connect" bind:this={connect} aria-labelledby="connect-title" onclose={() => (copied = false)}>
   <header>
@@ -497,7 +551,7 @@
 </dialog>
 
 {#if presenting && doc}
-  <Slides {doc} onclose={() => (presenting = false)} />
+  <Slides {doc} onclose={() => { presenting = false; reload() }} />
 {/if}
 
 {#if dropping}

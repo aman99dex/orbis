@@ -23,10 +23,14 @@ What the UI, the shell and the file scheme agree on.
 | `agent_command` | | string |
 | `export_zip` | | string, "" if cancelled |
 | `import_zip` | | `{added, unchanged, renamed}` or null |
+| `bring_preview` | `kind`: `"notion"` or `"folder"` (native picker) | `{folder, pages, databases, files, skipped: [{name, reason}]}` or null; writes nothing |
+| `bring_import` | | the same, after copying what was previewed into the new folder `folder` |
 | `memory_mode` | | `"local"`, `"server"` or `""` |
 | `memory_context` | | string |
 | `recall` | `q` | string |
 | `set_fullscreen` | `on` | null |
+| `presenter` | `open, anyway` | bool: a second window for the talk is open. With two screens the main window goes full screen on the other one; with one, nothing opens unless `anyway`. It has no permissions and no vault files |
+| `export_html` | `name, html` | path written (native save dialog), "" if cancelled |
 
 Added for the redesign (docs/design/mockup.src.html):
 
@@ -40,7 +44,12 @@ Added for the redesign (docs/design/mockup.src.html):
 | `create_folder` | `path` | null |
 | `create` | `kind, title, folder` (null = default place) | path |
 | `save_export` | `path, ext` (png or svg), `data` (bytes) | new path, next to `path` |
-| `rename` | `path, to` | new path |
+| `rename` | `path, to` | `{path, updated, failed}`; links to the file in other notes are rewritten |
+| `rows` | `folder` ("" = all) | `{path, title, updated, props}[]` of notes |
+| `set_property` | `path, key, value` (null removes) | null; only that frontmatter key changes |
+| `references` | `path` | `{linked, mentions}`, each `{path, line}[]` |
+| `create_text` | `path, content` | null; `.md` and `.view.json` only, never overwrites |
+| `set_block_external` | `on` | null; vault pages may load nothing from outside |
 | `import_paths` | `paths` (absolute, from drag and drop) | string[] |
 | `version_content` | `path, id` | string |
 | `agent_changes` | | AgentChange[] newest first: `{path, by, at, base, revision}`, base null = the agent created it |
