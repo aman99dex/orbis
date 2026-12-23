@@ -15,6 +15,11 @@ on:
 permissions:
   contents: read
 
+# A newer push replaces the run of an older one; tags and manual runs always finish.
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && github.run_id || format('{0}-{1}', github.event_name, github.ref) }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 env:
   CARGO_TERM_COLOR: always
   APPIMAGE_EXTRACT_AND_RUN: "1"
@@ -61,6 +66,27 @@ jobs:
         uses: actions/upload-artifact@v7
         with: { name: ui-shots, path: shots, if-no-files-found: ignore }
 
+  # The real Windows app and a real agent beside it, checked on disk. The test identifier keeps
+  # its settings apart, and it is an unoptimised build, so it isn't one to hand out.
+  live:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - shell: bash
+        run: npx tauri build --debug --no-bundle --config '{"identifier":"dev.orbis.test"}'
+      - run: mkdir shots
+      - run: node scripts/live-check.mjs target/debug/orbis.exe shots/live
+      - if: success() || failure()
+        run: node scripts/live-presenting.mjs target/debug/orbis.exe shots/talk
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: live-shots, path: shots, if-no-files-found: ignore }
+
   # What the README tells people to do, with no cache.
   source:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
@@ -85,7 +111,7 @@ jobs:
 
   build:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: [test, ui]
+    needs: [test, ui, live]
     strategy:
       fail-fast: false
       matrix:

@@ -104,7 +104,7 @@ async function agent(root) {
   return { stop: () => p.stdin.end(), call: async (name, args) => { const r = await rpc('tools/call', { name, arguments: args }); if (r.error || r.result.isError) throw new Error(JSON.stringify(r)); return r.result.content[0].text } }
 }
 
-const dog = setTimeout(() => { console.log('FAIL  timed out'); app?.kill(); process.exit(1) }, 150_000)
+const dog = setTimeout(() => { console.log('FAIL  timed out'); app?.kill(); process.exit(1) }, 240_000)
 let mcp
 const part = async (name, f) => { try { await f() } catch (e) { check(name, false, e.message); await shot('failed').catch(() => {}) } }
 try {
@@ -215,6 +215,36 @@ try {
     await sleep(2500); await shot('hostile')
     const made = readdirSync(A, { recursive: true }).filter((f) => f.includes('pwned'))
     check('a hostile page cannot reach the app', ran && !made.length && (await js(`return !!document.querySelector('.crumb')`)), made.join() || (await js(`return window.__said.filter((s) => /EVENT|parent access|another vault/.test(s)).join(' | ')`)))
+  })
+
+  // Maths, diagrams, pasted pictures, boards and renames through the real commands and security policy.
+  await part('rich notes', async () => {
+    writeFileSync(join(A, 'Rich.md'), '# Rich\n\nInline $a^2+b^2$ and ==marked==.\n\n```mermaid\ngraph TD; Start-->Finish\n```\n\nSee [[Plan B]].\n')
+    writeFileSync(join(A, 'Plan B.md'), '---\nstatus: todo\n---\n# Plan B\n\nText.\n')
+    await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Rich')`))
+    await jump('Rich'); await crumb('Rich.md')
+    check('maths and diagrams are drawn', await until(() => js(`return !!document.querySelector('.stage .katex') && !!document.querySelector('.stage svg[id]')`), 15000))
+    await shot('rich')
+    await key('e', 'KeyE', 2); await until(() => js(`return !!document.querySelector('.cm-content')`))
+    await click(`document.querySelector('.cm-content .cm-line:last-child')`); await key('End', 'End', 2, 35)
+    await js(`const c = document.createElement('canvas'); c.width = c.height = 4; const b = await new Promise((r) => c.toBlob(r)); const d = new DataTransfer(); d.items.add(new File([b], 'shot.png', { type: 'image/png' })); document.querySelector('.cm-content').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }))`)
+    const png = await until(() => readdirSync(A, { recursive: true }).find((f) => f.endsWith('.png') && !f.startsWith('.')))
+    check('a pasted picture is saved and linked', !!png && await until(() => /!\[[^\]]*\]\([^)]+\.png\)|!\[\[[^\]]+\.png/.test(disk('Rich.md'))), png)
+    await key('e', 'KeyE', 2)
+    check('and shows in the note', await until(() => js(`return [...document.querySelectorAll('.stage img')].some((i) => i.naturalWidth === 4)`)))
+  })
+
+  await part('board', async () => {
+    writeFileSync(join(A, 'Work.view.json'), '{"view":"board","group":"status"}')
+    await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Work')`))
+    await jump('Work')
+    check('a board opens and shows notes by property', (await crumb('Work.view.json')) && await until(() => js(`return document.querySelector('[data-lane=todo]')?.innerText.includes('Plan B')`)), await js(`return document.querySelector('.stage')?.innerText.slice(0, 200)`))
+    await shot('board')
+  })
+
+  await part('rename', async () => {
+    await mcp.call('orbis_move', { path: 'Plan B.md', new_path: 'Projects/Plan C.md' })
+    check('moving a note fixes the links to it', existsSync(join(A, 'Projects/Plan C.md')) && await until(() => disk('Rich.md').includes('[[Plan C]]')), disk('Rich.md').slice(-120))
   })
 
   await part('close', async () => {
