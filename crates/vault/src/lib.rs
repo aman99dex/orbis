@@ -399,7 +399,8 @@ impl Vault {
         }
         fs::create_dir_all(&dir)?;
         let id = Utc::now().format("%Y%m%dT%H%M%S%6fZ").to_string();
-        fs::copy(&abs, dir.join(id))?;
+        // Not fs::copy: on macOS that clones, which reports the original as changed.
+        std::io::copy(&mut fs::File::open(&abs)?, &mut fs::File::create(dir.join(id))?)?;
         let all = self.history(&rel)?;
         let base = self.read_mark(&rel).ok().and_then(|c| c.base); // undo still needs this one
         for old in all.iter().skip(MAX_HISTORY).filter(|id| Some(*id) != base.as_ref()) {
