@@ -536,6 +536,84 @@ fn set_fullscreen(window: WebviewWindow, on: bool) -> Cmd<()> {
     window.set_fullscreen(on).map_err(|e| e.to_string())
 }
 
+/// Where the main window was before it moved to another screen for a talk.
+static BEFORE_TALK: std::sync::Mutex<Option<tauri::PhysicalPosition<i32>>> = std::sync::Mutex::new(None);
+
+/// Opens or closes the presenter view, a second window that shows only app content: it gets no
+/// permissions (capabilities/presenter.json) and no vault files. With a second screen the main
+/// window moves there for the audience. False means nothing was opened: one screen, not `anyway`.
+#[tauri::command(async)]
+fn presenter(handle: AppHandle, window: WebviewWindow, open: bool, anyway: bool) -> Cmd<bool> {
+    let fail = |e: tauri::Error| e.to_string();
+    let existing = handle.get_webview_window("presenter");
+    let mut before = BEFORE_TALK.lock().unwrap_or_else(|e| e.into_inner());
+    if !open {
+        if let Some(p) = existing {
+            p.destroy().map_err(fail)?;
+        }
+        if let Some(at) = before.take() {
+            window.set_fullscreen(false).map_err(fail)?;
+            window.set_position(at).map_err(fail)?;
+        }
+        return Ok(false);
+    }
+    if let Some(p) = existing {
+        p.set_focus().map_err(fail)?;
+        return Ok(true);
+    }
+    let here = window.current_monitor().map_err(fail)?;
+    let other = window
+        .available_monitors()
+        .map_err(fail)?
+        .into_iter()
+        .find(|m| here.as_ref().is_some_and(|h| h.position() != m.position()));
+    if other.is_none() && !anyway {
+        return Ok(false);
+    }
+    let mut view = WebviewWindowBuilder::new(&handle, "presenter", WebviewUrl::App("index.html".into()))
+        .title("Orbis presenter")
+        .inner_size(1100.0, 720.0)
+        .min_inner_size(640.0, 420.0)
+        .background_color(tauri::window::Color(23, 18, 43, 255))
+        .on_navigation(may_navigate)
+        .on_new_window(|_, _| NewWindowResponse::Deny);
+    if let Some(h) = &here {
+        let at = h.position().to_logical::<f64>(h.scale_factor());
+        view = view.position(at.x + 40.0, at.y + 40.0);
+    }
+    let view = view.build().map_err(fail)?;
+    if let Some(m) = other {
+        if before.is_none() {
+            window.set_fullscreen(false).map_err(fail)?;
+            *before = Some(window.outer_position().map_err(fail)?);
+        }
+        window.set_position(*m.position()).map_err(fail)?;
+        window.set_fullscreen(true).map_err(fail)?;
+    }
+    view.set_focus().map_err(fail)?;
+    Ok(true)
+}
+
+/// Saves an exported page where the person says; the page never chooses the path.
+#[tauri::command(async)]
+fn export_html(handle: AppHandle, window: WebviewWindow, name: String, html: String) -> Cmd<String> {
+    let picked = handle
+        .dialog()
+        .file()
+        .set_title("Export as HTML")
+        .set_file_name(name)
+        .add_filter("Web page", &["html"])
+        .set_parent(&window)
+        .blocking_save_file();
+    let Some(file) = picked else { return Ok(String::new()) };
+    let mut dest = text(file.into_path().context("not a local file"))?;
+    if !dest.extension().is_some_and(|e| e.eq_ignore_ascii_case("html")) {
+        dest.as_mut_os_string().push(".html");
+    }
+    std::fs::write(&dest, html).map_err(|e| e.to_string())?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
 /// Where the app's own pages live.
 fn app_origin() -> &'static str {
     if tauri::is_dev() {
@@ -650,7 +728,16 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
     let window = window.decorations(false).shadow(true);
     #[cfg(target_os = "macos")]
     let window = window.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
-    window.build()?;
+    let main = window.build()?;
+    // The presenter view is no use alone and must not keep the app running.
+    let others = handle.clone();
+    main.on_window_event(move |e| {
+        if matches!(e, tauri::WindowEvent::Destroyed)
+            && let Some(p) = others.get_webview_window("presenter")
+        {
+            let _ = p.destroy();
+        }
+    });
 
     sync_behind(handle, folder);
     Ok(())
@@ -662,7 +749,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
         keep_change, undo_change,
         root, cards, search, open_doc, save_content, save_card, create, trash, import_files, neighbors,
         graph, history, restore, open_external, agent_command, export_zip, import_zip, memory_mode, memory_context,
-        recall, set_fullscreen
+        recall, set_fullscreen, presenter, export_html
     ]
 }
 

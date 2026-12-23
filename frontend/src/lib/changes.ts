@@ -141,8 +141,10 @@ export function anchors(md: Md) {
 export function splitSlides(body: string): string[] {
   const lines = body.split(/\r?\n/)
   const rules: number[] = [], heads: number[] = []
-  let fence = ''
+  let fence = '', comment = false // nothing inside code or a `<!-- ... -->` block starts a slide
   lines.forEach((l, i) => {
+    if (comment) { comment = !l.includes('-->'); return }
+    if (!fence && /^ {0,3}<!--/.test(l) && !l.includes('-->') && lines.slice(i).some((x) => x.includes('-->'))) { comment = true; return }
     const f = l.match(/^ {0,3}(`{3,}|~{3,})/)?.[1]
     if (fence) { if (f && f[0] === fence[0] && f.length >= fence.length && l.trim() === f) fence = '' }
     else if (f) fence = f

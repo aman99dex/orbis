@@ -47,6 +47,8 @@
     "allow-version-content",
     "allow-agent-changes",
     "allow-keep-change",
-    "allow-undo-change"
+    "allow-undo-change",
+    "allow-presenter",
+    "allow-export-html"
   ]
 }

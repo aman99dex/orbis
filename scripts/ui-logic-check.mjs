@@ -107,3 +107,22 @@ assert.deepEqual(keepEdits({ title: 'typed' }, null, fresh), fresh)
 const ctrl = { ctrlKey: true, metaKey: false }, meta = { ctrlKey: false, metaKey: true }
 assert.deepEqual([isMod(ctrl, 'mac'), isMod(meta, 'mac'), isMod(ctrl, 'windows'), isMod(ctrl, 'linux')], [false, true, true, true])
 console.log('ui logic: all passed')
+
+// Slide syntax (frontend/src/lib/deck.ts).
+{
+  const { parseSlide, themeOf, withTheme } = await import('../frontend/src/lib/deck.ts')
+  assert.deepEqual(splitSlides('a\n<!-- notes:\n---\n## x\n-->\n---\nb'), ['a\n<!-- notes:\n---\n## x\n-->', 'b'])
+  const s = parseSlide('## T\n\nleft\n<!-- step -->\nmore\n|||\n+ one\n\n<!-- notes: hidden -->\nNote: say this\nand this')
+  assert.equal(s.head, '## T')
+  assert.equal(s.notes, 'hidden\n\nsay this\nand this')
+  assert.deepEqual(s.segments.map((x) => [x.col, x.step, x.md.trim()]), [[0, false, 'left'], [0, true, 'more'], [1, false, '+ one \u2063']])
+  assert.equal(parseSlide('# Only\n## heading').layout, 'title')
+  assert.equal(parseSlide('![[a.png]]').layout, 'image')
+  assert.equal(parseSlide('```\n<!-- step -->\n|||\nNote: code\n```').segments[0].md, '```\n<!-- step -->\n|||\nNote: code\n```')
+  assert.equal(parseSlide('Note: mid-slide stays\n\ntext').notes, '')
+  for (const [before, after] of [['# a\n', '---\ntheme: dark\n---\n# a\n'], ['---\r\ntags: x\r\n---\r\nb', '---\r\ntheme: dark\r\ntags: x\r\n---\r\nb']]) {
+    assert.equal(withTheme(before, 'dark'), after)
+    assert.equal(themeOf(after), 'dark')
+  }
+  assert.equal(withTheme('---\ntags: x\ntheme: paper\n---\nb', ''), '---\ntags: x\n---\nb')
+}
