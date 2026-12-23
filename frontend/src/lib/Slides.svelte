@@ -222,7 +222,7 @@
   const keys = [
     ['→ Space Page Down', 'Next'], ['← Page Up', 'Back'], ['Home, End', 'First, last slide'], ['number, Enter', 'Go to that slide'],
     ['O', 'Overview'], ['B or .', 'Black screen'], ['L', 'Laser pointer'], ['P, then C', 'Draw, clear'],
-    ['S', 'Speaker notes or presenter view'], ['Shift S', 'Presenter window on this screen'], ['?', 'These keys'], ['Esc', 'Close, then exit'],
+    ['S', 'Speaker notes or presenter view'], ['Note:', 'Start a slide’s last paragraph with this to add notes'], ['Shift S', 'Presenter window on this screen'], ['?', 'These keys'], ['Esc', 'Close, then exit'],
   ]
 </script>
 
@@ -250,7 +250,7 @@
     {#if notes}
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
       <section class="notes" aria-label="Speaker notes" onclick={stayPut}>
-        {#if page?.notes}{@html page.notes}{:else}<p>No notes on this slide.</p>{/if}
+        {#if page?.notes}{@html page.notes}{:else}<p>No notes on this slide. Add a last paragraph starting with Note:</p>{/if}
       </section>
     {/if}
     {#if black}<!-- svelte-ignore a11y_click_events_have_key_events --><div class="black" onclick={() => (black = false)}></div>{/if}

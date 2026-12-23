@@ -292,6 +292,9 @@
         <b>{new Date(`${month}-15`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</b>
         <button aria-label="Next month" onclick={() => turn(1)}>›</button>
       </div>
+      {#if !all.some((r) => r.props[dateKey] !== undefined)}
+        <p class="none">Give a note a <code>{dateKey}</code> property (like 2026-12-31) to see it here.</p>
+      {/if}
       <div class="scroll">
         <div class="days">
           {#each ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as d (d)}<span>{d}</span>{/each}

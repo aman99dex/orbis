@@ -1,7 +1,7 @@
 // Asserts for the reader's pure logic (frontend/src/lib/changes.ts).  node scripts/ui-logic-check.mjs
 import assert from 'node:assert/strict'
 import MarkdownIt from 'markdown-it'
-import { agentName, anchors, bodyOffset, diffLines, findFile, frontmatterLength, keepEdits, markBlocks, splitSlides, stripFrontmatter, tasks, toggleTask, wikilinks } from '../frontend/src/lib/changes.ts'
+import { agentName, anchors, bodyOffset, diffLines, findFile, frontmatterLength, keepEdits, keepEndings, markBlocks, splitSlides, stripFrontmatter, tasks, toggleTask, wikilinks } from '../frontend/src/lib/changes.ts'
 import { hideComments, section } from '../frontend/src/lib/obsidian.ts'
 import { isMod } from '../frontend/src/lib/platform.ts'
 
@@ -25,6 +25,13 @@ for (let t = 0; t < 3000; t++) {
   assert.deepEqual(apply(a, b, diffLines(a, b)), b, `${a} -> ${b}`)
 }
 assert.deepEqual(diffLines(['a', 'b'], ['a', 'b']), [])
+// Each line keeps its own ending; new lines get the commonest.
+const mixed = 'a\r\nb\nc\r\nd\r\n'
+assert.equal(keepEndings(mixed, 'a\nb\nc\nd\n'), mixed)
+assert.equal(keepEndings(mixed, 'aX\nb\nc\nd\n'), 'aX\r\nb\nc\r\nd\r\n')
+assert.equal(keepEndings(mixed, 'a\nb\nnew\nc\nd\n'), 'a\r\nb\nnew\r\nc\r\nd\r\n')
+assert.equal(keepEndings('a\rb\rc', 'a\nbX\nc\nd'), 'a\rbX\rc\rd')
+assert.equal(keepEndings('one', 'one\ntwo'), 'one\ntwo')
 assert.deepEqual(diffLines(['a', 'c'], ['a', 'b', 'c']), [{ start: 1, end: 2, removed: [] }])
 assert.deepEqual(diffLines(['a', 'b', 'c'], ['a', 'c']), [{ start: 1, end: 1, removed: ['b'] }])
 // Too different: give up rather than hang; far-apart edits in a long file stay cheap.

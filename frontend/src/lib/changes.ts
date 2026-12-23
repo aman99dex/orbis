@@ -255,3 +255,23 @@ export function keepEdits<T extends Record<string, unknown>>(typed: T, loaded: T
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
   return Object.fromEntries(Object.keys(next).map((k) => [k, same(typed[k], loaded[k]) ? next[k] : typed[k]])) as T
 }
+
+/** `next` (joined with \n) with the line endings of `old`: untouched and edited lines keep theirs, new ones get the commonest. */
+export function keepEndings(old: string, next: string): string {
+  const parts = old.split(/(\r\n|\r|\n)/)
+  const ends = parts.filter((_, i) => i % 2)
+  const count = (e: string) => ends.filter((x) => x === e).length
+  const most = ['\n', '\r\n', '\r'].sort((a, b) => count(b) - count(a))[0]
+  if (count(most) === ends.length) return next.replace(/\n/g, most)
+  const was = parts.filter((_, i) => !(i % 2)), now = next.split('\n')
+  const own: (string | undefined)[] = []
+  let a = 0, b = 0
+  for (const h of [...(diffLines(was, now) ?? [{ start: 0, end: now.length, removed: was }]), { start: now.length, end: now.length, removed: [] }]) {
+    while (b < h.start) own[b++] = ends[a++]
+    // Lines replaced one for one are edits of the same lines.
+    for (let k = 0; k < h.removed.length && b + k < h.end; k++) own[b + k] = ends[a + k]
+    a += h.removed.length
+    b = h.end
+  }
+  return now.map((line, i) => line + (i < now.length - 1 ? (own[i] ?? most) : '')).join('')
+}

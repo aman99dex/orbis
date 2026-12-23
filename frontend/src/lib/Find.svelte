@@ -40,7 +40,7 @@
       error = ''
       stale = false
     } catch (e) {
-      if (n === run) { shown = null; error = String(e) }
+      if (n === run) { shown = null; error = String(e); stale = false }
     }
   }
   $effect(() => {

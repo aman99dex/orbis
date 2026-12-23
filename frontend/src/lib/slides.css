@@ -16,6 +16,9 @@
 .prose.slide h3 { font-size: 1.35em; }
 .prose.slide table { font-size: .85em; }
 .prose.slide img { max-height: 60vh; }
+.prose.slide:has(.diagram) { max-width: 44em; }
+/* Mermaid sizes a diagram for body text; on a slide it takes the width, up to 65% of the height. */
+.prose.slide .diagram svg { width: 100%; max-width: 100% !important; max-height: 65vh; }
 .prose.slide .copy { display: none; }
 .prose.slide input { pointer-events: none; }
 .prose.slide .cols { display: flex; gap: 1.6em; }
@@ -31,11 +34,12 @@
 .prose.slide.layout-image img { width: 100%; height: 100%; max-height: none; object-fit: contain; border-radius: 0; }
 
 /* A slide at a fixed size, scaled by whoever shows it small. */
-.frame { display: flex; width: 1280px; height: 720px; overflow: hidden; background: var(--sheet); color: var(--ink); text-align: left; }
-.frame .prose.slide { padding: 56px 76px; font-size: 32px; }
-.frame .prose.slide img { max-height: 430px; }
-.frame .prose.slide.layout-image { padding: 0; }
-.frame .prose.slide.layout-image img { max-height: none; }
+.slide-frame { display: flex; width: 1280px; height: 720px; overflow: hidden; background: var(--sheet); color: var(--ink); text-align: left; }
+.slide-frame .prose.slide { padding: 56px 76px; font-size: 32px; }
+.slide-frame .prose.slide img { max-height: 430px; }
+.slide-frame .prose.slide .diagram svg { max-height: 468px; }
+.slide-frame .prose.slide.layout-image { padding: 0; }
+.slide-frame .prose.slide.layout-image img { max-height: none; }
 
 #print { position: fixed; top: 0; left: -20000px; width: 700px; }
 @media print {
@@ -49,6 +53,6 @@
   #print article .table { overflow: visible; }
   #print article :is(pre, tr, img, blockquote, figure, svg) { break-inside: avoid; }
   #print article :is(h1, h2, h3, h4) { break-after: avoid; }
-  #print .frame { break-after: page; break-inside: avoid; }
-  #print .frame:last-child { break-after: auto; }
+  #print .slide-frame { break-after: page; break-inside: avoid; }
+  #print .slide-frame:last-child { break-after: auto; }
 }

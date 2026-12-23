@@ -21,7 +21,7 @@
   import Tags from './lib/Tags.svelte'
   import Tasks from './lib/Tasks.svelte'
   import { isMod, modKey } from './lib/platform'
-  import { agentName, ago, findFile } from './lib/changes'
+  import { agentName, ago, findFile, frontmatterLength } from './lib/changes'
   import skill from '../../docs/agent-skill/SKILL.md?raw'
   import ViewPane from './lib/ViewPane.svelte'
   import { isView, makeView, type View } from './lib/view'
@@ -43,6 +43,18 @@
   let presenting = $state(false)
   let palette = $state(false)
   let panel = $state(read('orbis-panel') !== 'off')
+  // Narrow windows have no room for the panel beside the note: it opens over it, on request.
+  const small = matchMedia('(max-width: 900px)')
+  let narrow = $state(small.matches)
+  let over = $state(false)
+  let cardPanel = $state<CardPanel | null>()
+  const panelShown = $derived(narrow ? over : panel)
+  async function togglePanel() {
+    if (panelShown && !((await cardPanel?.flush()) ?? true)) return
+    if (narrow) over = !over
+    else panel = !panel
+  }
+  $effect(() => { void current; over = false })
   let split = $state(read('orbis-split') === 'on')
   $effect(() => store('orbis-split', split ? 'on' : 'off'))
   let dropping = $state(false)
@@ -101,7 +113,7 @@
   // Every way out of the editor goes through here, so typed text is on disk first.
   let goneWarned = ''
   async function leave() {
-    if (!editor || (await editor.flush())) return true
+    if ((!editor || (await editor.flush())) && ((await cardPanel?.flush()) ?? true)) return true
     if (!current || cards.some((c) => c.path === current)) return false
     // The file is gone, so there is nowhere to save to: warn once, then let go.
     if (goneWarned === current) return true
@@ -191,11 +203,11 @@
     presenting = true
   }
 
-  async function exportAs(kind: 'pdf' | 'slides' | 'html') {
-    if (!current) return
+  async function exportAs(kind: 'pdf' | 'slides' | 'html', path = current) {
+    if (!path) return
     try {
-      await open(current, { m: mode }) // the file as it is now, typed text included
-      if (!doc || editor?.unsaved()) return
+      await open(path, { m: path === current ? mode : 'view' }) // the file as it is now, typed text included
+      if (current !== path || !doc || editor?.unsaved()) return
       const { exportDoc } = await import('./lib/present')
       notice = (await exportDoc(doc, kind)) || notice
     } catch (e) { fail(e) }
@@ -211,7 +223,7 @@
     } catch (e) {
       if (current !== p) return
       if (cards.some((c) => c.path === p)) fail(e)
-      else if (editor?.unsaved()) error = `${p} was removed on disk. Your unsaved text is still in the editor; copy it before leaving.`
+      else if (editor?.unsaved() || cardPanel?.unsaved()) error = `${p} was removed on disk. Your unsaved text is still here; copy it before leaving.`
       else { current = null; doc = null; tabs = tabs.filter((t) => t !== p) }
     }
   }
@@ -232,7 +244,9 @@
 
   // Renaming changes the file name and, so the list shows what was typed, the title.
   async function rename(path: string, typed: string) {
-    const name = typed.replace(/[\\/:*?"<>|]/g, ' ').trim().replace(/^\.+/, '')
+    const note = /\.(md|markdown)$/i.test(path)
+    // In a note's name # ^ [ ] would break links to it.
+    const name = typed.replace(note ? /[\\/:*?"<>|#^[\]]/g : /[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '')
     const card = cards.find((c) => c.path === path)
     if (!name || !card || name === card.title) return
     const open_ = current === path, was = mode
@@ -243,18 +257,28 @@
         current = null; doc = null // no editor may save to the old name while it moves
       }
       const file = path.slice(path.lastIndexOf('/') + 1), dot = file.lastIndexOf('.')
-      const to = path.slice(0, path.length - file.length) + name + (dot > 0 ? file.slice(dot) : '')
+      const ext = file.match(/\.view\.json$/i)?.[0] ?? (dot > 0 ? file.slice(dot) : '')
+      const to = path.slice(0, path.length - file.length) + name + ext
       let now = path
       try {
         if (to !== path) now = await api.rename(path, to)
         tabs = tabs.map((p) => (p === path ? now : p))
+        if (note) await retitle(now, card.title, name)
         await refresh()
         const moved = cards.find((c) => c.path === now)
-        if (moved && moved.title !== name) { await api.setTitle(now, name); await refresh() }
+        if (moved && moved.title !== name && !isView(now)) { await api.setTitle(now, name); await refresh() }
       } finally {
         if (open_) await open(now, { m: was })
       }
     } catch (e) { fail(e) }
+  }
+
+  // A first line `# <old title>` follows a rename. No editor holds the file at this point.
+  async function retitle(path: string, old: string, name: string) {
+    const { content, revision } = await api.openDoc(path)
+    const at = frontmatterLength(content), body = content.slice(at)
+    const m = body.match(/^(\uFEFF?(?:[ \t]*\r?\n)*)# ([^\r\n]*)/)
+    if (m?.[2] === old) await api.saveContent(path, content.slice(0, at) + m[1] + '# ' + name + body.slice(m[0].length), revision)
   }
 
   async function importFiles() {
@@ -296,6 +320,17 @@
       await refresh()
       await reload()
     } catch (e) { fail(e) }
+  }
+
+  // The card form's own write: the editor saves first, the form is not flushed again.
+  async function saveCard(card: api.Card) {
+    try {
+      if (editor && !(await editor.flush())) return false
+      await api.saveCard(card)
+      await refresh()
+      await reload()
+      return true
+    } catch (e) { fail(e); return false }
   }
 
   function saved(path: string, content: string, revision: string) {
@@ -356,6 +391,12 @@
   }
   const openView = (kind: View['view'], folder = sidebar?.folderForNew() ?? '') => openMade(() => makeView(kind, folder), 'view')
   const openDaily = () => openMade(() => daily(cards), 'edit')
+  const openTemplate = (t: string) => openMade(() => fromTemplate(cards, t, sidebar?.folderForNew() ?? 'notes'), 'edit')
+  const newTemplate = () => openMade(async () => {
+    const path = 'templates/Untitled template.md'
+    await api.createText(path, '# {{title}}\n\nWritten on {{date}}.\n')
+    return path
+  }, 'edit')
 
   let policy = $state(0) // counts changes of the setting, so an open page is loaded again under it
   let blockExternal = $state(read('orbis-block-external') === 'on')
@@ -399,28 +440,31 @@
     { label: 'New HTML page', icon: 'page', run: () => create('page') },
     { label: 'Open another folder', icon: 'folder', run: () => openFolder(null) },
     { label: 'Bring notes in', icon: 'upload', run: () => bringIn?.show() },
-    { label: 'Theme: System', icon: 'settings', run: () => (theme = '') },
-    { label: 'Theme: Light', icon: 'settings', run: () => (theme = 'light') },
-    { label: 'Theme: Dark', icon: 'settings', run: () => (theme = 'dark') },
+    { label: 'Theme: System', icon: 'settings', words: 'settings preferences', run: () => (theme = '') },
+    { label: 'Theme: Light', icon: 'settings', words: 'settings preferences', run: () => (theme = 'light') },
+    { label: 'Theme: Dark', icon: 'settings', words: 'settings preferences', run: () => (theme = 'dark') },
     { label: 'Focus mode', icon: 'panel', hint: `${modKey} .`, run: () => (focusMode = !focusMode) },
-    { label: 'Larger text', icon: 'settings', hint: `${modKey} =`, run: () => resize(0.1) },
-    { label: 'Smaller text', icon: 'settings', hint: `${modKey} -`, run: () => resize(-0.1) },
-    { label: 'Normal text size', icon: 'settings', hint: `${modKey} 0`, run: () => resize(0) },
-    { label: 'Keyboard shortcuts', icon: 'settings', hint: `${modKey} /`, run: () => shortcuts?.show() },
+    { label: 'Larger text', icon: 'settings', words: 'font zoom settings preferences', hint: `${modKey} =`, run: () => resize(0.1) },
+    { label: 'Smaller text', icon: 'settings', words: 'font zoom settings preferences', hint: `${modKey} -`, run: () => resize(-0.1) },
+    { label: 'Normal text size', icon: 'settings', words: 'font zoom settings preferences', hint: `${modKey} 0`, run: () => resize(0) },
+    { label: 'Keyboard shortcuts', icon: 'settings', words: 'settings preferences help', hint: `${modKey} /`, run: () => shortcuts?.show() },
     { label: 'Find and replace in all notes', icon: 'search', hint: `${modKey} Shift F`, run: () => setMode('find') },
     { label: 'Show all tags', icon: 'tag', run: () => setMode('tags') },
     { label: 'Show all tasks', icon: 'task', run: () => setMode('tasks') },
     { label: 'Show connections', icon: 'graph', hint: `${modKey} G`, run: () => setMode('orbit') },
     ...(canPresent ? [{ label: 'Present this document', icon: 'present' as const, hint: 'F5', run: present }] : []),
     ...(doc?.card.type === 'note' && doc.text ? ([['Export as PDF', 'pdf'], ['Export slides as PDF', 'slides'], ['Export as HTML', 'html']] as const)
-      .map(([label, kind]) => ({ label, icon: 'file' as const, run: () => exportAs(kind) })) : []),
+      .map(([label, kind]) => ({ label, icon: 'file' as const, words: 'export download', run: () => exportAs(kind) })) : []),
     { label: 'Connect an agent', icon: 'plus', run: () => connect?.showModal() },
-    { label: 'Open today’s note', icon: 'note', hint: `${modKey} D`, run: openDaily },
-    ...templates(cards).map((t) => ({ label: `New from template: ${t.path.slice('templates/'.length, -3)}`, icon: 'note' as const, run: () => openMade(() => fromTemplate(cards, t.path, sidebar?.folderForNew() ?? 'notes'), 'edit') })),
+    { label: 'Open today’s note', icon: 'note', words: 'daily journal', hint: `${modKey} D`, run: openDaily },
+    ...templates(cards).map((t) => ({ label: `New from template: ${t.path.slice('templates/'.length, -3)}`, icon: 'note' as const, run: () => openTemplate(t.path) })),
+    ...(templates(cards).length ? [] : [{ label: 'New template', icon: 'note' as const, run: newTemplate }]),
+    { label: 'Export everything as a zip', icon: 'file', words: 'export download backup', run: exportZip },
+    { label: 'Import a zip', icon: 'upload', run: importZip },
     { label: 'New table view', icon: 'file', run: () => openView('table') },
     { label: 'New board view', icon: 'file', run: () => openView('board') },
     { label: 'New calendar view', icon: 'file', run: () => openView('calendar') },
-    { label: `Block external loads in HTML pages: ${blockExternal ? 'on' : 'off'}`, icon: 'settings', run: () => (blockExternal = !blockExternal) },
+    { label: `Block external loads in HTML pages: ${blockExternal ? 'on' : 'off'}`, icon: 'settings', words: 'settings preferences', run: () => (blockExternal = !blockExternal) },
     ...(memoryMode ? [{ label: 'Memory', icon: 'file' as const, run: () => setMode('memory') }] : []),
   ])
 
@@ -467,7 +511,7 @@
       await refresh()
       if (current && (!paths.length || paths.includes(current))) await reload()
     })
-    const offClose = api.onClose(canClose, () => !!editor?.unsaved())
+    const offClose = api.onClose(canClose, () => !!editor?.unsaved() || !!cardPanel?.unsaved())
     const offDrop = isTauri()
       ? getCurrentWebview().onDragDropEvent((e) => {
           const p = e.payload
@@ -491,8 +535,17 @@
       else if (mod && k === 'e' && doc?.text && !drawing) { e.preventDefault(); toggleMode('edit') }
       else if (mod && k === 'g') { e.preventDefault(); toggleMode('orbit') }
       else if (e.key === 'F5' && current) { e.preventDefault(); present() }
+      else if (e.key === 'Escape' && narrow && over) { e.preventDefault(); togglePanel() }
     }
     window.addEventListener('keydown', keys)
+    // Resizing must not take away a form with unsaved typing in it.
+    const resized = () => {
+      const dirty = !!cardPanel?.unsaved()
+      if (small.matches) over = dirty
+      else if (dirty) panel = true
+      narrow = small.matches
+    }
+    small.addEventListener('change', resized)
     // Before the editor sees them: Mod+/ there would wrap the line in a comment.
     const early = (e: KeyboardEvent) => {
       if (!isMod(e) || e.altKey || presenting) return
@@ -515,7 +568,7 @@
       if (failed.length) error = `Couldn't update the links in ${failed.join(', ')}`
     }
     window.addEventListener('orbis:links', links)
-    return () => { off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('keydown', early, true); window.removeEventListener('orbis:links', links) }
+    return () => { small.removeEventListener('change', resized); off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('keydown', early, true); window.removeEventListener('orbis:links', links) }
   })
 
   const crumb = $derived(doc ? [...doc.card.path.split('/').slice(0, -1), doc.card.title].join(' / ') : '')
@@ -526,7 +579,7 @@
 
   <Sidebar bind:this={sidebar} {cards} {folders} {changed} {current} {info} {theme} memory={!!memoryMode}
     onopen={openFile} onnew={create} onnewfolder={createFolder} onimport={importFiles} onrename={rename} ontrash={remove}
-    onreveal={reveal} onview={openView} {blockExternal} onblock={() => (blockExternal = !blockExternal)} onpalette={() => (palette = true)} onfolder={openFolder} ontheme={(t) => (theme = t)}
+    onreveal={reveal} onview={openView} ontoday={openDaily} onfromtemplate={openTemplate} onexportfile={(p, kind) => exportAs(kind, p)} onsize={resize} {blockExternal} onblock={() => (blockExternal = !blockExternal)} onpalette={() => (palette = true)} onfolder={openFolder} ontheme={(t) => (theme = t)}
     {capture} {captureNote} oncapture={(c) => (capture = c)}
     onexport={exportZip} onimportzip={importZip} onmemory={() => setMode('memory')} onconnect={() => connect?.showModal()} onbring={() => bringIn?.show()} onpane={toggleMode} />
 
@@ -550,7 +603,7 @@
               {#if mode === 'edit' && /\.(md|markdown)$/i.test(doc.card.path)}<button aria-pressed={split} onclick={() => (split = !split)}>Side by side</button>{/if}
               <button aria-pressed={mode === 'orbit'} onclick={() => toggleMode('orbit')} title="{modKey}+G">Connections</button>
               {#if canPresent}<button class="primary" onclick={present} title="F5">Present</button>{/if}
-              <button class="panel" aria-pressed={panel} aria-label="Info panel" title="Info panel" onclick={() => (panel = !panel)}><Icon name="panel" /></button>
+              <button class="panel" aria-pressed={panelShown} aria-label="Info panel" title="Info panel" onclick={togglePanel}><Icon name="panel" /></button>
             {/if}
           </div>
         {/if}
@@ -585,8 +638,8 @@
         </div>
       </div>
 
-      {#if panel && doc && (mode === 'view' || mode === 'edit') && !isView(doc.card.path)}
-        <CardPanel {doc} onopen={(p) => open(p, { m: 'view' })} onsave={(card) => change(() => api.saveCard(card))} onprop={(key, value) => change(() => api.setProperty(current!, key, value))}
+      {#if panelShown && doc && (mode === 'view' || mode === 'edit') && !isView(doc.card.path)}
+        <CardPanel bind:this={cardPanel} {doc} onopen={(p) => open(p, { m: 'view' })} onsave={saveCard} onprop={(key, value) => change(() => api.setProperty(current!, key, value))}
           onrestore={(id) => change(() => api.restore(current!, id))} ondelete={remove} />
       {/if}
     </div>
@@ -632,7 +685,7 @@
   /* Rows and columns are pinned to the window: without that they grow to the content and nothing can scroll. */
   .app { --side: 248px; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-template-rows: 46px minmax(0, 1fr); height: 100vh; overflow: hidden; background: var(--chrome); }
   .sheet { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--sheet); border-radius: 12px 0 0 0; overflow: hidden; }
-  .body { flex: 1; display: flex; min-height: 0; }
+  .body { position: relative; flex: 1; display: flex; min-height: 0; }
   .doc { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .tools { display: flex; flex: none; align-items: center; gap: 4px; height: 48px; padding: 0 14px 0 22px; font-size: 15px; color: var(--ink-2); }
   .crumb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -662,8 +715,8 @@
 
   /* Focus mode: the page and nothing else. */
   .app.focus { grid-template-columns: minmax(0, 1fr); }
-  .app.focus > :global(aside), .app.focus .panel { display: none; }
+  .app.focus :global(aside), .app.focus .panel { display: none; }
   .app.focus .sheet { border-radius: 0; }
 
-  @media (max-width: 900px) { .app { --side: 208px; } .panel { display: none; } }
+  @media (max-width: 900px) { .app { --side: 208px; } }
 </style>

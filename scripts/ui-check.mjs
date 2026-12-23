@@ -183,6 +183,7 @@ async function scrolling({ send, check, js, until, size, wheel, click, key, type
 
   // A long HTML page scrolls inside its frame.
   await openItem('Long report'); await sleep(1000)
+  check('it fills its area exactly', await js(`const w = (s) => document.querySelector(s).getBoundingClientRect().width; return Math.abs(w('.stage iframe') - w('.stage')) < 2`))
   let [x, y] = await at('.stage')
   const before = await shot('html-before')
   await wheel(x, y, 800, 4)
@@ -373,7 +374,7 @@ async function creating({ send, check, js, until, size, click, key, type, shot, 
   await until(`document.activeElement?.matches('.tree input')`)
   await type('Kickoff'); await key('Enter'); await sleep(900)
   const renamed = await disk('Projects/Kickoff.md')
-  check('F2 renames the file and keeps the text', renamed?.includes('UNSAVED-BEFORE-RENAME') && renamed.includes('title: Kickoff') && (await disk(inside)) === undefined && (await crumb()) === 'Projects/Kickoff.md', await crumb())
+  check('F2 renames the file and keeps the text', renamed?.includes('UNSAVED-BEFORE-RENAME') && /^(title: |# )Kickoff\r?$/m.test(renamed) && (await disk(inside)) === undefined && (await crumb()) === 'Projects/Kickoff.md', await crumb())
 
   // Tabs: plain click reuses, Ctrl+click and middle click add.
   const before = (await tabs()).length

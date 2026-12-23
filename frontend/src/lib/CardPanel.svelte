@@ -6,7 +6,7 @@
   import Backlinks from './Backlinks.svelte'
 
   let { doc, onopen, onsave, onprop, onrestore, ondelete }: {
-    doc: api.Doc; onopen: (p: string) => void; onsave: (card: api.Card) => void; onprop: (key: string, value: api.Value | null) => void; onrestore: (id: string) => void; ondelete: (p: string) => void
+    doc: api.Doc; onopen: (p: string) => void; onsave: (card: api.Card) => Promise<boolean>; onprop: (key: string, value: api.Value | null) => void; onrestore: (id: string) => void; ondelete: (p: string) => void
   } = $props()
 
   let title = $state(''), summary = $state(''), tags = $state<string[]>([]), tag = $state(''), project = $state('')
@@ -82,7 +82,16 @@
   const allTags = $derived([...new Set([...tags, ...tag.split(',').map((t) => t.trim()).filter(Boolean)])])
   const dirty = $derived(title !== doc.card.title || summary !== written ||
     allTags.join(',') !== (doc.card.tags ?? []).join(',') || project !== (doc.card.project ?? ''))
-  const save = () => onsave({ ...doc.card, title, summary, tags: allTags, project })
+  // App calls this on every way out, so what was typed is on disk first. False: it could not be saved.
+  let saving: Promise<boolean> | null = null
+  export function flush(): Promise<boolean> {
+    if (saving) return saving
+    if (!dirty) return Promise.resolve(true)
+    const card = { ...doc.card, title, summary, tags: allTags, project }
+    addTag()
+    return (saving = onsave(card).finally(() => (saving = null)))
+  }
+  export function unsaved() { return dirty }
 
   const by = $derived(doc.card.created_by && doc.card.created_by !== 'human' ? agentName(doc.card.created_by) : 'a person')
   const size = $derived(doc.size < 1024 ? `${doc.size} B` : doc.size < 1 << 20 ? `${(doc.size / 1024).toFixed(1)} KB` : `${(doc.size / (1 << 20)).toFixed(1)} MB`)
@@ -96,7 +105,7 @@
 {/snippet}
 
 <aside aria-label="Card">
-  <form onsubmit={(e) => { e.preventDefault(); addTag(); save() }}>
+  <form onsubmit={(e) => { e.preventDefault(); addTag(); flush() }}>
     <input class="title" aria-label="Title" bind:value={title} />
 
     <h4><label for="card-summary">Summary</label></h4>
@@ -203,5 +212,6 @@
   dt, dd { margin: 0; color: var(--ink-2); overflow-wrap: anywhere; }
   dd { color: var(--ink); }
   .danger { display: block; margin: 24px 0 0 -8px; padding: 6px 8px; color: var(--danger); }
-  @media (max-width: 900px) { aside { display: none; } }
+  /* Narrow: the panel lies over the note instead of beside it, under the tools bar and its button. */
+  @media (max-width: 900px) { aside { position: absolute; z-index: 15; top: 48px; right: 0; bottom: 0; height: auto; background: var(--sheet); box-shadow: -10px 0 28px #17122b33; } }
 </style>

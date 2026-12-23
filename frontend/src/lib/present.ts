@@ -82,7 +82,7 @@ export async function print(doc: api.Doc, slides: boolean) {
   if (slides) {
     const theme = themeOf(doc.content) || 'light'
     box.innerHTML = '<style>@page { size: 1280px 720px; margin: 0 }</style>' + pages(doc.content)
-      .map((p) => `<section class="frame" data-deck="${theme}"><div class="slide prose layout-${p.layout}">${p.html}</div></section>`).join('')
+      .map((p) => `<section class="slide-frame" data-deck="${theme}"><div class="slide prose layout-${p.layout}">${p.html}</div></section>`).join('')
   } else box.innerHTML = `<style>@page { size: A4; margin: 18mm 16mm }</style><article class="prose">${noteHTML(doc.content)}</article>`
   // Light before anything is drawn, so diagrams come out light too.
   const root = document.documentElement, theme = root.dataset.theme, title = document.title
@@ -90,7 +90,7 @@ export async function print(doc: api.Doc, slides: boolean) {
   document.body.append(box)
   await filled(box, doc.card.path)
   await document.fonts.ready
-  for (const frame of box.querySelectorAll<HTMLElement>('.frame')) fit(frame, frame.querySelector<HTMLElement>('.slide')!)
+  for (const frame of box.querySelectorAll<HTMLElement>('.slide-frame')) fit(frame, frame.querySelector<HTMLElement>('.slide')!)
 
   document.title = doc.card.title // the dialog offers this as the file name
   // On a Mac the print sheet doesn't report back; the first touch after it does.

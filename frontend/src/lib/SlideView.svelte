@@ -24,12 +24,12 @@
 </script>
 
 <div class="mini" bind:clientWidth={width} inert>
-  <div class="frame" data-deck={theme || undefined} bind:this={frame} style="transform: scale({width / 1280})">
+  <div class="slide-frame" data-deck={theme || undefined} bind:this={frame} style="transform: scale({width / 1280})">
     <div class="slide prose layout-{page.layout}" bind:this={slide}>{@html page.html}</div>
   </div>
 </div>
 
 <style>
   .mini { width: 100%; aspect-ratio: 16 / 9; overflow: hidden; position: relative; border-radius: 8px; border: 1px solid var(--line); }
-  .frame { position: absolute; top: 0; left: 0; transform-origin: top left; }
+  .slide-frame { position: absolute; top: 0; left: 0; transform-origin: top left; }
 </style>

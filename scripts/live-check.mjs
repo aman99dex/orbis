@@ -219,7 +219,7 @@ try {
     await key('f', 'KeyF', 10); await until(() => js(`return document.activeElement?.getAttribute('aria-label') === 'Find'`))
     await type('zebra'); await until(() => js(`return document.querySelectorAll('.pane.find mark').length === 2`))
     await click(btn('Replace', `document.querySelector('.stage')`)); await click(`document.querySelector('[aria-label="Replace with"]')`); await type('okapi')
-    await until(() => js(`return document.querySelectorAll('.pane.find ins').length === 2`)); await click(`document.querySelector('.pane.find .apply')`)
+    await until(() => js(`return [...document.querySelectorAll('.pane.find ins')].filter(e => e.textContent === 'okapi').length === 2 && !document.querySelector('.pane.find .apply').disabled`)); await click(`document.querySelector('.pane.find .apply')`)
     check('replace changes the notes', await until(() => !disk('Zoo.md').includes('zebra') && disk('Zoo.md').includes('feed the okapi')), disk('Zoo.md'))
     await shot('replace'); await click(btn('Undo this replace'))
     check('and can be undone', await until(() => disk('Zoo.md').includes('feed the zebra')))

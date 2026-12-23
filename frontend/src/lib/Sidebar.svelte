@@ -5,8 +5,9 @@
   import { menu } from './menu'
   import { buildTree, flatten, parentOf, type Row, type Sort } from './tree'
   import { fileManager, modKey } from './platform'
+  import { templates } from './notes'
 
-  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, ontheme, onexport, onimportzip, onmemory, onconnect, onbring, onpane }: {
+  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, ontheme, ontoday, onfromtemplate, onexportfile, onsize, onexport, onimportzip, onmemory, onconnect, onbring, onpane }: {
     cards: Card[]; folders: string[]; changed: Set<string>; current: string | null
     info: FolderInfo | null; theme: string; memory: boolean
     onopen: (path: string, newTab?: boolean) => void
@@ -16,7 +17,10 @@
     onrename: (path: string, name: string) => void
     ontrash: (path: string) => void
     onreveal: (path: string | null) => void
-    onview: (kind: 'table' | 'board', folder: string) => void
+    onview: (kind: 'table' | 'board' | 'calendar', folder?: string) => void
+    ontoday: () => void; onfromtemplate: (path: string) => void
+    onexportfile: (path: string, kind: 'pdf' | 'slides' | 'html') => void
+    onsize: (step: number) => void
     blockExternal: boolean; onblock: () => void
     capture: string; captureNote: string; oncapture: (shortcut: string) => void
     onpalette: () => void
@@ -153,7 +157,7 @@
   function rowMenu(r: Row, x: number, y: number) {
     sel = r.key
     target = r
-    at = { x: Math.min(x, innerWidth - 232), y: Math.min(y, innerHeight - (r.folder ? 184 : 196)) }
+    at = { x: Math.min(x, innerWidth - 232), y: Math.max(8, Math.min(y, innerHeight - (r.folder ? 184 : r.card?.type === 'note' ? 302 : 196))) }
     tree?.focus()
     open = 'row'
   }
@@ -206,10 +210,18 @@
       <button role="menuitem" onclick={pick(() => onnew('page', folderForNew()))}><Icon name="page" />HTML page</button>
       <button role="menuitem" onclick={pick(() => newFolder())}><Icon name="folder" />Folder</button>
       <hr />
+      <button role="menuitem" onclick={pick(ontoday)}><Icon name="note" />Today’s note</button>
+      {#each [['table', 'Table'], ['board', 'Board'], ['calendar', 'Calendar']] as const as [kind, label] (kind)}
+        <button role="menuitem" onclick={pick(() => onview(kind, folderForNew() ?? ''))}><Icon name="file" />{label}</button>
+      {/each}
+      {#each templates(cards) as t (t.path)}
+        <button role="menuitem" onclick={pick(() => onfromtemplate(t.path))}><Icon name="note" />From template: {t.path.slice('templates/'.length, -3)}</button>
+      {/each}
+      <hr />
       <button role="menuitem" onclick={pick(onimport)}><Icon name="upload" />Add files from this computer</button>
     </div>
   {/if}
-  <button class="find" onclick={onpalette}><Icon name="search" /><span>Search or jump to</span><kbd>{modKey} K</kbd></button>
+  <button class="find" onclick={onpalette}><Icon name="search" /><span class="wide">Search or jump to</span><span class="slim">Search</span><kbd>{modKey} K</kbd></button>
   <div class="panes">
     <button onclick={() => onpane('find')} title="Find in all notes ({modKey}+Shift+F)"><Icon name="search" />Find</button>
     <button onclick={() => onpane('tags')}><Icon name="tag" />Tags</button>
@@ -225,7 +237,7 @@
           <!-- svelte-ignore a11y_click_events_have_key_events -->
           <div class="row" class:sec={section} class:on={!r.folder && r.path === current} class:sel={r.key === sel}
             id={uid(r.key)} role="treeitem" tabindex="-1" aria-level={r.depth + 1} aria-selected={r.key === sel}
-            aria-expanded={r.folder ? r.open : undefined} title={r.card?.summary || r.path}
+            aria-expanded={r.folder ? r.open : undefined} title={r.card ? `${r.name}\n${r.card.summary || r.path}` : r.path}
             style="padding-left:{8 + Math.max(0, r.depth - 1) * 22 + (r.folder && r.depth ? 0 : r.depth > 1 ? 4 : 0)}px"
             onclick={(e) => r.key !== 'new' && click(e, r)}
             onauxclick={(e) => { if (e.button === 1 && !r.folder) { e.preventDefault(); onopen(r.path, true) } }}
@@ -279,6 +291,13 @@
         <button role="menuitemradio" aria-checked={theme === v} onclick={pick(() => ontheme(v))}><span class="tick">{#if theme === v}<Icon name="check" />{/if}</span>{label}</button>
       {/each}
       <hr />
+      <p>Text size</p>
+      <div class="sizes" role="none">
+        {#each [[0.1, 'Larger'], [-0.1, 'Smaller'], [0, 'Normal']] as const as [step, label] (label)}
+          <button role="menuitem" onclick={pick(() => onsize(step))}>{label}</button>
+        {/each}
+      </div>
+      <hr />
       <p>Quick capture</p>
       {#each [['CommandOrControl+Shift+Space', `${modKey} Shift Space`], ['CommandOrControl+Alt+Space', `${modKey} Alt Space`], ['Alt+Shift+N', 'Alt Shift N'], ['off', 'Off']] as [v, label] (v)}
         <button role="menuitemradio" aria-checked={capture === v} onclick={pick(() => oncapture(v))}><span class="tick">{#if capture === v}<Icon name="check" />{/if}</span>{label}</button>
@@ -304,6 +323,12 @@
         <button role="menuitem" onclick={pick(() => onview('board', t.path))}><Icon name="file" />Board view</button>
       {/if}
       <button role="menuitem" onclick={pick(() => onreveal(t.path))}><Icon name="upload" />Show in {fileManager}</button>
+      {#if t.card?.type === 'note'}
+        <hr />
+        {#each [['pdf', 'Export as PDF'], ['slides', 'Export slides as PDF'], ['html', 'Export as HTML']] as const as [kind, label] (kind)}
+          <button role="menuitem" onclick={pick(() => onexportfile(t.path, kind))}><Icon name="file" />{label}</button>
+        {/each}
+      {/if}
       {#if !t.folder}<hr /><button role="menuitem" onclick={pick(() => ontrash(t.path))}><Icon name="close" />Move to recycle bin</button>{/if}
     </div>
   {/if}
@@ -316,6 +341,8 @@
   .find { display: flex; flex: none; align-items: center; gap: 8px; width: 100%; height: 36px; margin: 8px 0 8px; padding: 0 11px; border-radius: 10px; background: var(--chrome-3); color: var(--ink-2); font-size: 15px; font-weight: 500; text-align: left; }
   .find:hover { background: var(--chrome-3); color: var(--ink); }
   .find span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .find .slim { display: none; }
+  @media (max-width: 900px) { .find .wide { display: none; } .find .slim { display: inline; } }
   .panes { display: flex; flex: none; gap: 4px; margin-bottom: 8px; }
   .panes button { display: flex; flex: 1; align-items: center; justify-content: center; gap: 5px; padding: 4px; font-size: 14.5px; color: var(--ink-2); }
   .panes button:hover { background: var(--chrome-3); color: var(--ink); }
@@ -356,4 +383,6 @@
   .menu p.why { font-weight: 500; }
   .menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 4px; }
   .tick { display: flex; width: 17px; }
+  .menu .sizes { display: flex; }
+  .menu .sizes button { justify-content: center; padding: 2px 4px; }
 </style>

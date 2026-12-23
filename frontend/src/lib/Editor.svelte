@@ -35,7 +35,7 @@
   import { inserting, linkImages } from './insert'
   import { follow, type Follow } from './follow'
   import { fixRefs, headings, render, stripFrontmatter, type Heading } from './md'
-  import { bodyOffset } from './changes'
+  import { bodyOffset, keepEndings } from './changes'
 
   let { doc, onsaved, onerror, onchange, links, split = false }: {
     doc: api.Doc; onsaved: (path: string, content: string, revision: string) => void; onerror: (e: string) => void
@@ -59,11 +59,11 @@
 
   // Fixed for this editor's lifetime: App keys it by path, and `doc` moves on before it is destroyed.
   const { card: { path }, content: initial, revision: opened } = untrack(() => doc)
-  const crlf = initial.includes('\r\n') // CodeMirror works in \n; write the file's own endings back
+  let base = initial // the text on disk: CodeMirror works in \n, and each line is written back with its own ending
   let revision = opened
   let saved: Text // what is on disk at `revision`
   const dirty = () => !view.state.doc.eq(saved)
-  const contents = (t: Text) => (crlf ? t.toString().replace(/\n/g, '\r\n') : t.toString())
+  const contents = (t: Text) => keepEndings(base, t.toString())
   const toText = (s: string) => view.state.toText(s)
   const outsideChange = Annotation.define<boolean>()
 
@@ -152,6 +152,7 @@
       const content = contents(snap)
       revision = await api.saveContent(path, content, revision)
       saved = snap
+      base = content
       status = dirty() ? 'unsaved' : 'saved'
       onsaved(path, content, revision)
       return true
@@ -188,6 +189,7 @@
   function adopt(d: api.Doc, undoable = false) {
     clearTimeout(timer)
     revision = d.revision
+    base = d.content
     saved = toText(d.content)
     if (dirty()) replace(saved, undoable)
     conflict = false

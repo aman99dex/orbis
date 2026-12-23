@@ -46,7 +46,7 @@
         <div class="tab" class:on={p === active} role="presentation"
           onauxclick={(e) => { if (e.button === 1) { e.preventDefault(); onclose(p) } }}
           onmousedown={(e) => { if (e.button === 1) e.preventDefault() }}>
-          <button role="tab" aria-selected={p === active} tabindex={p === active ? 0 : -1} title={p} onclick={() => onselect(p)}>
+          <button role="tab" aria-selected={p === active} tabindex={p === active ? 0 : -1} title={c ? `${c.title}\n${p}` : p} onclick={() => onselect(p)}>
             <Icon name={(c?.type as any) || 'file'} /><span>{c?.title ?? p.split('/').pop()}</span>
           </button>
           <button class="x" aria-label="Close {c?.title ?? p}" title="Close (Ctrl+W)" onclick={() => onclose(p)}><Icon name="close" /></button>
