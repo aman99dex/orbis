@@ -1,3 +1,5 @@
+<img src="docs/banner.svg" width="100%" alt="Orbis. Notes, pages, PDFs and images in one folder that you and your agents both read.">
+
 # Orbis: a local-first knowledge base for you and your AI coding agents (MCP)
 
 Local-first context for humans and coding agents. One small desktop app keeps your notes, HTML pages,
