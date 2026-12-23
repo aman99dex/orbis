@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import * as api from './api'
-  import { slides, fixRefs } from './md'
+  import { slides, fixRefs, enhance } from './md'
 
   let { doc, onclose }: { doc: api.Doc; onclose: () => void } = $props()
 
@@ -23,6 +23,7 @@
     if (!slideEl) return
     fixRefs(slideEl, doc.card.path)
     for (const img of slideEl.querySelectorAll('img')) img.onload = fit
+    enhance(slideEl).then(fit)
     tick().then(() => { fit(); if (stage) stage.scrollTop = 0 })
   })
 
