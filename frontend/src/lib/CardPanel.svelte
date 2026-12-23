@@ -2,9 +2,11 @@
   import { untrack } from 'svelte'
   import * as api from './api'
   import { agentName, ago, frontmatterLength, keepEdits } from './changes'
+  import Props from './Props.svelte'
+  import Backlinks from './Backlinks.svelte'
 
-  let { doc, onopen, onsave, onrestore, ondelete }: {
-    doc: api.Doc; onopen: (p: string) => void; onsave: (card: api.Card) => void; onrestore: (id: string) => void; ondelete: (p: string) => void
+  let { doc, onopen, onsave, onprop, onrestore, ondelete }: {
+    doc: api.Doc; onopen: (p: string) => void; onsave: (card: api.Card) => void; onprop: (key: string, value: api.Value | null) => void; onrestore: (id: string) => void; ondelete: (p: string) => void
   } = $props()
 
   let title = $state(''), summary = $state(''), tags = $state<string[]>([]), tag = $state(''), project = $state('')
@@ -114,6 +116,11 @@
 
     {#if dirty}<button type="submit" class="primary save">Save changes</button>{/if}
   </form>
+
+  {#if /\.(md|markdown)$/i.test(doc.card.path)}
+    {#key doc.card.path}<Props props={doc.props ?? {}} onset={onprop} />{/key}
+  {/if}
+  <Backlinks {doc} {onopen} />
 
   <h4>Connected to</h4>
   {#if hood.length === 0}

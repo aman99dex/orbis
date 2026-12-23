@@ -10,14 +10,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
-use orbis_vault::{Card, META_DIR, Vault, is_md, plain_text, split_ext};
+use orbis_vault::{Card, META_DIR, Properties, Reference, Vault, is_md, plain_text, split_ext};
 use rusqlite::{Connection, ErrorCode, Row, TransactionBehavior, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
 pub use watch::WatchGuard;
 
 /// Bump on any schema change: the cache is dropped and rebuilt.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 // edges.raw is what the file says; edges.dst is where it points today. They
 // differ only for wikilinks, which are re-resolved whenever files change.
@@ -36,7 +36,8 @@ CREATE TABLE nodes(
   session TEXT NOT NULL,
   updated INTEGER NOT NULL,
   mtime INTEGER NOT NULL,
-  size INTEGER NOT NULL
+  size INTEGER NOT NULL,
+  props TEXT NOT NULL
 );
 CREATE INDEX nodes_stem ON nodes(stem);
 CREATE INDEX nodes_updated ON nodes(updated);
@@ -90,6 +91,15 @@ pub struct GNode {
     pub agent: bool,
 }
 
+/// A note as a line of a table or a card on a board.
+#[derive(Debug, Clone, Serialize)]
+pub struct PropRow {
+    pub path: String,
+    pub title: String,
+    pub updated: i64,
+    pub props: Properties,
+}
+
 /// What `sync` compares to decide whether a file changed.
 #[derive(Clone, Copy, PartialEq)]
 struct Stamp {
@@ -101,6 +111,7 @@ struct Stamp {
 struct Doc {
     card: Card,
     text: String,
+    props: Properties,
     stamp: Stamp,
 }
 
@@ -222,6 +233,37 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The notes under `folder` ("" is the whole vault, templates left out).
+    pub fn rows(&self, folder: &str) -> Result<Vec<PropRow>> {
+        let db = self.db();
+        // '0' is the character after '/'.
+        let mut st = db.prepare_cached(
+            "SELECT path, title, updated, props FROM nodes
+             WHERE (?1 = '' AND path NOT LIKE 'templates/%') OR (path >= ?1 || '/' AND path < ?1 || '0')
+             ORDER BY path",
+        )?;
+        let rows = st.query_map([folder], |r| {
+            Ok(PropRow { path: r.get(0)?, title: r.get(1)?, updated: r.get(2)?, props: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default() })
+        })?;
+        Ok(rows.filter(|r| r.as_ref().map_or(true, |r| is_md(&r.path))).collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// (notes linking to `rel`, notes mentioning its title), each with the line.
+    pub fn references(&self, rel: &str) -> Result<(Vec<Reference>, Vec<Reference>)> {
+        let linked = self.backlinks(rel)?;
+        let title = self.card(rel)?.title;
+        let words = tokens(&title).join(" ");
+        let mut others: Vec<String> = Vec::new();
+        if !words.is_empty() {
+            let db = self.db();
+            let mut st = db.prepare_cached("SELECT n.path FROM fts JOIN nodes n ON n.id = fts.rowid WHERE fts MATCH ?1 ORDER BY n.updated DESC LIMIT 100")?;
+            // The words in this order, as one phrase.
+            let phrase = format!("body : \"{}\"", words.replace(['"', '*'], ""));
+            others = st.query_map([phrase], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        }
+        self.v.references(rel, &title, &linked, &others)
+    }
+
     /// Every file, every hub and every edge whose ends exist.
     pub fn graph(&self) -> Result<(Vec<GNode>, Vec<Edge>)> {
         let db = self.db();
@@ -326,10 +368,10 @@ impl Index {
     }
 
     fn load(&self, rel: &str, stamp: Stamp) -> Result<Doc> {
-        let (mut card, body) = self.v.read(rel)?;
+        let (mut card, body, props) = self.v.read_all(rel)?;
         card.path = rel.to_string();
         let text = plain_text(rel, &body);
-        Ok(Doc { card, text, stamp })
+        Ok(Doc { card, text, props, stamp })
     }
 }
 
@@ -390,8 +432,8 @@ fn insert(db: &Connection, d: &Doc) -> Result<()> {
     delete(db, rel)?;
     let name = rel.rsplit('/').next().unwrap_or(rel);
     db.prepare_cached(
-        "INSERT INTO nodes(path,stem,type,title,summary,tags,project,created_by,session,updated,mtime,size)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO nodes(path,stem,type,title,summary,tags,project,created_by,session,updated,mtime,size,props)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )?
     .execute(params![
         rel,
@@ -405,7 +447,8 @@ fn insert(db: &Connection, d: &Doc) -> Result<()> {
         c.session,
         c.updated.timestamp(),
         d.stamp.mtime,
-        d.stamp.size
+        d.stamp.size,
+        serde_json::to_string(&d.props)?
     ])?;
     let id = db.last_insert_rowid();
     db.prepare_cached("INSERT INTO fts(rowid,title,summary,tags,body) VALUES(?,?,?,?,?)")?.execute(params![

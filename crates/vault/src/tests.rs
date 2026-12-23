@@ -370,3 +370,78 @@ fn the_lock_serialises_separate_openers() {
     ts.into_iter().for_each(|t| t.join().unwrap());
     assert_eq!(v.read_raw("notes/a.md").unwrap().len(), 60);
 }
+
+#[test]
+fn a_property_change_touches_only_its_own_lines() {
+    let (_d, v) = open();
+    let raw = |v: &Vault| String::from_utf8(v.read_raw("notes/p.md").unwrap()).unwrap();
+    let start = "---\r\n# keep me\r\nversion: 1.10\r\nstatus: todo\r\ndue: 2026-01-02\r\n---\r\n\r\nbody\r\n";
+    v.write_raw("notes/p.md", start.as_bytes()).unwrap();
+    assert!(v.set_property("notes/p.md", "status", Some(&"done".into())).unwrap());
+    assert_eq!(raw(&v), start.replace("status: todo", "status: done"));
+    assert!(!v.set_property("notes/p.md", "status", Some(&"done".into())).unwrap());
+    assert_eq!(v.history("notes/p.md").unwrap().len(), 1);
+    v.set_property("notes/p.md", "rating", Some(&5.into())).unwrap();
+    v.set_property("notes/p.md", "who", Some(&serde_json::json!(["a", "b"]))).unwrap();
+    v.set_property("notes/p.md", "due", None).unwrap();
+    let (_, _, p) = v.read_all("notes/p.md").unwrap();
+    assert_eq!(serde_json::Value::Object(p), serde_json::json!({"version": 1.1, "status": "done", "rating": 5, "who": ["a", "b"]}));
+    assert!(raw(&v).contains("# keep me\r\nversion: 1.10\r\n") && !raw(&v).replace("\r\n", "").contains('\n'));
+
+    v.write_raw("notes/p.md", b"# Plain\n").unwrap();
+    v.set_property("notes/p.md", "done", Some(&true.into())).unwrap();
+    assert_eq!(raw(&v), "---\ndone: true\n---\n\n# Plain\n");
+    v.set_property("notes/p.md", "done", None).unwrap();
+    assert_eq!(raw(&v), "# Plain\n");
+
+    assert!(v.set_property("notes/p.md", "title", Some(&"x".into())).is_err());
+    assert!(v.set_property("notes/p.md", "a\nb", Some(&"x".into())).is_err());
+    for bad in ["---\n{a: 1}\n---\n", "---\na: [\n---\n"] {
+        v.write_raw("notes/p.md", bad.as_bytes()).unwrap();
+        assert!(v.set_property("notes/p.md", "a", Some(&"2".into())).is_err(), "{bad:?}");
+        assert_eq!(raw(&v), bad);
+    }
+}
+
+#[test]
+fn rename_keeps_links_working() {
+    let (_d, v) = open();
+    let put = |p: &str, s: &str| {
+        std::fs::create_dir_all(v.root.join(p).parent().unwrap()).unwrap();
+        v.write_raw(p, s.as_bytes()).unwrap();
+    };
+    let raw = |p: &str| String::from_utf8(v.read_raw(p).unwrap()).unwrap();
+    put("notes/plan.md", "# Plan\n[me](plan.md) [other](other.md) [[other]]\n");
+    put("notes/other.md", "other");
+    put("work/plan.md", "a second plan");
+    let code = "`[[plan]]` and ``[x](plan.md)``\n\n```\n[[plan]]\n```\n\n    [[plan]]\n";
+    let links = "[[plan]] [[Plan#A b|alias]] | [[plan\\|t]] ![[plan.md]]\r\n[a](plan.md#x) [b](./plan.md) [c](<plan.md>) [w](https://plan.md)\r\n- item\r\n\r\n    [[notes/plan]]\r\n[r]: plan.md\r\n";
+    put("notes/hub.md", &format!("---\nlinks:\n- notes/plan.md\nup: '[[plan]]'\n---\n{links}{code}"));
+    put("work/w.md", "[[plan]] [[notes/plan]] [up](../notes/plan.md)\n");
+    v.write_raw("notes/latin.md", b"[[plan]] \xff").unwrap();
+
+    let r = v.rename_linked("notes/plan.md", "notes/archive/big plan.md").unwrap();
+    assert_eq!(r.path, "notes/archive/big plan.md");
+    let want = "[[big plan]] [[big plan#A b|alias]] | [[big plan\\|t]] ![[big plan.md]]\r\n[a](archive/big%20plan.md#x) [b](./archive/big%20plan.md) [c](<archive/big plan.md>) [w](https://plan.md)\r\n- item\r\n\r\n    [[notes/archive/big plan]]\r\n[r]: archive/big%20plan.md\r\n";
+    assert_eq!(raw("notes/hub.md"), format!("---\nlinks:\n- notes/archive/big plan.md\nup: '[[big plan]]'\n---\n{want}{code}"));
+    // [[plan]] beside work/plan.md meant that one, and still does.
+    assert_eq!(raw("work/w.md"), "[[plan]] [[notes/archive/big plan]] [up](../notes/archive/big%20plan.md)\n");
+    // The moved note's own links follow it.
+    assert_eq!(raw("notes/archive/big plan.md"), "# Plan\n[me](big%20plan.md) [other](../other.md) [[other]]\n");
+    assert_eq!(v.read_raw("notes/latin.md").unwrap(), b"[[plan]] \xff");
+    assert_eq!(r.updated, ["notes/archive/big plan.md", "notes/hub.md", "work/w.md"]);
+    assert_eq!(v.history("notes/hub.md").unwrap().len(), 1);
+
+    // A rename must not steal another file's bare link.
+    put("x/a/todo.md", "");
+    put("y.md", "");
+    put("z.md", "[[todo]]");
+    v.rename_linked("y.md", "todo.md").unwrap();
+    assert_eq!(raw("z.md"), "[[x/a/todo]]");
+
+    let (linked, mentions) = v.references("notes/other.md", "other", &["notes/archive/big plan.md".into()], &["notes/hub.md".into()]).unwrap();
+    assert!(linked[0].line.contains("[other](../other.md)") && mentions.is_empty());
+    put("work/w.md", "`other` another\nthe Other thing\n");
+    let (_, m) = v.references("notes/other.md", "other", &[], &["work/w.md".into()]).unwrap();
+    assert_eq!(m[0].line, "the Other thing");
+}

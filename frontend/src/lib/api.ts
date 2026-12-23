@@ -9,7 +9,11 @@ export type Card = {
   tags?: string[]; project?: string; links?: string[]; created_by?: string; session?: string
   updated: string
 }
-export type Doc = { card: Card; content: string; text: boolean; size: number; revision: string }
+export type Value = string | number | boolean | (string | number | boolean)[]
+export type Props = Record<string, any>
+export type Doc = { card: Card; content: string; text: boolean; size: number; revision: string; props?: Props }
+export type PropRow = { path: string; title: string; updated: number; props: Props }
+export type Reference = { path: string; line: string }
 export type Edge = { from: string; to: string; kind: string }
 export type GNode = { id: string; label: string; kind: string; agent?: boolean }
 export type Hood = { cards: Card[]; edges: Edge[] }
@@ -45,7 +49,17 @@ export const openFolder = (path: string | null) => call<string | null>('open_fol
 export const reveal = (path: string | null) => call<null>('reveal', { path })
 export const folders = () => call<string[]>('folders')
 export const createFolder = (path: string) => call<null>('create_folder', { path })
-export const rename = (path: string, to: string) => call<string>('rename', { path, to })
+/** Renames, and rewrites links to the file; how many files changed is announced as `orbis:links`. */
+export async function rename(path: string, to: string): Promise<string> {
+  const r = await call<{ path: string; updated: string[]; failed: string[] }>('rename', { path, to })
+  if (r.updated.length || r.failed.length) window.dispatchEvent(new CustomEvent('orbis:links', { detail: r }))
+  return r.path
+}
+export const rows = (folder: string) => call<PropRow[]>('rows', { folder })
+export const setProperty = (path: string, key: string, value: Value | null) => call<null>('set_property', { path, key, value })
+export const references = (path: string) => call<{ linked: Reference[]; mentions: Reference[] }>('references', { path })
+export const createText = (path: string, content: string) => call<null>('create_text', { path, content })
+export const setBlockExternal = (on: boolean) => call<null>('set_block_external', { on })
 export const importPaths = (paths: string[]) => call<string[]>('import_paths', { paths })
 export const versionContent = (path: string, id: string) => call<string>('version_content', { path, id })
 export const agentChanges = () => call<AgentChange[]>('agent_changes')

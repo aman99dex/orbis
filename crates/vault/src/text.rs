@@ -128,7 +128,7 @@ pub fn extract_links(rel: &str, body: &str) -> Vec<String> {
 }
 
 /// Resolves `link` found in `from`; None if it leaves the vault.
-fn join(from: &str, link: &str) -> Option<String> {
+pub(crate) fn join(from: &str, link: &str) -> Option<String> {
     let mut parts: Vec<&str> = from.split('/').collect();
     parts.pop();
     if link.starts_with('/') {
@@ -147,7 +147,7 @@ fn join(from: &str, link: &str) -> Option<String> {
 }
 
 /// "my%20plan.md" → "my plan.md"; anything that isn't valid stays as written.
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

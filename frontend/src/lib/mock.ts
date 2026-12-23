@@ -73,6 +73,26 @@ function card(path: string): Card {
   }
 }
 const all = () => [...files.keys()].map(card)
+const CARD_KEYS = ['title', 'summary', 'tags', 'project', 'links', 'created_by', 'session']
+const FM = /^---\r?\n([\s\S]*?)\r?\n?---\r?\n/
+function props(path: string): Record<string, any> {
+  const out: Record<string, any> = {}
+  for (const line of read(path).match(FM)?.[1].split('\n') ?? []) {
+    const m = line.match(/^([^:#\s][^:]*):\s*(.*?)\r?$/)
+    if (!m || CARD_KEYS.includes(m[1])) continue
+    try { out[m[1]] = JSON.parse(m[2]) } catch { out[m[1]] = m[2] }
+  }
+  return out
+}
+function setProperty(path: string, key: string, value: unknown) {
+  const text = read(path), fm = text.match(FM)
+  const lines = (fm?.[1] ?? '').split('\n').filter(Boolean)
+  const at = lines.findIndex((l) => l.startsWith(`${key}:`))
+  const line = value === null ? [] : [`${key}: ${typeof value === 'string' && !/^["\[{]|^(true|false|\d+)$/.test(value) ? value : JSON.stringify(value)}`]
+  lines.splice(at < 0 ? lines.length : at, at < 0 ? 0 : 1, ...line)
+  const body = fm ? text.slice(fm[0].length) : text
+  write(path, lines.length ? `---\n${lines.join('\n')}\n---\n${body}` : body)
+}
 const linked: Edge[] = []
 const edges = (): Edge[] => [
   ...linked,
@@ -90,7 +110,7 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
     }
     case 'open_doc': {
       const content = read(a.path)
-      return { card: card(a.path), content, text: !a.path.endsWith('.pdf'), size: content.length, revision: rev(content) }
+      return { props: /\.md$/i.test(a.path) ? props(a.path) : {}, card: card(a.path), content, text: !a.path.endsWith('.pdf'), size: content.length, revision: rev(content) }
     }
     case 'save_content': {
       await sleep(150)
@@ -143,9 +163,33 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
       const v = versions.get(a.path), m = changes.get(a.path)
       if (v) { versions.set(a.to, v); versions.delete(a.path) }
       if (m) { changes.set(a.to, { ...m, path: a.to }); changes.delete(a.path) }
-      emit([a.path, a.to])
-      return a.to
+      const stem = (p: string) => p.split('/').pop()!.replace(/\.md$/, '')
+      const updated: string[] = []
+      for (const [p, c] of files) {
+        const next = c.replaceAll(`[[${stem(a.path)}]]`, `[[${stem(a.to)}]]`)
+        if (next !== c && /\.md$/.test(p)) { write(p, next, true); updated.push(p) }
+      }
+      emit([a.path, a.to, ...updated])
+      return { path: a.to, updated, failed: [] }
     }
+    case 'rows': return [...files.keys()]
+      .filter((p) => /\.md$/i.test(p) && (a.folder ? p.startsWith(`${a.folder}/`) : !p.startsWith('templates/')))
+      .sort().map((p) => ({ path: p, title: card(p).title, updated: 0, props: props(p) }))
+    case 'set_property': setProperty(a.path, a.key, a.value); return null
+    case 'create_text': if (!files.has(a.path)) write(a.path, a.content); return null
+    case 'references': {
+      const stem = a.path.split('/').pop()!.replace(/\.md$/, ''), title = card(a.path).title.toLowerCase()
+      const linked: unknown[] = [], mentions: unknown[] = []
+      for (const [p, c] of files) {
+        if (p === a.path || !p.endsWith('.md')) continue
+        const lines = c.split('\n'), link = lines.find((l) => l.includes(`[[${stem}`) || l.includes(`${stem}.md)`))
+        const said = lines.find((l) => l.toLowerCase().includes(title))
+        if (link) linked.push({ path: p, line: link.trim() })
+        else if (said) mentions.push({ path: p, line: said.trim() })
+      }
+      return { linked, mentions }
+    }
+    case 'set_block_external': return null
     case 'import_paths': return []
     case 'version_content': return versions.get(a.path)!.find((v) => v.id === a.id)!.content
     case 'agent_changes': return [...changes.values()].filter((c) => files.has(c.path) && rev(read(c.path)) === c.revision).sort((x, y) => y.at.localeCompare(x.at))

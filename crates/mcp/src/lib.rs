@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use orbis_index::{Index, Query};
-use orbis_vault::{Card, Lock, Vault, default_ext, dir_for, is_md, is_text, slug, split_ext, split_frontmatter};
+use orbis_vault::{Card, Lock, Renamed, Vault, default_ext, dir_for, is_md, is_text, slug, split_ext, split_frontmatter};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -73,6 +73,10 @@ struct ListIn {
     r#type: Option<String>,
     tag: Option<String>,
     project: Option<String>,
+    /// only notes that have this frontmatter property, e.g. status
+    property: Option<String>,
+    /// with property: only this value (for a list, one of its items)
+    value: Option<String>,
     /// max results, default 10, max 100
     limit: Option<usize>,
 }
@@ -168,6 +172,8 @@ struct CardIn {
     tags: Option<Vec<String>>,
     project: Option<String>,
     links: Option<Vec<String>>,
+    /// Markdown only: other frontmatter keys to set, e.g. {"status": "done"}; null removes one
+    properties: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -304,12 +310,39 @@ impl Server {
     }
 
     #[tool(
-        description = "List cards, most recently updated first. Filter by type, tag or project.",
+        description = "List cards, most recently updated first. Filter by type, tag or project. With property, lists notes by a frontmatter property (status, due, ...) and returns their properties.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn orbis_list(&self, Parameters(i): Parameters<ListIn>) -> CallToolResult {
+        let max = i.limit.filter(|n| (1..=100).contains(n)).unwrap_or(10);
         let q = query(String::new(), i.r#type, i.tag, i.project, i.limit);
-        reply(self.ix.list(&q).map(|cs| json!({"results": cs})))
+        match i.property {
+            Some(p) => reply(self.by_property(&q, &p, i.value.as_deref(), max)),
+            None => reply(self.ix.list(&q).map(|cs| json!({"results": cs}))),
+        }
+    }
+
+    fn by_property(&self, q: &Query, key: &str, value: Option<&str>, max: usize) -> Result<Value> {
+        let is = |v: &Value, want: &str| v.as_str().map_or_else(|| v.to_string() == want, |s| s.eq_ignore_ascii_case(want));
+        let mut rows = self.ix.rows("")?;
+        rows.retain(|r| {
+            let Some(v) = r.props.get(key) else { return false };
+            value.is_none_or(|w| v.as_array().map_or_else(|| is(v, w), |a| a.iter().any(|v| is(v, w))))
+        });
+        rows.sort_by_key(|r| std::cmp::Reverse(r.updated));
+        let tag = q.tag.trim_start_matches('#');
+        let out: Vec<Value> = rows
+            .into_iter()
+            .filter_map(|r| {
+                let c = self.ix.card(&r.path).ok()?;
+                let ok = (q.kind.is_empty() || c.kind == q.kind)
+                    && (q.project.is_empty() || c.project.eq_ignore_ascii_case(&q.project))
+                    && (tag.is_empty() || c.tags.iter().any(|t| t.trim_start_matches('#').eq_ignore_ascii_case(tag)));
+                ok.then(|| json!({"path": r.path, "title": r.title, "summary": c.summary, "properties": r.props}))
+            })
+            .take(max)
+            .collect();
+        Ok(json!({"results": out}))
     }
 
     #[tool(
@@ -335,9 +368,12 @@ impl Server {
     fn read(&self, i: ReadIn) -> Result<Value> {
         let v = &self.ix.v;
         let rel = existing(v, &i.path)?;
-        let card = v.read(&rel)?.0;
+        let (card, _, props) = v.read_all(&rel)?;
         let raw = v.read_raw(&rel)?;
         let mut out = json!({"card": card, "abs_path": v.resolve(&rel)?, "revision": orbis_vault::revision_of(&raw)});
+        if !props.is_empty() {
+            out["properties"] = Value::Object(props);
+        }
         if !is_text(&rel) && !is_textual(&rel, &raw) {
             return Ok(out);
         }
@@ -493,7 +529,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Change a file's card (title, summary, tags, project, links) without touching its body. Omitted fields are kept; an empty value clears.",
+        description = "Change a file's card (title, summary, tags, project, links) or a note's properties (status, due, ...) without touching its body. Omitted fields are kept; an empty value clears.",
         annotations(destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
     fn orbis_update_card(&self, Parameters(i): Parameters<CardIn>, ctx: RequestContext<RoleServer>) -> CallToolResult {
@@ -517,29 +553,42 @@ impl Server {
         if v.revision(&rel)? != before {
             self.mark(&rel, &by, false);
         }
+        for (key, value) in i.properties.unwrap_or_default() {
+            // Marked one by one: the review's starting point stays the first.
+            if v.set_property(&rel, &key, Some(&value).filter(|v| !v.is_null()))? {
+                self.mark(&rel, &by, false);
+            }
+        }
         self.index(&rel)?;
         Ok(json!({"path": rel, "revision": v.revision(&rel)?}))
     }
 
     #[tool(
-        description = "Rename or move a file, card included; never overwrites. Returns linked_from: files that linked to the old path, for you to fix.",
+        description = "Rename or move a file, card included; never overwrites. Links to it in other notes are updated; updated_links lists the files changed.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
-    fn orbis_move(&self, Parameters(i): Parameters<MoveIn>) -> CallToolResult {
-        reply(self.rename(i))
+    fn orbis_move(&self, Parameters(i): Parameters<MoveIn>, ctx: RequestContext<RoleServer>) -> CallToolResult {
+        reply(self.rename(i, client(&ctx)))
     }
 
-    fn rename(&self, i: MoveIn) -> Result<Value> {
+    fn rename(&self, i: MoveIn, by: String) -> Result<Value> {
         let _guard = self.lock()?;
         let from = existing(&self.ix.v, &i.path)?;
         if split_ext(&norm(&self.ix.v, &i.new_path)?).1.is_empty() {
             bail!("new_path {:?} needs a file extension", i.new_path);
         }
-        let linked_from = self.ix.backlinks(&from)?;
-        let to = self.ix.v.rename(&from, &i.new_path)?;
+        let Renamed { path: to, updated, failed } = self.ix.v.rename_linked(&from, &i.new_path)?;
         self.ix.remove(&from)?;
         self.index(&to)?;
-        Ok(json!({"path": to, "linked_from": linked_from}))
+        for rel in &updated {
+            self.mark(rel, &by, false);
+            self.index(rel)?;
+        }
+        let mut out = json!({"path": to, "updated_links": updated});
+        if !failed.is_empty() {
+            out["not_updated"] = json!(failed);
+        }
+        Ok(out)
     }
 
     #[tool(

@@ -47,6 +47,11 @@
     "allow-version-content",
     "allow-agent-changes",
     "allow-keep-change",
-    "allow-undo-change"
+    "allow-undo-change",
+    "allow-rows",
+    "allow-set-property",
+    "allow-references",
+    "allow-create-text",
+    "allow-set-block-external"
   ]
 }
