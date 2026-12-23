@@ -416,6 +416,29 @@ impl Vault {
         Ok(())
     }
 
+    /// Moves a folder and the cards of what is in it to the OS recycle bin; returns the files that were in it.
+    pub fn trash_folder(&self, rel: &str) -> Result<Vec<String>> {
+        let (rel, abs) = self.at(rel)?;
+        if !abs.is_dir() || abs.is_symlink() {
+            bail!("{rel} is not a folder");
+        }
+        let inside = format!("{rel}/");
+        let mut files = Vec::new();
+        self.walk(|p, _| {
+            files.extend(p.starts_with(&inside).then_some(p));
+            Ok(())
+        })?;
+        trash::delete(&abs).with_context(|| format!("move {rel} to the recycle bin"))?;
+        let cards = self.root.join(META_DIR).join("meta").join(&rel);
+        if cards.exists() {
+            trash::delete(&cards)?;
+        }
+        for p in &files {
+            self.keep_change(p)?;
+        }
+        Ok(files)
+    }
+
     /// Renames a file inside the vault, card included. Never overwrites.
     pub fn rename(&self, from: &str, to: &str) -> Result<String> {
         let ((from, a), (to, b)) = (self.at(from)?, self.at(to)?);
@@ -436,23 +459,29 @@ impl Vault {
         }
         fs::create_dir_all(b.parent().unwrap())?;
         fs::rename(&a, &b)?;
-        let (sa, sb) = (self.sidecar_path(&from), self.sidecar_path(&to));
+        self.carry(&from, &to)?;
+        Ok(to)
+    }
+
+    /// Moves what Orbis keeps about a file after the file itself: card, versions, agent mark.
+    fn carry(&self, from: &str, to: &str) -> Result<()> {
+        let (sa, sb) = (self.sidecar_path(from), self.sidecar_path(to));
         if sa.exists() {
             fs::create_dir_all(sb.parent().unwrap())?;
             fs::rename(sa, sb)?;
         }
         // Versions follow the file, joining any left by a deleted file of that name.
-        let (ha, hb) = (self.history_dir(&from), self.history_dir(&to));
-        for id in self.history(&from)? {
+        let (ha, hb) = (self.history_dir(from), self.history_dir(to));
+        for id in self.history(from)? {
             fs::create_dir_all(&hb)?;
             fs::rename(ha.join(&id), hb.join(&id))?;
         }
-        let (ma, mb) = (self.mark_path(&from), self.mark_path(&to));
+        let (ma, mb) = (self.mark_path(from), self.mark_path(to));
         if ma.exists() {
             fs::create_dir_all(mb.parent().unwrap())?;
             fs::rename(ma, mb)?;
         }
-        Ok(to)
+        Ok(())
     }
 
     /// Copies the current version into `.orbis/history/<path>/` so an agent's

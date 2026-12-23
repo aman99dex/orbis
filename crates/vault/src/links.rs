@@ -2,6 +2,7 @@
 //! rename (editing only the link's own text), and the lines that refer to a note.
 
 use std::collections::HashMap;
+use std::fs;
 use std::sync::LazyLock;
 
 use anyhow::{Context as _, Result, bail};
@@ -218,8 +219,8 @@ fn encode(p: &str) -> String {
     p.replace('%', "%25").replace(' ', "%20").replace('(', "%28").replace(')', "%29").replace('#', "%23").replace('?', "%3F")
 }
 
-/// `text` (of the file now at `src`, before at `was`) with links adjusted for `from` → `to`.
-fn relink(text: &str, was: &str, src: &str, from: &str, to: &str, old: &Names, new: &Names) -> Result<Option<String>> {
+/// `text` (of the file now at `src`, before at `was`) with links adjusted for files that moved.
+fn relink(text: &str, was: &str, src: &str, moves: &HashMap<String, String>, old: &Names, new: &Names) -> Result<Option<String>> {
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     let body = text.len() - split_frontmatter(text).1.len();
     for f in find_links(text) {
@@ -227,7 +228,7 @@ fn relink(text: &str, was: &str, src: &str, from: &str, to: &str, old: &Names, n
         let decoded = if f.wiki { String::new() } else { percent_decode(raw) };
         let target = if f.wiki { old.wiki(was, raw) } else { old.path(was, &decoded) };
         let Some(target) = target else { continue };
-        let want = if target == from { to } else { target };
+        let want = moves.get(target).map_or(target, String::as_str);
         let now = if f.wiki { new.wiki(src, raw) } else { new.path(src, &decoded) };
         if now == Some(want) {
             continue;
@@ -251,9 +252,11 @@ fn relink(text: &str, was: &str, src: &str, from: &str, to: &str, old: &Names, n
     }
     // The card's `links:` list holds plain vault paths.
     let (fm, _) = split_frontmatter(text);
-    if let Some(span) = key_lines(fm, "links").filter(|_| from != to) {
+    if let Some(span) = key_lines(fm, "links") {
         let at = text.len() - text.trim_start_matches('\u{FEFF}').len() + text.trim_start_matches('\u{FEFF}').find(fm).unwrap_or(0);
-        for (i, _) in fm[span.clone()].match_indices(from) {
+        let list = &fm[span.clone()];
+        let hits = moves.iter().filter(|(from, to)| from != to).flat_map(|(from, to)| list.match_indices(from.as_str()).map(move |(i, _)| (i, from, to)));
+        for (i, from, to) in hits {
             let i = at + span.start + i;
             let before = text[..i].chars().next_back();
             let after = text[i + from.len()..].chars().next();
@@ -315,16 +318,58 @@ impl Vault {
         // The name as it is on disk, which may differ in case from what was asked.
         let same = |p: &&String| p.to_lowercase() == from.to_lowercase();
         let from = before.iter().find(|p| **p == from).or_else(|| before.iter().find(same)).cloned().unwrap_or(from.clone());
-        let marked: Vec<String> = self.agent_changes().into_iter().map(|c| c.path).collect();
+        let marked = self.marked();
         let to = self.rename(&from, to)?;
-        let after: Vec<String> = before.iter().map(|p| if *p == from { to.clone() } else { p.clone() }).collect();
+        self.fix_links(before, &HashMap::from([(from, to.clone())]), &marked, to)
+    }
+
+    /// Renames or moves a folder with everything in it, and keeps the links to its files
+    /// working. Hold the folder lock. Also returns where each file was and is now.
+    pub fn rename_folder(&self, from: &str, to: &str) -> Result<(Renamed, HashMap<String, String>)> {
+        let ((from, a), (to, b)) = (self.at(from)?, self.at(to)?);
+        if !a.is_dir() || a.is_symlink() {
+            bail!("{from} is not a folder");
+        }
+        if to.to_lowercase().starts_with(&format!("{}/", from.to_lowercase())) {
+            bail!("can't move a folder into itself");
+        }
+        let recase = from.to_lowercase() == to.to_lowercase() && same_file::is_same_file(&a, &b).unwrap_or(false);
+        if b.exists() && !recase {
+            bail!("{to} already exists");
+        }
+        if let Some(c) = to.chars().find(|c| "#^[]|".contains(*c) && !from.contains(*c)) {
+            bail!("a folder's name can't contain {c} because links into it wouldn't work");
+        }
+        let before = self.names()?;
+        let marked = self.marked();
+        fs::create_dir_all(b.parent().context("no parent folder")?)?;
+        fs::rename(&a, &b).with_context(|| format!("move {from} (is a file in it open in another program?)"))?;
+        let inside = format!("{from}/");
+        let moves: HashMap<String, String> =
+            before.iter().filter_map(|p| Some((p.clone(), format!("{to}/{}", p.strip_prefix(&inside)?)))).collect();
+        for (was, now) in &moves {
+            if let Err(e) = self.carry(was, now) {
+                eprintln!("orbis: the card or versions of {was} stayed behind: {e:#}");
+            }
+        }
+        Ok((self.fix_links(before, &moves, &marked, to)?, moves))
+    }
+
+    fn marked(&self) -> Vec<String> {
+        self.agent_changes().into_iter().map(|c| c.path).collect()
+    }
+
+    /// Rewrites the links that `moves` (old path to new) would leave leading elsewhere.
+    fn fix_links(&self, before: Vec<String>, moves: &HashMap<String, String>, marked: &[String], path: String) -> Result<Renamed> {
+        let after: Vec<String> = before.iter().map(|p| moves.get(p).unwrap_or(p).clone()).collect();
+        let back: HashMap<&str, &str> = moves.iter().map(|(a, b)| (b.as_str(), a.as_str())).collect();
         let (old, new) = (Names::new(before), Names::new(after));
-        let mut out = Renamed { path: to.clone(), ..Default::default() };
+        let mut out = Renamed { path, ..Default::default() };
         for src in new.all.iter().filter(|p| is_md(p)) {
-            let was = if *src == to { from.as_str() } else { src.as_str() };
+            let was = back.get(src.as_str()).copied().unwrap_or(src);
             let Ok(raw) = self.read_raw(src) else { continue };
             let Ok(text) = String::from_utf8(raw) else { continue };
-            let next = match relink(&text, was, src, &from, &to, &old, &new) {
+            let next = match relink(&text, was, src, moves, &old, &new) {
                 Ok(Some(next)) => next,
                 Ok(None) => continue,
                 Err(e) => {

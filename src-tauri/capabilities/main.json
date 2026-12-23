@@ -43,6 +43,8 @@
     "allow-reveal",
     "allow-folders",
     "allow-create-folder",
+    "allow-rename-folder",
+    "allow-trash-folder",
     "allow-set-title",
     "allow-rename",
     "allow-import-paths",

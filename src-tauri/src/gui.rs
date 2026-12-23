@@ -415,6 +415,46 @@ fn rename(handle: AppHandle, app: State<App>, path: String, to: String) -> Cmd<M
 }
 
 #[tauri::command(async)]
+fn rename_folder(handle: AppHandle, app: State<App>, path: String, to: String) -> Cmd<Moved> {
+    let f = app.folder();
+    let mut written = lock(&f.saves);
+    let _files = text(f.ix.v.lock())?;
+    let (Renamed { path: new, updated, failed }, moves) = text(f.ix.v.rename_folder(&path, &to))?;
+    let mut paths: Vec<String> = moves.into_iter().flat_map(|(a, b)| [a, b]).collect();
+    paths.extend(updated.iter().cloned());
+    paths.sort();
+    paths.dedup();
+    for p in &paths {
+        written.remove(p);
+        reindex(&f, p);
+    }
+    changed(&handle, vec![]);
+    Ok(Moved { path: new, updated, failed })
+}
+
+#[tauri::command(async)]
+fn trash_folder(handle: AppHandle, window: WebviewWindow, app: State<App>, path: String) -> Cmd<bool> {
+    let f = app.folder();
+    let yes = handle
+        .dialog()
+        .message(format!("Move the folder {path} and everything in it to the recycle bin?"))
+        .title("Delete folder")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("Delete".into(), "Cancel".into()))
+        .parent(&window)
+        .blocking_show();
+    if !yes {
+        return Ok(false);
+    }
+    let _guard = (lock(&f.saves), text(f.ix.v.lock())?);
+    for p in text(f.ix.v.trash_folder(&path))? {
+        reindex(&f, &p);
+    }
+    changed(&handle, vec![]);
+    Ok(true)
+}
+
+#[tauri::command(async)]
 fn rows(app: State<App>, folder: String) -> Cmd<Vec<PropRow>> {
     text(app.folder().ix.rows(&folder))
 }
@@ -987,7 +1027,7 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
 
 fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
     tauri::generate_handler![
-        folder_info, open_folder, reveal, folders, set_title, create_folder, rename, import_paths, version_content, agent_changes,
+        folder_info, open_folder, reveal, folders, set_title, create_folder, rename, rename_folder, trash_folder, import_paths, version_content, agent_changes,
         keep_change, undo_change,
         root, cards, search, open_doc, save_content, save_image, save_card, create, trash, import_files, neighbors,
         graph, history, restore, open_external, agent_command, export_zip, import_zip, memory_mode, memory_context,

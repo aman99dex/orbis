@@ -534,3 +534,32 @@ fn renames_the_right_one_of_two_cases() {
     assert_eq!(v.read_raw("notes/moved.md").unwrap(), b"lower");
     assert_eq!(v.read_raw("notes/Ideas.md").unwrap(), b"upper");
 }
+
+#[test]
+fn folders_move_with_everything_in_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::open(dir.path()).unwrap();
+    let raw = |p: &str| String::from_utf8(v.read_raw(p).unwrap()).unwrap();
+    v.write_raw("Work/a.md", b"see [b](deep/b.md), [[c]] and [out](../notes/out.md)\n").unwrap();
+    v.write_raw("Work/deep/b.md", b"back to [a](../a.md)\n").unwrap();
+    v.write_raw("notes/c.md", b"---\nlinks: [Work/a.md, Work/deep/b.md]\n---\nto [[Work/a]] and [b](../Work/deep/b.md)\n").unwrap();
+    v.write_raw("notes/out.md", b"x\n").unwrap();
+    v.write_raw("Work/pic.txt", b"t").unwrap();
+    v.set_title("Work/pic.txt", "Picture").unwrap();
+    v.snapshot("Work/a.md").unwrap();
+
+    assert!(v.rename_folder("Work", "Work/deep/x").is_err() && v.rename_folder("Work", "notes").is_err());
+    assert!(v.rename_folder("Work", "../out").is_err() && v.rename_folder("Work", ".git").is_err() && v.rename_folder("Work", "a#b").is_err());
+    let (done, moves) = v.rename_folder("Work", "Archive/Old work").unwrap();
+    assert_eq!((done.path.as_str(), moves.len(), done.failed.len()), ("Archive/Old work", 3, 0));
+    assert!(!v.root.join("Work").exists());
+    assert_eq!(raw("Archive/Old work/a.md"), "see [b](deep/b.md), [[c]] and [out](../../notes/out.md)\n");
+    assert_eq!(raw("Archive/Old work/deep/b.md"), "back to [a](../a.md)\n");
+    assert_eq!(raw("notes/c.md"), "---\nlinks: [Archive/Old work/a.md, Archive/Old work/deep/b.md]\n---\nto [[Archive/Old work/a]] and [b](../Archive/Old%20work/deep/b.md)\n");
+    assert_eq!(v.read("Archive/Old work/pic.txt").unwrap().0.title, "Picture");
+    assert!(!v.history("Archive/Old work/a.md").unwrap().is_empty());
+    // Only the letter case.
+    v.rename_folder("Archive", "archive").unwrap();
+    assert!(raw("notes/c.md").contains("[[archive/Old work/a]]") || cfg!(not(target_os = "linux")));
+    assert!(v.trash_folder("notes/c.md").is_err() && v.trash_folder("../x").is_err());
+}

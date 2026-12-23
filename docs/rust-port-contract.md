@@ -42,6 +42,8 @@ Added for the redesign (docs/design/mockup.src.html):
 | `set_title` | `path, title` | null; changes nothing else in the card |
 | `folders` | | string[] of every folder, empty ones included |
 | `create_folder` | `path` | null |
+| `rename_folder` | `path`, `to` | `{path, updated, failed}` like `rename` |
+| `trash_folder` | `path` | whether it was moved to the recycle bin (asks first) |
 | `create` | `kind, title, folder` (null = default place) | path |
 | `save_export` | `path, ext` (png or svg), `data` (bytes) | new path, next to `path` |
 | `rename` | `path, to` | `{path, updated, failed}`; links to the file in other notes are rewritten |
