@@ -1,5 +1,6 @@
 import MarkdownIt from 'markdown-it'
 import { cards, vaultURL } from './api'
+import { drawEmbeds } from './drawEmbed'
 import { anchors, findFile, markBlocks, resolvePath, splitSlides, stripFrontmatter, tasks, wikilinks, type Block, type Hunk } from './changes'
 
 export { resolvePath, stripFrontmatter }
@@ -53,6 +54,7 @@ export function slides(body: string): string[] {
 
 /** Point relative and `![[embedded]]` images inside `el` at the vault and mark wikilinks. */
 export function fixRefs(el: HTMLElement, from: string) {
+  drawEmbeds(el, from)
   const embeds = [...el.querySelectorAll<HTMLImageElement>('img[data-embed]')]
   for (const img of el.querySelectorAll<HTMLImageElement>('img:not([data-embed])')) {
     const p = resolvePath(from, img.getAttribute('src') || '')

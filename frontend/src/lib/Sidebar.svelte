@@ -192,6 +192,7 @@
   {#if open === 'new'}
     <div class="menu" role="menu" aria-label="New" style="top:46px" use:menu={close}>
       <button role="menuitem" onclick={pick(() => onnew('note', folderForNew()))}><Icon name="note" />Note</button>
+      <button role="menuitem" onclick={pick(() => onnew('drawing', folderForNew()))}><Icon name="drawing" />Drawing</button>
       <button role="menuitem" onclick={pick(() => onnew('page', folderForNew()))}><Icon name="page" />HTML page</button>
       <button role="menuitem" onclick={pick(() => newFolder())}><Icon name="folder" />Folder</button>
       <hr />

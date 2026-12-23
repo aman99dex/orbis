@@ -52,6 +52,7 @@ Added for the redesign (docs/design/mockup.src.html):
 | `folders` | | string[] of every folder, empty ones included |
 | `create_folder` | `path` | null |
 | `create` | `kind, title, folder` (null = default place) | path |
+| `save_export` | `path, ext` (png or svg), `data` (bytes) | new path, next to `path` |
 | `rename` | `path, to` | new path |
 | `import_paths` | `paths` (absolute, from drag and drop) | string[] |
 | `version_content` | `path, id` | string |

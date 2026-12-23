@@ -10,6 +10,7 @@
   import Icon from './lib/Icon.svelte'
   import Viewer from './lib/Viewer.svelte'
   import Editor from './lib/Editor.svelte'
+  import Draw from './lib/Draw.svelte'
   import CardPanel from './lib/CardPanel.svelte'
   import Graph from './lib/Graph.svelte'
   import Slides from './lib/Slides.svelte'
@@ -322,10 +323,12 @@
     } catch (e) { fail(e) }
   }
 
+  const drawing = $derived(!!doc?.text && /\.excalidraw$/i.test(doc.card.path))
   const canPresent = $derived(!!doc && (doc.card.type === 'note' || /\.html?$/i.test(doc.card.path)))
 
   const commands = $derived<Command[]>([
     { label: 'New note', icon: 'note', hint: `${modKey} N`, run: () => create('note') },
+    { label: 'New drawing', icon: 'drawing', run: () => create('drawing') },
     { label: 'New HTML page', icon: 'page', run: () => create('page') },
     { label: 'Open another folder', icon: 'folder', run: () => openFolder(null) },
     { label: 'Theme: System', icon: 'settings', run: () => (theme = '') },
@@ -393,7 +396,7 @@
       else if (mod && k === 'n') { e.preventDefault(); create('note') }
       else if (mod && k === 'w') { e.preventDefault(); if (current) closeTab(current) }
       else if (e.ctrlKey && e.key === 'Tab') { e.preventDefault(); cycle(e.shiftKey ? -1 : 1) }
-      else if (mod && k === 'e' && doc?.text) { e.preventDefault(); toggleMode('edit') }
+      else if (mod && k === 'e' && doc?.text && !drawing) { e.preventDefault(); toggleMode('edit') }
       else if (mod && k === 'g') { e.preventDefault(); toggleMode('orbit') }
       else if (e.key === 'F5' && current) { e.preventDefault(); present() }
     }
@@ -426,7 +429,7 @@
               <button onclick={() => setMode('view')}>Close</button>
             {:else if doc}
               <span class="crumb" data-path={doc.card.path} title={doc.card.path}>{crumb}</span>
-              {#if doc.text}<button onclick={() => toggleMode('edit')} title="{modKey}+E">{mode === 'edit' ? 'Read' : 'Edit'}</button>{/if}
+              {#if doc.text && !drawing}<button onclick={() => toggleMode('edit')} title="{modKey}+E">{mode === 'edit' ? 'Read' : 'Edit'}</button>{/if}
             {/if}
             {#if doc && mode !== 'memory'}
               <button aria-pressed={mode === 'orbit'} onclick={() => toggleMode('orbit')} title="{modKey}+G">Connections</button>
@@ -441,6 +444,10 @@
             <Memory mode={memoryMode} />
           {:else if mode === 'orbit'}
             <Graph focus={current} onopen={(p) => open(p, { m: 'view' })} />
+          {:else if drawing}
+            {#key doc!.card.path}
+              <Draw bind:this={editor} doc={doc!} onsaved={saved} onerror={(e) => (error = e)} onchange={change} />
+            {/key}
           {:else if doc && mode === 'edit'}
             {#key doc.card.path}
               <Editor bind:this={editor} {doc} onsaved={saved} onerror={(e) => (error = e)} onchange={change} />
