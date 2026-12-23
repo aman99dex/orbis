@@ -7,6 +7,13 @@ PDFs and images in a plain folder, lets you write, draw, organise and present th
 connect, and lets any MCP-capable agent (Claude Code, Claude Desktop, Cursor, Codex, …) search and write
 to the same place. Your files stay on your machine. Written in Rust with [Tauri](https://tauri.app).
 
+<img src="docs/pictures/write.png" width="100%" alt="A note with a table, tasks, maths and a diagram, its properties and connections beside it">
+
+| | |
+|---|---|
+| <img src="docs/pictures/draw.png" alt="An Excalidraw drawing open in Orbis"> | <img src="docs/pictures/board.png" alt="Notes as a board with columns by status"> |
+| <img src="docs/pictures/present.png" alt="A note shown as slides"> | <img src="docs/pictures/orbit.png" alt="The notes connected to one talk"> |
+
 ## Download
 
 > The downloads are still version 0.1.2, the older app for Windows and macOS. The Rust version described here, with
