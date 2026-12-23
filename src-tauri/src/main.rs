@@ -17,7 +17,7 @@ const USAGE: &str = "usage:
   orbis [-root DIR]                  desktop app
   orbis mcp [-root DIR]              MCP server on stdio for coding agents
   orbis export FILE.zip [-root DIR]  pack this Orbis into one zip
-  orbis import FILE.zip [-root DIR]  merge a zip in (never overwrites)
+  orbis import FILE.zip [-root DIR]  merge a zip in, or a Notion export (never overwrites)
   orbis version";
 
 #[derive(Debug, PartialEq)]
@@ -152,6 +152,18 @@ fn run(cmd: Cmd, root: PathBuf) -> Result<()> {
         Cmd::Export(file) => {
             let n = orbis_portable::export(&Vault::open(&root)?, &file)?;
             println!("exported {n} files to {}", file.display());
+        }
+        Cmd::Import(file) if orbis_portable::is_notion(&file)? => {
+            let ix = open(&root)?;
+            let res = {
+                let _files = ix.v.lock()?;
+                orbis_portable::bring(&ix.v, &orbis_portable::Source::Notion(file))?
+            };
+            ix.sync()?;
+            println!("Notion export: {} pages, {} databases, {} other files in {}", res.pages, res.databases, res.files, res.folder);
+            for s in res.skipped {
+                println!("skipped {}: {}", s.name, s.reason);
+            }
         }
         Cmd::Import(file) => {
             let ix = open(&root)?;

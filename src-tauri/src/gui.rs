@@ -512,6 +512,39 @@ fn import_zip(handle: AppHandle, window: WebviewWindow, app: State<App>) -> Cmd<
     Ok(Some(res))
 }
 
+/// What `bring_preview` was last shown; the page never names a path itself.
+static PICKED: std::sync::Mutex<Option<orbis_portable::Source>> = std::sync::Mutex::new(None);
+
+/// Picks a Notion export (kind "notion") or a folder of notes, and says what importing it would do.
+#[tauri::command(async)]
+fn bring_preview(handle: AppHandle, window: WebviewWindow, app: State<App>, kind: String) -> Cmd<Option<orbis_portable::Brought>> {
+    let dialog = handle.dialog().file().set_parent(&window);
+    let picked = if kind == "notion" {
+        dialog.set_title("Choose the zip Notion gave you").add_filter("Zip archive", &["zip"]).blocking_pick_file()
+    } else {
+        dialog.set_title("Choose a folder of notes").blocking_pick_folder()
+    };
+    let Some(picked) = picked else { return Ok(None) };
+    let path = text(picked.into_path().context("not on this computer"))?;
+    let source = if kind == "notion" { orbis_portable::Source::Notion(path) } else { orbis_portable::Source::Folder(path) };
+    let found = text(orbis_portable::preview(&app.folder().ix.v, &source))?;
+    *PICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(source);
+    Ok(Some(found))
+}
+
+#[tauri::command(async)]
+fn bring_import(handle: AppHandle, app: State<App>) -> Cmd<orbis_portable::Brought> {
+    let f = app.folder();
+    let source = PICKED.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or("choose what to import first")?;
+    let res = {
+        let _guard = (lock(&f.saves), text(f.ix.v.lock())?);
+        text(orbis_portable::bring(&f.ix.v, &source))?
+    };
+    text(f.ix.sync())?;
+    changed(&handle, Vec::new());
+    Ok(res)
+}
+
 #[tauri::command(async)]
 fn memory_mode(app: State<App>) -> &'static str {
     app.mem.as_ref().map_or("", Memory::mode)
@@ -662,7 +695,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
         keep_change, undo_change,
         root, cards, search, open_doc, save_content, save_card, create, trash, import_files, neighbors,
         graph, history, restore, open_external, agent_command, export_zip, import_zip, memory_mode, memory_context,
-        recall, set_fullscreen
+        recall, set_fullscreen, bring_preview, bring_import
     ]
 }
 

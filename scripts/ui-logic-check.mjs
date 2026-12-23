@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import MarkdownIt from 'markdown-it'
 import { agentName, anchors, bodyOffset, diffLines, findFile, frontmatterLength, keepEdits, markBlocks, splitSlides, stripFrontmatter, tasks, toggleTask, wikilinks } from '../frontend/src/lib/changes.ts'
+import { hideComments, section } from '../frontend/src/lib/obsidian.ts'
 import { isMod } from '../frontend/src/lib/platform.ts'
 
 // Diff: applying the hunks to the old lines must give the new ones, for random edits.
@@ -72,7 +73,8 @@ assert.match(w.render('| a |\n|---|\n| [[note\\|alias]] |'), /<a href="orbis-wik
 assert.match(w.render('[[note\\|alias]]'), /href="orbis-wiki:note">alias</)
 assert.match(w.render('[[#Here]]'), /<a href="#Here">Here<\/a>/)
 assert.match(w.render('![[pics/cat.png|200]]'), /<img data-embed="pics\/cat.png" alt="pics\/cat.png" width="200">/)
-assert.match(w.render('![[other note]]'), /<a href="orbis-wiki:other%20note">/)
+assert.match(w.render('![[other note]]'), /<a href="orbis-wiki:other%20note" data-transclude="">/)
+assert.match(w.render('![[pics/cat.png|300x200]]'), / width="300" height="200">/)
 assert.match(w.render('![[x" onerror="y.png]]'), /data-embed="x&quot; onerror=&quot;y.png"/)
 
 // Finding the file a link means.
@@ -106,4 +108,14 @@ assert.deepEqual(keepEdits({ title: 'typed' }, null, fresh), fresh)
 // Ctrl is the editor's own on a Mac.
 const ctrl = { ctrlKey: true, metaKey: false }, meta = { ctrlKey: false, metaKey: true }
 assert.deepEqual([isMod(ctrl, 'mac'), isMod(meta, 'mac'), isMod(ctrl, 'windows'), isMod(ctrl, 'linux')], [false, true, true, true])
+// Obsidian habits.
+assert.equal(hideComments('a %%x%% b\n%%\ny\n%%\nc'), 'a  b\n\n\n\nc')
+assert.equal(hideComments('`%%a%%`\n```\n%%b%%\n```\n50% and %% alone'), '`%%a%%`\n```\n%%b%%\n```\n50% and %% alone')
+const low = (s) => s.toLowerCase()
+assert.equal(section('# A\n## B\nb\n### C\nc\n## D\nd', 'B', low), '## B\nb\n### C\nc')
+assert.equal(section('one\n\ntwo\nlines ^x\n\nthree', '^x', low), 'two\nlines ^x')
+assert.equal(section('- a ^i\n  - kid\n- b', '^i', low), '- a ^i\n  - kid')
+assert.equal(section('para\n\n^y\n\nz', '^y', low), 'para')
+assert.equal(section('a', 'nope', low), null)
+
 console.log('ui logic: all passed')

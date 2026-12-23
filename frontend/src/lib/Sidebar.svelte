@@ -6,7 +6,7 @@
   import { buildTree, flatten, parentOf, type Row } from './tree'
   import { fileManager, modKey } from './platform'
 
-  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onimport, onrename, ontrash, onreveal, onpalette, onfolder, ontheme, onexport, onimportzip, onmemory, onconnect }: {
+  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onimport, onrename, ontrash, onreveal, onpalette, onfolder, ontheme, onexport, onimportzip, onmemory, onconnect, onbring }: {
     cards: Card[]; folders: string[]; changed: Set<string>; current: string | null
     info: FolderInfo | null; theme: string; memory: boolean
     onopen: (path: string, newTab?: boolean) => void
@@ -19,7 +19,7 @@
     onpalette: () => void
     onfolder: (path: string | null) => void
     ontheme: (t: string) => void
-    onexport: () => void; onimportzip: () => void; onmemory: () => void; onconnect: () => void
+    onexport: () => void; onimportzip: () => void; onmemory: () => void; onconnect: () => void; onbring: () => void
   } = $props()
 
   const ROW = 32
@@ -260,6 +260,7 @@
       <hr />
       <button role="menuitem" onclick={pick(onconnect)}><span class="tick"></span>Connect an agent</button>
       {#if memory}<button role="menuitem" onclick={pick(onmemory)}><span class="tick"></span>Memory</button>{/if}
+      <button role="menuitem" onclick={pick(onbring)}><span class="tick"></span>Bring notes in</button>
       <button role="menuitem" onclick={pick(onexport)}><span class="tick"></span>Export everything as a zip</button>
       <button role="menuitem" onclick={pick(onimportzip)}><span class="tick"></span>Import a zip</button>
     </div>

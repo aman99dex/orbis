@@ -22,6 +22,8 @@ What the UI, the shell and the file scheme agree on.
 | `agent_command` | | string |
 | `export_zip` | | string, "" if cancelled |
 | `import_zip` | | `{added, unchanged, renamed}` or null |
+| `bring_preview` | `kind`: `"notion"` or `"folder"` (native picker) | `{folder, pages, databases, files, skipped: [{name, reason}]}` or null; writes nothing |
+| `bring_import` | | the same, after copying what was previewed into the new folder `folder` |
 | `memory_mode` | | `"local"`, `"server"` or `""` |
 | `memory_context` | | string |
 | `recall` | `q` | string |

@@ -1,11 +1,12 @@
 import MarkdownIt from 'markdown-it'
-import { cards, vaultURL } from './api'
-import { anchors, findFile, markBlocks, resolvePath, splitSlides, stripFrontmatter, tasks, wikilinks, type Block, type Hunk } from './changes'
+import { cards, openDoc, vaultURL } from './api'
+import { embedNotes, obsidian } from './obsidian'
+import { anchors, findFile, markBlocks, resolvePath, splitSlides, slug, stripFrontmatter, tasks, wikilinks, type Block, type Hunk } from './changes'
 
 export { resolvePath, stripFrontmatter }
 
 // html:false — agent-written Markdown must never run script in the app window.
-const md = new MarkdownIt({ html: false, linkify: true, typographer: true }).use(tasks).use(anchors).use(wikilinks)
+const md = new MarkdownIt({ html: false, linkify: true, typographer: true }).use(tasks).use(anchors).use(wikilinks).use(obsidian)
 
 // Wide tables and code scroll inside themselves; code gets a copy button.
 md.renderer.rules.table_open = () => '<div class="table"><table>'
@@ -52,7 +53,8 @@ export function slides(body: string): string[] {
 }
 
 /** Point relative and `![[embedded]]` images inside `el` at the vault and mark wikilinks. */
-export function fixRefs(el: HTMLElement, from: string) {
+export function fixRefs(el: HTMLElement, from: string, seen?: string[]) {
+  embedNotes(el, from, { cards, openDoc, find: findFile, resolve: resolvePath, body: stripFrontmatter, slug, render, fix: fixRefs }, seen)
   const embeds = [...el.querySelectorAll<HTMLImageElement>('img[data-embed]')]
   for (const img of el.querySelectorAll<HTMLImageElement>('img:not([data-embed])')) {
     const p = resolvePath(from, img.getAttribute('src') || '')
