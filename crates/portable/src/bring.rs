@@ -15,8 +15,10 @@ use zip::ZipArchive;
 
 const MAX_BYTES: u64 = 4 << 30;
 const MAX_ENTRIES: usize = 100_000;
-/// Longest one name may be, and the longest path inside the new folder.
-const MAX_NAME: usize = 60;
+/// Longest a name from Notion may be (they are whole page titles), any other name, and the
+/// longest path inside the new folder.
+const MAX_TITLE: usize = 60;
+const MAX_NAME: usize = 200;
 const MAX_PATH: usize = 220;
 /// Larger pages are copied as they are, without link or property work.
 const MAX_PAGE: u64 = 16 << 20;
@@ -211,9 +213,9 @@ fn strip_id(stem: &str) -> (&str, bool, &str) {
 }
 
 /// A name every computer can store.
-fn safe(name: &str) -> String {
+fn safe(name: &str, max: usize) -> String {
     let s: String = name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c }).collect();
-    let s: String = s.trim().trim_start_matches('.').chars().take(MAX_NAME).collect();
+    let s: String = s.trim().trim_start_matches('.').chars().take(max).collect();
     let s = s.trim_end_matches(['.', ' ']).trim_start();
     let first = s.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     let device = matches!(first.as_str(), "CON" | "PRN" | "AUX" | "NUL")
@@ -271,6 +273,8 @@ fn plan(found: &mut Found, notion: bool) -> Plan {
         }
     }
 
+    // A folder of Markdown keeps its names, so that links written by name still work.
+    let max = if notion { MAX_TITLE } else { MAX_NAME };
     let mut entities: HashMap<(String, String), String> = HashMap::new();
     let (mut taken, mut files_taken) = (HashSet::new(), HashSet::new());
     let mut out = Plan { files: Vec::new(), moved: HashMap::new() };
@@ -282,9 +286,9 @@ fn plan(found: &mut Found, notion: bool) -> Plan {
             let (stem, ext) = if last { split_ext(seg) } else { (seg.as_str(), "") };
             let (name, had, all) = if notion { strip_id(stem) } else { (stem, false, "") };
             let mut entity = |key: &str, plain: &str| {
-                entities.entry((orig.clone(), key.into())).or_insert_with(|| unique(&mut taken, &new, &safe(plain), "")).clone()
+                entities.entry((orig.clone(), key.into())).or_insert_with(|| unique(&mut taken, &new, &safe(plain, max), "")).clone()
             };
-            let ext: String = safe(&format!("x{ext}")).chars().skip(1).collect();
+            let ext: String = safe(&format!("x{ext}"), max).chars().skip(1).collect();
             let next = if !last {
                 let key = match owners.get(&(orig.clone(), seg.clone())) {
                     Some(o) if !had => o.clone(),
@@ -294,7 +298,7 @@ fn plan(found: &mut Found, notion: bool) -> Plan {
                 out.moved.insert(join(&orig, seg), join(&new, &new_seg));
                 new_seg
             } else {
-                let want = if had { entity(stem.strip_suffix(all).unwrap_or(stem), name) + all } else { safe(stem) };
+                let want = if had { entity(stem.strip_suffix(all).unwrap_or(stem), name) + all } else { safe(stem, max) };
                 unique(&mut files_taken, &new, &want, &ext)
             };
             orig = join(&orig, seg);
@@ -350,7 +354,7 @@ fn gather(v: &Vault, src: &Source) -> Result<(Found, bool, String)> {
     Ok(match src {
         Source::Notion(zip) => (read_zip(zip)?, true, "Notion".into()),
         Source::Folder(dir) => {
-            let name = dir.file_name().map_or_else(|| "Imported".into(), |n| safe(&n.to_string_lossy()));
+            let name = dir.file_name().map_or_else(|| "Imported".into(), |n| safe(&n.to_string_lossy(), MAX_TITLE));
             (read_folder(v, dir)?, false, name)
         }
     })
