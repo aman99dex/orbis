@@ -6,7 +6,8 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import * as api from './api'
-  import { stripFrontmatter, resolvePath } from './md'
+  import { headings, stripFrontmatter, resolvePath } from './md'
+  import Outline from './Outline.svelte'
   import { bodyOffset, slug, toggleTask } from './changes'
   import Changes from './Changes.svelte'
 
@@ -115,6 +116,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="reader" bind:this={root} onclick={click}>
     {#if error}<p class="note" role="alert">{error}</p>{/if}
+    <div class="pin"><Outline items={headings(body)} onjump={(h) => jumpTo(h.id.slice(2))} /></div>
     <Changes doc={shown} {body} {onchange} />
   </div>
 {:else if kind === 'text'}
@@ -152,6 +154,7 @@
 
 <style>
   .reader { min-height: 100%; }
+  .pin { position: sticky; top: 0; height: 0; z-index: 3; }
   .note { margin: 0; padding: 8px 16px; font-size: 15px; background: var(--agent-soft); }
   .column { position: absolute; inset: 0; display: flex; flex-direction: column; }
   .frame { flex: 1; min-height: 0; position: relative; }

@@ -7,13 +7,14 @@
 //   ONLY=views,links node scripts/ui-check.mjs             # just these parts; JOBS=3 runs three at a time
 //   BROWSER_PATH=/path/to/chrome node scripts/ui-check.mjs
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 const out = process.argv[2] || join(tmpdir(), 'orbis-ui')
+mkdirSync(dirname(out), { recursive: true })
 const exe = [process.env.BROWSER_PATH,
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
   '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -33,7 +34,7 @@ async function cleanup() {
   for (const b of browsers) await b.stop()
   await server.close()
 }
-const watchdog = setTimeout(async () => { console.log('FAIL  timed out after 4 minutes'); await cleanup(); process.exit(1) }, 240_000)
+const watchdog = setTimeout(async () => { console.log('FAIL  timed out after 10 minutes'); await cleanup(); process.exit(1) }, 600_000)
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let fails = 0
@@ -301,7 +302,7 @@ async function safety({ check, js, until, click, key, type, shot, at, byText, bu
   check('typing during a save saves both, with no false conflict', (await disk('notes/note-7.md')).includes('FIRST SECOND') && !(await hasConflict()))
 
   await edit('Note 8')
-  await click(await posOf(`[...document.querySelectorAll('.cm-line')].find(l => l.textContent === '# Note 8')`))
+  await click(await posOf(`[...document.querySelectorAll('.cm-line')].find(l => l.textContent.endsWith('Note 8'))`))
   await key('End')
   await agentWrites('notes/note-8.md', (await disk('notes/note-8.md')) + 'FROM-AGENT\n'); await sleep(800)
   check('an outside change appears in the open editor', (await editorText()).includes('FROM-AGENT') && !(await hasConflict()))

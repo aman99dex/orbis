@@ -20,12 +20,12 @@ User stories:
 | `vault` | Folder layout, file CRUD, frontmatter + sidecar cards, path safety, file watcher | — |
 | `index` | SQLite cache: cards, FTS5 search, links, tags; rebuildable from `vault` | vault |
 | `mcp` | `orbis mcp` stdio server exposing search/read/write/neighbors/list/import | index, vault |
-| `ui-shell` | Wails window: sidebar tree, search, viewers (md/html/pdf/image/text), MD/HTML editor | index, vault |
+| `ui-shell` | App window: sidebar tree, search, viewers (md/html/pdf/image/text), MD/HTML editor | index, vault |
 | `graph` | Graph view, filters, focus N hops | index, ui-shell |
 | `slides` | Present MD as slides, HTML full-screen | ui-shell |
 | `portability` | Zip export/import, reindex after import | vault, index |
 | `memory-bridge` | Optional forward to Agentic_Memory (`orbis_recall`) when configured | mcp |
-| `release` | CI builds: Windows `.exe`, macOS universal `.app`/`.dmg` | all |
+| `release` | CI builds: Windows installer + `.exe`, macOS universal `.app`/`.dmg`, Linux AppImage + `.deb` | all |
 
 Build order: `vault → index → mcp` (dogfood with Claude Code from here) `→ ui-shell → graph, slides, portability → memory-bridge → release`.
 
@@ -33,17 +33,16 @@ Build order: `vault → index → mcp` (dogfood with Claude Code from here) `→
 
 | Layer | Choice | Why |
 |---|---|---|
-| App shell | **Wails v2** (Go + system webview: WebView2 / WKWebView) | Small binary, low memory, Go already installed; Tauri would need Rust installed |
-| Language | Go 1.27 | |
-| Index | `modernc.org/sqlite` (pure Go, FTS5) | No CGO for the DB |
-| MCP | `github.com/modelcontextprotocol/go-sdk` | Official SDK, stdio transport |
-| Watcher | `github.com/fsnotify/fsnotify` | |
-| Zip | Go stdlib `archive/zip` | |
-| Frontend | Svelte 5 + TypeScript + Vite (Wails template) | Compiles small, no runtime framework weight |
+| App shell | **Tauri 2** (Rust + system webview: WebView2 / WKWebView / WebKitGTK) | Small binary, low memory, Windows + macOS + Linux from one codebase |
+| Language | Rust (edition 2024), workspace of small crates | |
+| Index | `rusqlite` with bundled SQLite (FTS5) | |
+| MCP | `rmcp` | Official SDK, stdio transport |
+| Watcher | `notify` | |
+| Frontend | Svelte 5 + TypeScript + Vite | Compiles small |
 | Editor | CodeMirror 6 | MD + HTML modes |
 | MD render | markdown-it | |
 | Graph | sigma.js + graphology (WebGL) | Stays smooth at 10k nodes |
-| PDF / images | Native webview (`<iframe>` / `<img>`) | No PDF library needed |
+| PDF / images | Native webview; pdf.js on Linux, where the webview has no viewer | |
 
 ## Storage layout
 
@@ -95,56 +94,40 @@ Links are also parsed from `[[wikilinks]]`, MD links and HTML `<a href>` to vaul
 ## Commands
 
 ```
-Dev:     wails dev
-Build:   wails build                      # current OS
-Test:    go test ./...
-Lint:    golangci-lint run
+Dev:     npm run tauri dev
+Build:   npm run tauri build
+Test:    npm run build:ui && cargo test --workspace
+Lint:    cargo clippy --workspace --all-targets -- -D warnings; npm run check
+UI:      node scripts/ui-check.mjs        # real input against an in-memory vault
+Live:    node scripts/live-check.mjs EXE  # real Windows app + real MCP clients, temp folders
 MCP:     orbis mcp                        # stdio server
-Agent:   claude mcp add orbis -- <path-to>/orbis mcp
 ```
 
 ## Project structure
 
 ```
-main.go              → entry: `orbis` (GUI) | `orbis mcp` (stdio)
-app.go               → Wails-bound methods for the frontend
-internal/vault/      → layout, CRUD, cards, path safety, watcher
-internal/index/      → SQLite schema, indexing, search, graph queries
-internal/mcpserver/  → MCP tool handlers
-internal/portable/   → zip export/import
-frontend/src/        → Svelte UI (viewers, editor, graph, slides)
-docs/decisions/      → ADRs
-docs/learn/          → concept notes (written after things work)
-.github/workflows/   → release builds
-```
-
-## Code style
-
-Go: stdlib-first, errors wrapped with context, no interfaces with one implementation.
-
-```go
-// Resolve returns an absolute path inside root, or an error if rel escapes it.
-func (v *Vault) Resolve(rel string) (string, error) {
-	abs := filepath.Join(v.Root, filepath.Clean("/"+rel))
-	if !strings.HasPrefix(abs, v.Root+string(filepath.Separator)) {
-		return "", fmt.Errorf("path %q escapes vault", rel)
-	}
-	return abs, nil
-}
+crates/vault/     → layout, CRUD, cards, versions, agent changes, path safety, folder lock
+crates/index/     → SQLite schema, indexing, search, graph queries, watcher
+crates/mcp/       → MCP tool handlers, Agentic Memory bridge
+crates/portable/  → zip export/import
+src-tauri/        → entry: `orbis` (window) | `orbis mcp` | `orbis export|import`; commands, file scheme
+frontend/src/     → Svelte UI
+scripts/          → interface, live and build checks
+docs/rust-port-contract.md → commands between the UI and the shell
 ```
 
 ## Testing strategy
 
-- `go test ./...` on core logic: vault (path safety, cards), index (search, links, rebuild), portable (zip roundtrip), mcpserver (each tool against a temp vault).
+- `cargo test` on core logic: vault (path safety, cards), index (search, links, rebuild), portable (zip roundtrip), mcpserver (each tool against a temp vault).
 - One stdio smoke test: spawn `orbis mcp`, call `orbis_write` then `orbis_search`.
-- UI: manual checks via running the app; no frontend test framework in v1.
-- Tests use `t.TempDir()` vaults — never the real `~/Orbis`.
+- UI: `scripts/ui-check.mjs` and `scripts/live-check.mjs` drive it with real mouse and keyboard input.
+- Tests use temporary vaults — never the real `~/Orbis`.
 
 ## Boundaries
 
-- **Always:** keep files the source of truth (index is disposable); validate every agent-supplied path stays in the vault; make zero network calls from the app shell; run `go test ./...` before commits.
+- **Always:** keep files the source of truth (index is disposable); validate every agent-supplied path stays in the vault; make zero network calls from the app shell; run `cargo test --workspace` before commits.
 - **Ask first:** new dependencies beyond the table above; code signing / notarization setup; changing the storage layout or card keys after v1.
-- **Never:** send data anywhere off-machine; delete user files without explicit action; let HTML pages access the Wails bridge (sandboxed iframe, no same-origin); add Claude attribution to commits.
+- **Never:** send data anywhere off-machine; delete user files without explicit action; let HTML pages call app commands (sandboxed iframe, no same-origin); add Claude attribution to commits.
 
 ## Success criteria
 
@@ -166,7 +149,7 @@ func (v *Vault) Resolve(rel string) (string, error) {
 
 ## Decisions (resolved 2026-11-04)
 
-1. **Wails (Go)** over Tauri (Rust): Go installed, Rust not.
+1. ~~Wails (Go) over Tauri (Rust)~~ replaced by decision 10.
 2. **Type-first layout** (`notes/ pages/ …`), `project:` field groups across types.
 3. **External loads in HTML pages allowed** by default; a setting blocks them.
 4. **Unsigned v1** builds; signing later.
@@ -175,3 +158,6 @@ func (v *Vault) Resolve(rel string) (string, error) {
 7. **GPU stays on** (2026-11-06, Aman: "I don't care for size, I want it to work well"). WebView2's GPU process costs ~95 MB (total ~260 MB idle at 1k files); turning it off reached 187 MB but forces software WebGL for the orbit graph.
 8. **Personal repo:** `github.com/aman99dex/orbis` (not the neofloai org).
 9. **Agentic Memory works locally** (2026-11-06, Aman): besides `MEMORY_URL`, Orbis runs the `agentic-memory` CLI (PATH or `ORBIS_MEMORY_CMD`) so no server is needed; agents pass their project folder, the app shows a Memory view (briefing + recall).
+10. **Rewritten in Rust with Tauri** (2026-12-23, replaces decision 1): Linux builds, a smaller trusted core and file locking shared by the app and agents. Folder format and MCP tools stayed compatible.
+11. **Agent edits are marked, not blocked:** an agent's change is live at once and shows as a change to keep or undo; any later edit by a person accepts it.
+12. **Any folder can be opened** (an Obsidian vault, a repo's docs). Orbis adds its standard folders only to an empty one.
