@@ -201,6 +201,27 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
       emit([a.path, a.to, ...updated])
       return { path: a.to, updated, failed: [] }
     }
+    case 'rename_folder': {
+      if (dirs.has(a.to)) throw `${a.to} already exists`
+      const next = (p: string) => (p === a.path || p.startsWith(`${a.path}/`) ? a.to + p.slice(a.path.length) : p)
+      for (const d of [...dirs]) if (next(d) !== d) { dirs.delete(d); dirs.add(next(d)) }
+      const paths = [...files.keys()].filter((p) => next(p) !== p)
+      for (const p of paths) {
+        files.set(next(p), files.get(p)!); files.delete(p)
+        const v = versions.get(p)
+        if (v) { versions.set(next(p), v); versions.delete(p) }
+      }
+      emit([])
+      return { path: a.to, updated: [], failed: [] }
+    }
+    case 'trash_folder': {
+      if (!confirm(`Move ${a.path} and everything in it to the recycle bin?`)) return false
+      const inside = (p: string) => p === a.path || p.startsWith(`${a.path}/`)
+      for (const d of [...dirs]) if (inside(d)) dirs.delete(d)
+      for (const p of [...files.keys()]) if (inside(p)) files.delete(p)
+      emit([])
+      return true
+    }
     case 'rows': return [...files.keys()]
       .filter((p) => /\.md$/i.test(p) && (a.folder ? p.startsWith(`${a.folder}/`) : !p.startsWith('templates/')))
       .sort().map((p) => ({ path: p, title: card(p).title, updated: 0, props: props(p) }))

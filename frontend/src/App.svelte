@@ -26,6 +26,8 @@
   import ViewPane from './lib/ViewPane.svelte'
   import { isView, makeView, type View } from './lib/view'
   import { daily, fromTemplate, templates } from './lib/notes'
+  import { moved, within } from './lib/tree'
+  import { os } from './lib/platform'
 
   type Mode = 'view' | 'edit' | 'orbit' | 'memory' | 'find' | 'tags' | 'tasks'
   const PANES = { find: 'Find in all notes', tags: 'Tags', tasks: 'Tasks', orbit: 'Connections', memory: 'Memory' }
@@ -99,6 +101,45 @@
     if (restored && info) store(`orbis-tabs:${info.root}`, JSON.stringify({ tabs, active: current }))
   })
 
+  // Pinned files, remembered per folder. A pin whose file is missing is not shown.
+  let pins = $state<string[]>([])
+  $effect(() => {
+    if (restored && info) store(`orbis-pins:${info.root}`, JSON.stringify(pins))
+  })
+  const togglePin = (path: string) => (pins = pins.includes(path) ? pins.filter((p) => p !== path) : [...pins, path])
+
+  // The documents visited, and where in that list we are.
+  let visited = $state<string[]>([])
+  let spot = $state(-1)
+  /** The place in `visited` one step back or forward, past deleted files; -1 if there is none. */
+  function step(by: 1 | -1) {
+    const on = current === visited[spot] && (mode === 'view' || mode === 'edit')
+    // Away from the list's own document (Home, a pane), "back" means return to it.
+    for (let i = by < 0 && !on ? spot : spot + by; i >= 0 && i < visited.length; i += by)
+      if (!(on && visited[i] === current) && cards.some((c) => c.path === visited[i])) return i
+    return -1
+  }
+  const back = $derived(step(-1)), forward = $derived(step(1))
+  function go(by: 1 | -1) {
+    const i = by < 0 ? back : forward
+    if (i >= 0) open(visited[i], { visit: i })
+  }
+
+  // Everything that remembers a path follows a rename or move.
+  function follow(from: string, to: string) {
+    const next = (p: string) => moved(p, from, to)
+    tabs = tabs.map(next); pins = pins.map(next); visited = visited.map(next)
+    for (const p of [...fresh]) if (next(p) !== p) { fresh.delete(p); fresh.add(next(p)) }
+    sidebar?.moved(from, to)
+  }
+  // Forgets what was deleted.
+  function forget(gone: string) {
+    const stays = (p: string) => !within(p, gone)
+    tabs = tabs.filter(stays); pins = pins.filter(stays)
+    spot = visited.slice(0, spot + 1).filter(stays).length - 1
+    visited = visited.filter(stays)
+  }
+
   const changed = $derived(new Set(changes.map((c) => c.path)))
   const home = $derived(!current && (mode === 'view' || mode === 'edit'))
 
@@ -133,12 +174,12 @@
       const name = title.replace(/[\\/:*?"<>|#^[\]]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+|\.+$/g, '').slice(0, 80).trim()
       if (!name || /^untitled/i.test(name)) return
       const now = await api.rename(path, path.slice(0, path.lastIndexOf('/') + 1) + name + '.md')
-      tabs = tabs.map((p) => (p === path ? now : p))
+      follow(path, now)
       await refresh()
     } catch {} // a file by that name exists: it stays untitled.md, with its own title
   }
 
-  async function open(path: string, { m = mode === 'edit' && /\.(md|markdown|txt)$/i.test(path) ? 'edit' : 'view', newTab = false }: { m?: Mode; newTab?: boolean } = {}) {
+  async function open(path: string, { m = mode === 'edit' && /\.(md|markdown|txt)$/i.test(path) ? 'edit' : 'view', newTab = false, visit }: { m?: Mode; newTab?: boolean; visit?: number } = {}) {
     const n = ++nav
     try {
       if (!(await leave())) return
@@ -152,6 +193,8 @@
       }
       doc = d
       current = path
+      if (visit !== undefined) spot = visit
+      else if (visited[spot] !== path) { visited = [...visited.slice(0, spot + 1), path]; spot = visited.length - 1 }
       mode = m === 'edit' && !d.text ? 'view' : m
       error = ''
       if (left !== path) nameNew(left)
@@ -249,27 +292,84 @@
     const name = typed.replace(note ? /[\\/:*?"<>|#^[\]]/g : /[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '')
     const card = cards.find((c) => c.path === path)
     if (!name || !card || name === card.title) return
-    const open_ = current === path, was = mode
+    const file = path.slice(path.lastIndexOf('/') + 1), dot = file.lastIndexOf('.')
+    const ext = file.match(/\.view\.json$/i)?.[0] ?? (dot > 0 ? file.slice(dot) : '')
+    await relocate(path, path.slice(0, path.length - file.length) + name + ext, api.rename, async (now) => {
+      if (note) await retitle(now, card.title, name)
+      await refresh()
+      const after = cards.find((c) => c.path === now)
+      if (after && after.title !== name && !isView(now)) { await api.setTitle(now, name); await refresh() }
+    })
+  }
+
+  // Moves a file or folder. Typed text is saved first, and what was open is opened again.
+  async function relocate(from: string, to: string, call: (from: string, to: string) => Promise<string>, then: (now: string) => Promise<unknown> = () => refresh()) {
+    const was = mode, at = current
+    const open_ = !!at && within(at, from)
     try {
       // Renaming rewrites links in other notes, maybe the one being typed in.
       if (!(await leave())) return
       if (open_) {
         current = null; doc = null // no editor may save to the old name while it moves
       }
-      const file = path.slice(path.lastIndexOf('/') + 1), dot = file.lastIndexOf('.')
-      const ext = file.match(/\.view\.json$/i)?.[0] ?? (dot > 0 ? file.slice(dot) : '')
-      const to = path.slice(0, path.length - file.length) + name + ext
-      let now = path
+      let now = from
       try {
-        if (to !== path) now = await api.rename(path, to)
-        tabs = tabs.map((p) => (p === path ? now : p))
-        if (note) await retitle(now, card.title, name)
-        await refresh()
-        const moved = cards.find((c) => c.path === now)
-        if (moved && moved.title !== name && !isView(now)) { await api.setTitle(now, name); await refresh() }
+        if (to !== from) now = await call(from, to)
+        follow(from, now)
+        await then(now)
       } finally {
-        if (open_) await open(now, { m: was })
+        if (open_) await open(moved(at!, from, now), { m: was })
       }
+    } catch (e) { fail(e) }
+  }
+
+  const inFolder = (folder: string, path: string) => (folder ? folder + '/' : '') + path.slice(path.lastIndexOf('/') + 1)
+  const move = (path: string, folder: string, isFolder: boolean) => relocate(path, inFolder(folder, path), isFolder ? api.renameFolder : api.rename)
+
+  function renameFolder(path: string, typed: string) {
+    const name = typed.replace(/[\\/:*?"<>|#^[\]]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+|\.+$/g, '')
+    const to = path.slice(0, path.lastIndexOf('/') + 1) + name
+    if (name && to !== path) relocate(path, to, api.renameFolder)
+  }
+
+  async function removeFolder(path: string) {
+    const under = () => !!current && within(current, path)
+    try {
+      if (under() && !(await leave())) return // the recycle bin gets the latest text
+      if (!(await api.trashFolder(path))) return
+      forget(path)
+      if (under()) { current = null; doc = null; mode = 'view' }
+      await refresh()
+      if (!current && tabs.length && mode === 'view') await open(tabs[tabs.length - 1])
+    } catch (e) { fail(e) }
+  }
+
+  // "name copy.ext", then "name copy 2.ext", beside the file.
+  async function duplicate(path: string) {
+    try {
+      if (!(await leave())) return
+      const d = await api.openDoc(path)
+      const dir = path.slice(0, path.lastIndexOf('/') + 1), file = path.slice(dir.length)
+      const ext = file.match(/\.view\.json$/i)?.[0] ?? file.slice(file.lastIndexOf('.'))
+      const have = new Set(cards.map((c) => c.path.toLowerCase()))
+      let to = `${dir}${file.slice(0, -ext.length)} copy${ext}`
+      for (let i = 2; have.has(to.toLowerCase()); i++) to = `${dir}${file.slice(0, -ext.length)} copy ${i}${ext}`
+      if (/\.(md|markdown|view\.json)$/i.test(ext)) await api.createText(to, d.content)
+      else {
+        // Pages and drawings can't be written by name: make one, fill it, then name it.
+        const made = await api.create(/excalidraw$/i.test(ext) ? 'drawing' : 'page', '', dir.slice(0, -1))
+        await api.saveContent(made, d.content, (await api.openDoc(made)).revision)
+        await api.rename(made, to)
+      }
+      await refresh()
+      if (!isView(to)) {
+        // Two files with one title can't be told apart in the list.
+        const title = d.card.title + to.slice(dir.length + file.length - ext.length, -ext.length)
+        if (/\.(md|markdown)$/i.test(ext)) await retitle(to, d.card.title, title)
+        await refresh()
+        if (cards.find((c) => c.path === to)?.title !== title) { await api.setTitle(to, title); await refresh() }
+      }
+      await openFile(to)
     } catch (e) { fail(e) }
   }
 
@@ -306,7 +406,7 @@
       if (await api.trash(path)) {
         if (current === path) await closeTab(path)
         if (current === path) { current = null; doc = null }
-        tabs = tabs.filter((p) => p !== path)
+        forget(path)
         await refresh()
       }
     } catch (e) { fail(e) }
@@ -438,6 +538,9 @@
     { label: 'New note', icon: 'note', hint: `${modKey} N`, run: () => create('note') },
     { label: 'New drawing', icon: 'drawing', run: () => create('drawing') },
     { label: 'New HTML page', icon: 'page', run: () => create('page') },
+    ...(current ? [{ label: pins.includes(current) ? 'Unpin this file' : 'Pin this file', icon: 'file' as const, run: () => togglePin(current!) }] : []),
+    ...(back >= 0 ? [{ label: 'Go back', icon: 'undo' as const, hint: os === 'mac' ? '⌘ [' : 'Alt ←', run: () => go(-1) }] : []),
+    ...(forward >= 0 ? [{ label: 'Go forward', icon: 'chevron' as const, hint: os === 'mac' ? '⌘ ]' : 'Alt →', run: () => go(1) }] : []),
     { label: 'Open another folder', icon: 'folder', run: () => openFolder(null) },
     { label: 'Bring notes in', icon: 'upload', run: () => bringIn?.show() },
     { label: 'Theme: System', icon: 'settings', words: 'settings preferences', run: () => (theme = '') },
@@ -500,6 +603,7 @@
       let last: { tabs?: string[]; active?: string | null } = {}
       try { last = JSON.parse(read(`orbis-tabs:${i.root}`) || '{}') } catch {}
       const have = new Set(cards.map((c) => c.path))
+      try { pins = JSON.parse(read(`orbis-pins:${i.root}`) || '[]') } catch {}
       // Anything opened while the list loaded stays.
       tabs = [...new Set([...(last.tabs ?? []).filter((p) => have.has(p)), ...tabs])]
       if (!current && last.active && have.has(last.active)) await open(last.active)
@@ -548,6 +652,16 @@
     small.addEventListener('change', resized)
     // Before the editor sees them: Mod+/ there would wrap the line in a comment.
     const early = (e: KeyboardEvent) => {
+      // Back and forward. On a Mac, Alt+arrows move by word, so it is ⌘[ and ⌘] there.
+      const by = os === 'mac'
+        ? (e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey ? (e.key === '[' ? -1 : e.key === ']' ? 1 : 0) : 0)
+        : (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey ? (e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0) : 0)
+      if (by && !presenting && !document.querySelector('dialog[open]') && !(e.target as HTMLElement).closest?.('.excalidraw')) {
+        e.preventDefault()
+        e.stopPropagation()
+        go(by)
+        return
+      }
       if (!isMod(e) || e.altKey || presenting) return
       const k = e.key.toLowerCase()
       if (k === '/') shortcuts?.show()
@@ -562,24 +676,34 @@
       e.stopPropagation()
     }
     window.addEventListener('keydown', early, true)
+    // The mouse's side buttons. Both halves are stopped, or the webview goes through its own history.
+    const side = (e: MouseEvent) => {
+      if (e.button !== 3 && e.button !== 4) return
+      e.preventDefault()
+      if (e.type === 'mouseup' && !presenting && !document.querySelector('dialog[open]')) go(e.button === 3 ? -1 : 1)
+    }
+    window.addEventListener('mousedown', side, true)
+    window.addEventListener('mouseup', side, true)
     const links = (e: Event) => {
       const { updated, failed } = (e as CustomEvent<{ updated: string[]; failed: string[] }>).detail
       if (updated.length) notice = `Updated links in ${updated.length} ${updated.length === 1 ? 'note' : 'notes'}`
       if (failed.length) error = `Couldn't update the links in ${failed.join(', ')}`
     }
     window.addEventListener('orbis:links', links)
-    return () => { small.removeEventListener('change', resized); off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('keydown', early, true); window.removeEventListener('orbis:links', links) }
+    return () => { small.removeEventListener('change', resized); off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('keydown', early, true); window.removeEventListener('mousedown', side, true); window.removeEventListener('mouseup', side, true); window.removeEventListener('orbis:links', links) }
   })
 
   const crumb = $derived(doc ? [...doc.card.path.split('/').slice(0, -1), doc.card.title].join(' / ') : '')
 </script>
 
 <div class="app" class:focus={focusMode}>
-  <Titlebar {tabs} {current} {home} {cards} onhome={goHome} onselect={(p) => open(p)} onclose={closeTab} />
+  <Titlebar {tabs} {current} {home} {cards} onhome={goHome} onselect={(p) => open(p)} onclose={closeTab}
+    canBack={back >= 0} canForward={forward >= 0} onstep={go} />
 
   <Sidebar bind:this={sidebar} {cards} {folders} {changed} {current} {info} {theme} memory={!!memoryMode}
     onopen={openFile} onnew={create} onnewfolder={createFolder} onimport={importFiles} onrename={rename} ontrash={remove}
     onreveal={reveal} onview={openView} ontoday={openDaily} onfromtemplate={openTemplate} onexportfile={(p, kind) => exportAs(kind, p)} onsize={resize} {blockExternal} onblock={() => (blockExternal = !blockExternal)} onpalette={() => (palette = true)} onfolder={openFolder} ontheme={(t) => (theme = t)}
+    {pins} onpin={togglePin} onmove={move} onrenamefolder={renameFolder} ontrashfolder={removeFolder} onduplicate={duplicate}
     {capture} {captureNote} oncapture={(c) => (capture = c)}
     onexport={exportZip} onimportzip={importZip} onmemory={() => setMode('memory')} onconnect={() => connect?.showModal()} onbring={() => bringIn?.show()} onpane={toggleMode} />
 

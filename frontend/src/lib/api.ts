@@ -60,6 +60,12 @@ export async function rename(path: string, to: string): Promise<string> {
   if (r.updated.length || r.failed.length) window.dispatchEvent(new CustomEvent('orbis:links', { detail: r }))
   return r.path
 }
+export async function renameFolder(path: string, to: string): Promise<string> {
+  const r = await call<{ path: string; updated: string[]; failed: string[] }>('rename_folder', { path, to })
+  if (r.updated.length || r.failed.length) window.dispatchEvent(new CustomEvent('orbis:links', { detail: r }))
+  return r.path
+}
+export const trashFolder = (path: string) => call<boolean>('trash_folder', { path })
 export const rows = (folder: string) => call<PropRow[]>('rows', { folder })
 export const setProperty = (path: string, key: string, value: Value | null) => call<null>('set_property', { path, key, value })
 export const references = (path: string) => call<{ linked: Reference[]; mentions: Reference[] }>('references', { path })

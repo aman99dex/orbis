@@ -7,9 +7,10 @@
   import Logo from './Logo.svelte'
   import { os } from './platform'
 
-  let { tabs, current, home, cards, onhome, onselect, onclose }: {
+  let { tabs, current, home, cards, onhome, onselect, onclose, canBack, canForward, onstep }: {
     tabs: string[]; current: string | null; home: boolean; cards: Card[]
     onhome: () => void; onselect: (p: string) => void; onclose: (p: string) => void
+    canBack: boolean; canForward: boolean; onstep: (by: 1 | -1) => void
   } = $props()
 
   const byPath = $derived(new Map(cards.map((c) => [c.path, c])))
@@ -33,7 +34,12 @@
 </script>
 
 <header class:mac={os === 'mac'} data-tauri-drag-region>
-  <div class="brand" data-tauri-drag-region><Logo /><span data-tauri-drag-region>Orbis</span></div>
+  <div class="brand" data-tauri-drag-region><Logo /><span data-tauri-drag-region>Orbis</span>
+    <div class="nav">
+      <button class="back" aria-label="Back" title="Back ({os === 'mac' ? '⌘ [' : 'Alt+Left'})" disabled={!canBack} onclick={() => onstep(-1)}><Icon name="chevron" /></button>
+      <button aria-label="Forward" title="Forward ({os === 'mac' ? '⌘ ]' : 'Alt+Right'})" disabled={!canForward} onclick={() => onstep(1)}><Icon name="chevron" /></button>
+    </div>
+  </div>
   <div class="top" data-tauri-drag-region>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="strip" role="tablist" aria-label="Open documents" tabindex="-1" bind:this={strip} onkeydown={keys}
@@ -69,6 +75,12 @@
   .brand { display: flex; align-items: center; gap: 9px; padding: 0 14px; font-weight: 800; font-size: 19px; }
   .mac .brand { padding-left: 78px; }
   .brand :global(svg) { flex: none; pointer-events: none; }
+  .nav { display: flex; margin-left: auto; }
+  .nav button { display: grid; place-items: center; width: 26px; height: 28px; padding: 0; border-radius: 6px; }
+  .nav button:hover:not(:disabled) { background: var(--chrome-3); }
+  .nav button:disabled { opacity: .3; cursor: default; }
+  .back :global(.i) { transform: rotate(180deg); }
+  @media (max-width: 900px) { .mac .brand > span { display: none; } }
   .top { display: flex; align-items: flex-end; gap: 4px; padding-right: 8px; min-width: 0; }
   .strip { display: flex; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; flex: 0 1 auto; padding-top: 4px; }
   .strip:focus { outline: none; }

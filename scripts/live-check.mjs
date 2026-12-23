@@ -292,6 +292,10 @@ try {
   await part('rename', async () => {
     await mcp.call('orbis_move', { path: 'Plan B.md', new_path: 'Projects/Plan C.md' })
     check('moving a note fixes the links to it', existsSync(join(A, 'Projects/Plan C.md')) && await until(() => disk('Rich.md').includes('[[Plan C]]')), disk('Rich.md').slice(-120))
+    const moved = JSON.parse(await js(`return JSON.stringify(await window.__TAURI_INTERNALS__.invoke('rename_folder', { path: 'Projects', to: 'Old projects' }))`))
+    check('renaming a folder takes its files and links along', moved.path === 'Old projects' && existsSync(join(A, 'Old projects/Plan C.md')) && !existsSync(join(A, 'Projects')) && disk('Home.md').includes('(Old%20projects/page.html)'), disk('Home.md').slice(0, 120))
+    check('and the list shows it', await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Old projects')`)))
+    await sleep(500)
   })
 
   await part('close', async () => {

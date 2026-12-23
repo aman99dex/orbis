@@ -11,6 +11,7 @@
   const groups = $derived<[string, [string, string][]][]>([
     ['Anywhere', [
       [`${m} K`, 'Search files and commands'], [`${m} N`, 'New note'], [`${m} Shift F`, 'Find and replace in all notes'], [`${m} E`, 'Edit or read'], [`${m} W`, 'Close the tab'],
+      [os === 'mac' ? '⌘ [  /  ⌘ ]' : 'Alt ←  /  Alt →', 'Back or forward (also the mouse’s side buttons)'],
       ['Ctrl Tab', 'Next tab (with Shift: previous)'], [`${m} D`, 'Today’s note (outside the editor)'], [`${m} G`, 'Connections (outside the editor)'],
       ['F5', 'Present'], [`${m} .`, 'Focus mode'], [`${m} =  /  ${m} -`, 'Larger or smaller note text'], [`${m} 0`, 'Normal text size'], [`${m} /`, 'This list'],
       ...(capture === 'off' ? [] : [[capture.replace('CommandOrControl', m).replace(/\+/g, ' '), 'Quick capture, from any app'] as [string, string]]),
@@ -18,9 +19,9 @@
     ['Writing', [
       [`${m} S`, 'Save now'], [`${m} B`, 'Bold'], [`${m} I`, 'Italic'], [`${m} Shift K`, 'Link'], [`${m} F`, 'Find and replace'],
       [`${m} D`, 'Select the next match'], [`${m} Z`, 'Undo'], [os === 'mac' ? '⌘ Shift Z' : 'Ctrl Y', 'Redo'], [`${m} Shift V`, 'Paste as plain text'],
-      ['Alt ↑ ↓', 'Move the line'], ['Tab', 'Next table cell'], ['/', 'Insert menu'], ['[[', 'Link a note'], [`${m} click`, 'Follow a link'],
+      ['Alt ↑ ↓', 'Move the line'], [os === 'mac' ? '⌘ Alt [  /  ]' : 'Ctrl Shift [  /  ]', 'Fold or unfold the section'], ['Tab', 'Next table cell'], ['/', 'Insert menu'], ['[[', 'Link a note'], [`${m} click`, 'Follow a link'],
     ]],
-    ['File list', [['↑ ↓ ← →', 'Move and open folders'], ['Enter', 'Open'], ['F2', 'Rename'], ['Delete', 'Move to recycle bin'], ['Shift F10', 'More actions']]],
+    ['File list', [['↑ ↓ ← →', 'Move and open folders'], ['Enter', 'Open'], ['F2', 'Rename'], ['Drag', 'Move a file or folder'], ['Delete', 'Move to recycle bin'], ['Shift F10', 'More actions']]],
     ['Slides', [['← →', 'Previous or next slide'], ['Home  End', 'First or last slide'], ['Shift S', 'Presenter view'], ['?', 'All presenting keys'], ['Esc', 'Stop presenting']]],
   ])
 </script>
