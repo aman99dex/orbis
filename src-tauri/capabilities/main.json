@@ -53,6 +53,8 @@
     "allow-set-property",
     "allow-references",
     "allow-create-text",
-    "allow-set-block-external"
+    "allow-set-block-external",
+    "allow-bring-preview",
+    "allow-bring-import"
   ]
 }

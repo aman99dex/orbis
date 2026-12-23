@@ -8,6 +8,7 @@ const changes = new Map<string, { path: string; by: string; at: string; base: st
 const dirs = new Set(['notes', 'notes/ideas', 'pages', 'pdfs'])
 const listeners = new Set<(paths: string[]) => void>()
 let stamp = 0
+let brought: import('./api').Brought | null = null
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const emit = (paths: string[]) => setTimeout(() => listeners.forEach((f) => f(paths)), 30)
@@ -69,6 +70,7 @@ function card(path: string): Card {
   return {
     path, type, title: get('title') || c.match(/<title>(.*?)<\/title>/)?.[1] || c.match(/^# +(.+)$/m)?.[1] || path.split('/').pop()!.replace(/\.md$/, ''),
     summary: get('summary'), tags: get('tags') ? get('tags').split(', ') : undefined,
+    aliases: get('aliases') ? get('aliases').split(', ') : undefined,
     created_by: 'human', updated: '2026-01-01T00:00:00Z',
   }
 }
@@ -215,6 +217,13 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
     case 'export_zip': return ''
     case 'import_zip': case 'open_external': case 'set_fullscreen': return null
     case 'memory_mode': return ''
+    case 'bring_preview':
+      brought = { folder: a.kind === 'notion' ? 'Notion' : 'My notes', pages: 3, databases: a.kind === 'notion' ? 1 : 0, files: 2, skipped: [{ name: '../evil.md', reason: 'points outside the folder' }] }
+      return brought
+    case 'bring_import': {
+      write(`${brought!.folder}/Home.md`, '# Home\n\nImported.\n')
+      return brought
+    }
     default: throw `unknown command ${cmd}`
   }
 }

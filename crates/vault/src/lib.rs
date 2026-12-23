@@ -53,6 +53,9 @@ pub struct Card {
     pub summary: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Other names a Markdown note answers to (`aliases:`); read only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub project: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -697,6 +700,7 @@ fn apply_front(c: &mut Card, m: &Mapping) {
     c.title = s("title");
     c.summary = s("summary");
     c.tags = list("tags");
+    c.aliases = list("aliases");
     c.project = s("project");
     c.links = list("links");
     c.created_by = s("created_by");

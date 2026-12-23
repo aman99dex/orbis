@@ -312,3 +312,37 @@ fn scale_10k() {
     println!("graph: {:?}", time(&|| drop(t.graph().unwrap())));
     assert!(first <= Duration::from_secs(10) && p95 <= Duration::from_millis(50), "over budget");
 }
+
+#[test]
+fn aliases_and_inline_tags() {
+    let d = tempfile::tempdir().unwrap();
+    let v = Vault::open(d.path()).unwrap();
+    let note = "---\naliases: [Gateway plan, GP]\n---\nDoing #work/infra and #Q3, not `#code`, #12 or [x](#anchor).\n```\n#fenced\n```\n";
+    std::fs::write(v.root.join("notes/a.md"), note).unwrap();
+    std::fs::write(v.root.join("notes/b.md"), "see [[gp]] and [[a^block1]]").unwrap();
+    let ix = Index::open(v).unwrap();
+    ix.sync().unwrap();
+    let q = |text: &str, tag: &str| {
+        ix.search(&Query { text: text.into(), tag: tag.into(), ..Default::default() }).unwrap().into_iter().map(|c| c.path).collect::<Vec<_>>()
+    };
+    assert_eq!(q("gateway", ""), ["notes/a.md"]);
+    assert_eq!(q("", "work"), ["notes/a.md"]);
+    assert_eq!(q("", "#work/infra"), ["notes/a.md"]);
+    assert_eq!(q("", "q3"), ["notes/a.md"]);
+    for none in ["code", "fenced", "anchor", "12", "wor"] {
+        assert!(q("", none).is_empty(), "{none}");
+    }
+    assert_eq!(ix.card("notes/a.md").unwrap().aliases, ["Gateway plan", "GP"]);
+    assert!(ix.card("notes/a.md").unwrap().tags.is_empty(), "text tags stay out of the card");
+    assert_eq!(ix.backlinks("notes/a.md").unwrap(), ["notes/b.md"]);
+    // The alias going away unlinks it; coming back links it again.
+    std::fs::write(ix.v.root.join("notes/a.md"), "plain").unwrap();
+    ix.put("notes/a.md").unwrap();
+    assert_eq!(ix.backlinks("notes/a.md").unwrap(), ["notes/b.md"], "[[a^block1]] names the file");
+    std::fs::write(ix.v.root.join("notes/b.md"), "see [[gp]]").unwrap();
+    ix.put("notes/b.md").unwrap();
+    assert!(ix.backlinks("notes/a.md").unwrap().is_empty());
+    std::fs::write(ix.v.root.join("notes/a.md"), note).unwrap();
+    ix.put("notes/a.md").unwrap();
+    assert_eq!(ix.backlinks("notes/a.md").unwrap(), ["notes/b.md"]);
+}

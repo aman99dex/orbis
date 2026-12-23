@@ -16,7 +16,7 @@ re!(HTML_TAG, r"(?is)<(script|style)[^>]*>.*?</(script|style)>|<[^>]+>");
 re!(HTML_TITLE, r"(?is)<title[^>]*>(.*?)</title>");
 re!(MD_HEADING, r"(?m)^#[ \t]+(.+)$");
 re!(MD_MARKS, r"(?m)\[\[(?:[^\]|]*\|)?([^\]]+)\]\]|!?\[([^\]]*)\]\([^)]*\)|^#{1,6}[ \t]+|^[ \t]*[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|^>[ \t]?|^[-*_]{3,}[ \t]*$|\*\*|__|`+");
-re!(WIKI_LINK, r"\[\[([^\]|#\\]+)\\?(?:[#|][^\]]*)?\]\]"); // "\|" is how a table writes the alias bar
+re!(WIKI_LINK, r"\[\[([^\]|#^\\]+)\\?(?:[#|^][^\]]*)?\]\]"); // "\|" is how a table writes the alias bar
 re!(YAML_KEY, r"^[\w][\w .-]*:(\s|$)");
 re!(MD_LINK, r"\]\(([^)\s]+)");
 re!(HREF_LINK, r#"(?i)(?:href|src)\s*=\s*["']([^"']+)["']"#);

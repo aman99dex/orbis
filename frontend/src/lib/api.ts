@@ -6,7 +6,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 
 export type Card = {
   path: string; type: string; title: string; summary: string
-  tags?: string[]; project?: string; links?: string[]; created_by?: string; session?: string
+  tags?: string[]; aliases?: string[]; project?: string; links?: string[]; created_by?: string; session?: string
   updated: string
 }
 export type Value = string | number | boolean | (string | number | boolean)[]
@@ -77,6 +77,10 @@ export const openExternal = (url: string) => call<null>('open_external', { url }
 export const agentCommand = () => call<string>('agent_command')
 export const exportZip = () => call<string>('export_zip')
 export const importZip = () => call<ImportResult | null>('import_zip')
+export type Brought = { folder: string; pages: number; databases: number; files: number; skipped: { name: string; reason: string }[] }
+/** Shows the native picker; null if cancelled. Nothing is written until `bringImport`. */
+export const bringPreview = (kind: 'notion' | 'folder') => call<Brought | null>('bring_preview', { kind })
+export const bringImport = () => call<Brought>('bring_import')
 export const memoryMode = () => call<'local' | 'server' | ''>('memory_mode')
 export const memoryContext = () => call<string>('memory_context')
 export const recall = (q: string) => call<string>('recall', { q })

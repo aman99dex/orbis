@@ -5,6 +5,7 @@ const COMMANDS: &[&str] = &[
     "memory_mode", "memory_context", "recall", "set_fullscreen", "folder_info", "open_folder", "reveal", "folders",
     "create_folder", "set_title", "rename", "import_paths", "version_content", "agent_changes", "keep_change", "undo_change",
     "rows", "set_property", "references", "create_text", "set_block_external",
+    "bring_preview", "bring_import",
 ];
 
 fn main() {

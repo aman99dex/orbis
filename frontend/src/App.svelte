@@ -14,6 +14,7 @@
   import Graph from './lib/Graph.svelte'
   import Slides from './lib/Slides.svelte'
   import Memory from './lib/Memory.svelte'
+  import BringIn from './lib/BringIn.svelte'
   import { isMod, modKey } from './lib/platform'
   import { findFile } from './lib/changes'
   import ViewPane from './lib/ViewPane.svelte'
@@ -42,6 +43,7 @@
   let agentCmd = $state('')
   let connect = $state<HTMLDialogElement>()
   let memoryMode = $state('')
+  let bringIn = $state<BringIn>()
   let theme = $state(read('orbis-theme'))
 
   function read(key: string): string {
@@ -355,6 +357,7 @@
     { label: 'New note', icon: 'note', hint: `${modKey} N`, run: () => create('note') },
     { label: 'New HTML page', icon: 'page', run: () => create('page') },
     { label: 'Open another folder', icon: 'folder', run: () => openFolder(null) },
+    { label: 'Bring notes in', icon: 'upload', run: () => bringIn?.show() },
     { label: 'Theme: System', icon: 'settings', run: () => (theme = '') },
     { label: 'Theme: Light', icon: 'settings', run: () => (theme = 'light') },
     { label: 'Theme: Dark', icon: 'settings', run: () => (theme = 'dark') },
@@ -450,7 +453,7 @@
   <Sidebar bind:this={sidebar} {cards} {folders} {changed} {current} {info} {theme} memory={!!memoryMode}
     onopen={openFile} onnew={create} onnewfolder={createFolder} onimport={importFiles} onrename={rename} ontrash={remove}
     onreveal={reveal} onview={openView} {blockExternal} onblock={() => (blockExternal = !blockExternal)} onpalette={() => (palette = true)} onfolder={openFolder} ontheme={(t) => (theme = t)}
-    onexport={exportZip} onimportzip={importZip} onmemory={() => setMode('memory')} onconnect={() => connect?.showModal()} />
+    onexport={exportZip} onimportzip={importZip} onmemory={() => setMode('memory')} onconnect={() => connect?.showModal()} onbring={() => bringIn?.show()} />
 
   <main class="sheet">
     {#if error}<p class="bar error" role="alert"><span>{error}</span><button onclick={() => (error = '')}>Dismiss</button></p>{/if}
@@ -492,7 +495,7 @@
           {:else if doc}
             <Viewer {doc} onchange={change} onopen={(p) => open(p, { m: 'view' })} onwiki={openWiki} onexternal={(u) => api.openExternal(u).catch(fail)} />
           {:else if !current}
-            <Home {cards} {changes} onopen={openFile} onnew={() => create('note')} onfolder={() => openFolder(null)} onconnect={() => connect?.showModal()} onimport={importFiles} />
+            <Home {cards} {changes} onopen={openFile} onnew={() => create('note')} onfolder={() => openFolder(null)} onconnect={() => connect?.showModal()} onimport={importFiles} onbring={() => bringIn?.show()} />
           {/if}
         </div>
       </div>
@@ -508,6 +511,8 @@
 {#if palette}
   <Palette {cards} {commands} onopen={openFile} onclose={() => (palette = false)} />
 {/if}
+
+<BringIn bind:this={bringIn} onfolder={() => openFolder(null)} ondone={refresh} />
 
 <dialog class="connect" bind:this={connect} aria-labelledby="connect-title" onclose={() => (copied = false)}>
   <header>

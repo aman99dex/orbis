@@ -194,19 +194,20 @@ export function resolvePath(from: string, href: string): string | null {
 }
 
 /** The file a `[[name]]` means: relative to the note, then from the root, then by name anywhere, then by title. */
-export function findFile(files: { path: string; title: string }[], from: string, name: string): string | null {
+export function findFile(files: { path: string; title: string; aliases?: string[] }[], from: string, name: string): string | null {
   const n = name.trim().replace(/\\/g, '/').toLowerCase()
   if (!n) return null
   const near = resolvePath(from.toLowerCase(), n.split('/').map(encodeURIComponent).join('/'))
   const bare = (p: string) => p.replace(/\.(md|markdown|html?|txt)$/, '')
-  const tests: ((path: string, title: string) => boolean)[] = [
+  const tests: ((path: string, title: string, aliases?: string[]) => boolean)[] = [
     (p) => p === near, (p) => bare(p) === near,
     (p) => p === n, (p) => bare(p) === n,
     (p) => p.endsWith(`/${n}`), (p) => bare(p).endsWith(`/${n}`),
     (_, t) => t === n,
+    (_, __, al) => !!al?.some((a) => a.toLowerCase() === n),
   ]
   for (const test of tests) {
-    const hit = files.find((f) => test(f.path.toLowerCase(), f.title.toLowerCase()))
+    const hit = files.find((f) => test(f.path.toLowerCase(), f.title.toLowerCase(), f.aliases))
     if (hit) return hit.path
   }
   return null
@@ -221,7 +222,7 @@ export function wikilinks(md: Md) {
     // Inside a table the pipe is written `\|`.
     const target = (bar < 0 ? m[2] : m[2].slice(0, bar)).replace(/\\$/, '').trim()
     const label = bar < 0 ? '' : m[2].slice(bar + 1).trim()
-    const [name, hash = ''] = target.split(/#(.*)/)
+    const [name, hash = ''] = target.split(target.includes('#') ? /#(.*)/ : /(?=\^)(.*)/).filter((s, i) => i !== 2)
     if (!name && !hash) return false
     if (!silent) {
       if (m[1] && /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(name)) {
@@ -229,7 +230,9 @@ export function wikilinks(md: Md) {
         t.meta = { name: name.trim(), label }
       } else {
         const frag = hash ? '#' + encodeURIComponent(hash.trim()) : ''
-        state.push('link_open', 'a', 1).attrs = [['href', name.trim() ? `orbis-wiki:${encodeURIComponent(name.trim())}${frag}` : frag]]
+        const open = state.push('link_open', 'a', 1)
+        open.attrs = [['href', name.trim() ? `orbis-wiki:${encodeURIComponent(name.trim())}${frag}` : frag]]
+        if (m[1]) open.attrSet('data-transclude', '') // obsidian.ts shows the note here
         state.push('text', '', 0).content = label || target.replace(/^#/, '')
         state.push('link_close', 'a', -1)
       }
@@ -238,9 +241,9 @@ export function wikilinks(md: Md) {
     return true
   })
   md.renderer.rules.wiki_image = (tokens, i) => {
-    const { name, label } = tokens[i].meta as { name: string; label: string }, width = /^\d+$/.test(label)
+    const { name, label } = tokens[i].meta as { name: string; label: string }, size = /^(\d+)(?:x(\d+))?$/.exec(label)
     const esc = md.utils.escapeHtml
-    return `<img data-embed="${esc(name)}" alt="${esc(width || !label ? name : label)}"${width ? ` width="${label}"` : ''}>`
+    return `<img data-embed="${esc(name)}" alt="${esc(size || !label ? name : label)}"${size ? ` width="${size[1]}"${size[2] ? ` height="${size[2]}"` : ''}` : ''}>`
   }
 }
 
