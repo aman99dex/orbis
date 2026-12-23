@@ -16,7 +16,8 @@
   import Memory from './lib/Memory.svelte'
   import BringIn from './lib/BringIn.svelte'
   import { isMod, modKey } from './lib/platform'
-  import { findFile } from './lib/changes'
+  import { agentName, ago, findFile } from './lib/changes'
+  import skill from '../../docs/agent-skill/SKILL.md?raw'
   import ViewPane from './lib/ViewPane.svelte'
   import { isView, makeView, type View } from './lib/view'
   import { daily, fromTemplate, templates } from './lib/notes'
@@ -387,10 +388,16 @@
     ]
   })
   let setup = $state(0)
-  let copied = $state(false)
-  async function copy() {
-    try { await navigator.clipboard.writeText(setups[setup].text); copied = true } catch (e) { fail(e) }
+  let copied = $state('')
+  async function copy(what: string, text: string) {
+    try { await navigator.clipboard.writeText(text); copied = what } catch (e) { fail(e) }
   }
+  // The newest file an agent changed (unreviewed) or made: a sign the connection works.
+  const lastAgent = $derived.by(() => {
+    const made = cards.find((c) => c.created_by && c.created_by !== 'human')
+    const seen = [...changes.slice(0, 1).map((c) => ({ by: c.by, at: c.at })), ...(made ? [{ by: made.created_by!, at: made.updated }] : [])]
+    return seen.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0]
+  })
 
   onMount(() => {
     api.folderInfo().then(async (i) => {
@@ -514,7 +521,7 @@
 
 <BringIn bind:this={bringIn} onfolder={() => openFolder(null)} ondone={refresh} />
 
-<dialog class="connect" bind:this={connect} aria-labelledby="connect-title" onclose={() => (copied = false)}>
+<dialog class="connect" bind:this={connect} aria-labelledby="connect-title" onclose={() => (copied = '')}>
   <header>
     <h2 id="connect-title">Connect an agent</h2>
     <button aria-label="Close" onclick={() => connect?.close()}><Icon name="close" /></button>
@@ -522,12 +529,15 @@
   <p>The agent can then search and read this folder, and every change it makes is marked so you can undo it.</p>
   <div class="which" role="group" aria-label="Agent">
     {#each setups as s, i (s.name)}
-      <button aria-pressed={setup === i} onclick={() => { setup = i; copied = false }}>{s.name}</button>
+      <button aria-pressed={setup === i} onclick={() => { setup = i; copied = '' }}>{s.name}</button>
     {/each}
   </div>
   <p>{setups[setup].hint}</p>
   <pre>{setups[setup].text}</pre>
-  <button class="primary" onclick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+  <button class="primary" onclick={() => copy('setup', setups[setup].text)}>{copied === 'setup' ? 'Copied' : 'Copy'}</button>
+  <p>Then give it the Orbis skill, so it knows how to search, edit and draw here. For Claude Code, save it as ~/.claude/skills/orbis/SKILL.md.</p>
+  <button class="other" onclick={() => copy('skill', skill)}>{copied === 'skill' ? 'Copied' : 'Copy skill file'}</button>
+  <p class="seen">{lastAgent ? `Last agent change: ${agentName(lastAgent.by)}, ${ago(new Date(lastAgent.at))}.` : 'No agent has changed anything here yet.'}</p>
 </dialog>
 
 {#if presenting && doc}
@@ -560,6 +570,8 @@
   .connect h2 { flex: 1; margin: 0; font-size: 26px; font-weight: 800; }
   .connect header button { display: flex; padding: 6px; }
   .connect p { margin: 8px 0; color: var(--ink-2); }
+  .connect button.other { border: 1px solid var(--line); }
+  .connect .seen { margin: 14px 0 0; }
   .which { display: flex; flex-wrap: wrap; gap: 4px; }
   .which button { border: 1.5px solid var(--line); }
   .which button[aria-pressed="true"] { border-color: var(--agent); }
