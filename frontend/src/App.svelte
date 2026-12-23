@@ -31,6 +31,8 @@
   let presenting = $state(false)
   let palette = $state(false)
   let panel = $state(read('orbis-panel') !== 'off')
+  let split = $state(read('orbis-split') === 'on')
+  $effect(() => store('orbis-split', split ? 'on' : 'off'))
   let dropping = $state(false)
   let error = $state('')
   let notice = $state('')
@@ -233,6 +235,9 @@
     try {
       const ps = await api.importPaths(paths)
       await refresh()
+      // Images dropped on a note being written go into the note.
+      const note = mode === 'edit' && /\.(md|markdown)$/i.test(current ?? '')
+      if (note && editor && ps?.length && ps.every((p) => /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(p))) { editor.addImages(ps); return }
       if (ps?.length) { notice = `Added ${ps.length} ${ps.length === 1 ? 'file' : 'files'}`; await open(ps[0]) }
     } catch (e) { fail(e) }
   }
@@ -441,6 +446,7 @@
               {#if doc.text}<button onclick={() => toggleMode('edit')} title="{modKey}+E">{mode === 'edit' ? 'Read' : 'Edit'}</button>{/if}
             {/if}
             {#if doc && mode !== 'memory'}
+              {#if mode === 'edit' && /\.(md|markdown)$/i.test(doc.card.path)}<button aria-pressed={split} onclick={() => (split = !split)}>Side by side</button>{/if}
               <button aria-pressed={mode === 'orbit'} onclick={() => toggleMode('orbit')} title="{modKey}+G">Connections</button>
               {#if canPresent}<button class="primary" onclick={present} title="F5">Present</button>{/if}
               <button class="panel" aria-pressed={panel} aria-label="Info panel" title="Info panel" onclick={() => (panel = !panel)}><Icon name="panel" /></button>
@@ -455,7 +461,8 @@
             <Graph focus={current} onopen={(p) => open(p, { m: 'view' })} />
           {:else if doc && mode === 'edit'}
             {#key doc.card.path}
-              <Editor bind:this={editor} {doc} onsaved={saved} onerror={(e) => (error = e)} onchange={change} />
+              <Editor bind:this={editor} {doc} onsaved={saved} onerror={(e) => (error = e)} onchange={change} {split}
+                links={{ open: (p) => open(p), wiki: openWiki, external: (u) => api.openExternal(u).catch(fail) }} />
             {/key}
           {:else if doc}
             <Viewer {doc} onchange={change} onopen={(p) => open(p, { m: 'view' })} onwiki={openWiki} onexternal={(u) => api.openExternal(u).catch(fail)} />

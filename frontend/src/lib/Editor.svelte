@@ -3,8 +3,10 @@
   import { EditorView, basicSetup } from 'codemirror'
   import { keymap } from '@codemirror/view'
   import { Annotation, EditorSelection, Prec, Transaction, type Text } from '@codemirror/state'
-  import { markdown } from '@codemirror/lang-markdown'
-  import { html } from '@codemirror/lang-html'
+  import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
+  import { languages } from '@codemirror/language-data'
+  import { html as htmlLanguage } from '@codemirror/lang-html'
+  import { completionStatus } from '@codemirror/autocomplete'
   import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
   import { tags as t } from '@lezer/highlight'
 
@@ -25,10 +27,19 @@
   import * as api from './api'
   import { noteView, startOfText } from './noteView'
   import Changes from './Changes.svelte'
+  import Outline from './Outline.svelte'
+  import { live, orbisSyntax } from './live'
+  import { completions } from './complete'
+  import { alignOnLeave, nextCell, nextRow, prevCell } from './tables'
+  import { inserting, linkImages } from './insert'
+  import { follow, type Follow } from './follow'
+  import { fixRefs, headings, render, stripFrontmatter, type Heading } from './md'
+  import { bodyOffset } from './changes'
 
-  let { doc, onsaved, onerror, onchange }: {
+  let { doc, onsaved, onerror, onchange, links, split = false }: {
     doc: api.Doc; onsaved: (path: string, content: string, revision: string) => void; onerror: (e: string) => void
     onchange?: (write: () => Promise<unknown>) => Promise<unknown>
+    links: Follow; split?: boolean
   } = $props()
 
   // Keep and Undo rewrite the file: typed text goes to disk first, then the editor catches up.
@@ -54,6 +65,67 @@
   const contents = (t: Text) => (crlf ? t.toString().replace(/\n/g, '\r\n') : t.toString())
   const toText = (s: string) => view.state.toText(s)
   const outsideChange = Annotation.define<boolean>()
+
+  const isNote = /\.(md|markdown)$/i.test(path)
+  let words = $state(0)
+  let outline = $state.raw<Heading[]>([])
+  let preview = $state<HTMLElement>()
+  let html = $state('')
+  let later: ReturnType<typeof setTimeout>
+
+  // Outline, word count and preview are worked out after typing pauses, not on each key.
+  function summarise() {
+    if (!view) return
+    const text = view.state.doc.toString(), body = stripFrontmatter(text)
+    words = body.match(/[\p{L}\p{N}]+(?:['’_-][\p{L}\p{N}]+)*/gu)?.length ?? 0
+    if (!isNote) return
+    outline = headings(body)
+    html = split ? render(body, true) : ''
+  }
+  $effect(() => { void split; untrack(summarise) })
+  $effect(() => {
+    if (!preview || !html) return
+    fixRefs(preview, path)
+    untrack(follower)
+  })
+
+  const offset = () => bodyOffset(view.state.doc.toString())
+  function jump(h: Heading) {
+    const at = view.state.doc.line(Math.min(view.state.doc.lines, offset() + h.line + 1))
+    view.dispatch({ selection: { anchor: at.to }, effects: EditorView.scrollIntoView(at.from, { y: 'start', yMargin: 8 }) })
+    view.focus()
+  }
+
+  // The preview follows the line at the top of the editor.
+  function follower() {
+    if (!preview) return
+    const s = view.scrollDOM, pane = preview.parentElement!
+    if (s.scrollTop + s.clientHeight >= s.scrollHeight - 2) { pane.scrollTop = pane.scrollHeight; return }
+    const block = view.lineBlockAtHeight(s.getBoundingClientRect().top - view.documentTop)
+    const line = view.state.doc.lineAt(block.from).number - 1 - offset()
+    let before: HTMLElement | null = null, after: HTMLElement | null = null
+    for (const el of preview.querySelectorAll<HTMLElement>('[data-src]')) {
+      if (Number(el.dataset.src) <= line) before = el
+      else { after = el; break }
+    }
+    if (!before || s.scrollTop < 4) { pane.scrollTop = 0; return }
+    const y = (el: HTMLElement) => el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop
+    const a = Number(before.dataset.src), b = after ? Number(after.dataset.src) : a
+    pane.scrollTop = y(before) + (after && b > a ? (y(after) - y(before)) * ((line - a) / (b - a)) : 0)
+  }
+
+  function previewClick(e: MouseEvent) {
+    const a = (e.target as HTMLElement).closest('a')
+    if ((e.target as HTMLElement).closest('input')) e.preventDefault() // tick boxes on the left
+    if (!a) return
+    e.preventDefault()
+    const href = a.getAttribute('href') || ''
+    if (href.startsWith('#')) preview!.querySelector(`[id="h-${CSS.escape(href.slice(1))}"]`)?.scrollIntoView({ block: 'start' })
+    else follow(path, href, links)
+  }
+
+  /** Links images that are now in the folder at the cursor. */
+  export function addImages(paths: string[]) { linkImages(view, path, paths) }
 
   // One queue for everything that touches disk, so saves never overlap or race a reload.
   let queue: Promise<unknown> = Promise.resolve()
@@ -187,13 +259,23 @@
         md ? Prec.high(keymap.of([
           { key: 'Mod-b', run: wrap('**'), stopPropagation: true }, { key: 'Mod-i', run: wrap('*'), stopPropagation: true }, { key: 'Shift-Mod-k', run: link, stopPropagation: true },
         ])) : [],
+        // Tab and Enter belong to tables only inside one; completion keeps them while it is open.
+        md ? Prec.high(keymap.of([
+          { key: 'Tab', run: (v) => completionStatus(v.state) !== 'active' && nextCell(v), shift: prevCell },
+          { key: 'Enter', run: (v) => completionStatus(v.state) !== 'active' && nextRow(v) },
+        ])) : [],
         basicSetup,
         syntaxHighlighting(orbisHighlight),
         EditorView.lineWrapping,
         // markdown() is also what makes Enter continue lists and task lists.
-        md ? [markdown(), noteView] : /\.(html?|svg)$/.test(p) ? html() : [],
+        md ? [
+          markdown({ base: markdownLanguage, codeLanguages: languages, extensions: orbisSyntax }),
+          noteView, live(path, links), completions, alignOnLeave, inserting(path, onerror),
+        ] : /\.(html?|svg)$/.test(p) ? htmlLanguage() : [],
+        EditorView.domEventObservers({ scroll: () => follower() }),
         keymap.of([{ key: 'Mod-s', run: () => { flush(); return true } }]),
         EditorView.updateListener.of((u) => {
+          if (u.docChanged) { clearTimeout(later); later = setTimeout(summarise, 300) }
           if (!u.docChanged || u.transactions.some((tr) => tr.annotation(outsideChange))) return
           status = 'unsaved'
           clearTimeout(timer)
@@ -208,6 +290,11 @@
           '&.cm-focused': { outline: 'none' },
           '.cm-cursor': { borderLeftColor: 'var(--agent)', borderLeftWidth: '2px' },
           '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, ::selection': { background: 'var(--agent-soft) !important' },
+          '.cm-tooltip': { background: 'var(--sheet)', color: 'var(--ink)', border: '1px solid var(--line)', borderRadius: '10px', overflow: 'hidden', boxShadow: '0 8px 24px rgb(0 0 0 / .18)' },
+          '.cm-tooltip.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--ui)', fontSize: '14.5px', maxHeight: '16em', padding: '4px' },
+          '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { padding: '4px 10px', borderRadius: '6px' },
+          '.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]': { background: 'var(--agent-soft)', color: 'var(--ink)' },
+          '.cm-completionDetail': { color: 'var(--ink-3)', fontStyle: 'normal', fontSize: '12.5px' },
           '.cm-panels': { background: 'var(--sheet-2)', color: 'var(--ink)', fontFamily: 'var(--ui)' },
         }),
       ],
@@ -215,8 +302,9 @@
     saved = view.state.doc
     if (md) view.dispatch({ selection: { anchor: startOfText(view.state) } })
     view.focus()
+    summarise()
     // App flushes before it switches away, so nothing is left to save here.
-    return () => { clearTimeout(timer); view.destroy() }
+    return () => { clearTimeout(timer); clearTimeout(later); view.destroy() }
   })
 </script>
 
@@ -229,13 +317,27 @@
       <button onclick={loadTheirs}>Load theirs</button>
     </div>
   {/if}
-  <div class="host" bind:this={host}></div>
+  <div class={['panes', { split: split && isNote }]}>
+    <div class="host" bind:this={host}></div>
+    {#if split && isNote}
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+      <section class="preview" aria-label="Preview" onclick={previewClick}>
+        <div class="prose" bind:this={preview}>{@html html}</div>
+      </section>
+    {/if}
+    <Outline items={outline} onjump={jump} />
+  </div>
+  <span class="words">{words} {words === 1 ? 'word' : 'words'}</span>
   <span class="status" aria-live="polite">{status === 'saved' ? 'Saved' : status === 'saving' ? 'Saving…' : 'Unsaved'}</span>
 </div>
 
 <style>
   .wrap { position: absolute; inset: 0; display: flex; flex-direction: column; }
-  .host { flex: 1; min-height: 0; }
+  .panes { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); position: relative; }
+  .panes.split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .host { min-height: 0; }
+  .preview { overflow: auto; border-left: 1px solid var(--line); position: relative; }
+  .words { position: absolute; left: 16px; bottom: 10px; font-size: 13.5px; color: var(--ink-2); background: var(--sheet); padding: 1px 8px; border-radius: 99px; }
   .conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; background: var(--sheet-2); border-bottom: 1px solid var(--line); font-weight: 600; }
   .conflict span { flex: 1; min-width: 20ch; }
   .conflict button { border: 1.5px solid var(--line); background: var(--sheet); }

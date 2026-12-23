@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { fixRefs } from './md'
+  import { enhance, fixRefs } from './md'
   import { fit, type Page } from './present'
 
   // A slide drawn small: `from` is its note's path, or empty when images are already inside.
@@ -13,9 +13,12 @@
     void page.html; void steps
     if (!slide || !frame) return
     if (from) fixRefs(slide, from)
+    // Without `from` the maths is already drawn, but this window still needs its styles.
+    else if (slide.querySelector('.katex')) import('katex/dist/katex.min.css')
     slide.querySelectorAll('.step').forEach((e, k) => e.classList.toggle('pending', k >= steps))
     const again = () => fit(frame!, slide!)
     for (const img of slide.querySelectorAll('img')) img.onload = again
+    if (from) enhance(slide).then(again)
     tick().then(again)
   })
 </script>

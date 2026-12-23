@@ -1,6 +1,6 @@
 // Slides on screen and everything that leaves the app: PDF through the print dialog, and HTML.
 import * as api from './api'
-import { fixRefs, render, stripFrontmatter } from './md'
+import { enhance, fixRefs, render, stripFrontmatter } from './md'
 import { splitSlides } from './changes'
 import { parseSlide, stripSlideComments, themeOf, type Slide } from './deck'
 import './slides.css'
@@ -35,9 +35,10 @@ export function fit(stage: HTMLElement, slide: HTMLElement) {
   for (let z = 0.95; z >= 0.7 && stage.scrollHeight > stage.clientHeight + 1; z -= 0.05) slide.style.zoom = String(z)
 }
 
-/** fixRefs, then wait for what it does later: embeds are looked up, images load. */
+/** fixRefs, then wait for what it does later: maths and diagrams are drawn, embeds looked up, images load. */
 async function filled(el: HTMLElement, from: string) {
   fixRefs(el, from)
+  await enhance(el)
   for (let i = 0; i < 30 && el.querySelector('img[data-embed]:not([src])'); i++) await new Promise((r) => setTimeout(r, 50))
   const images = [...el.querySelectorAll('img[src]')] as HTMLImageElement[]
   await Promise.race([Promise.all(images.map((i) => i.decode().catch(() => {}))), new Promise((r) => setTimeout(r, 4000))])
@@ -83,13 +84,14 @@ export async function print(doc: api.Doc, slides: boolean) {
     box.innerHTML = '<style>@page { size: 1280px 720px; margin: 0 }</style>' + pages(doc.content)
       .map((p) => `<section class="frame" data-deck="${theme}"><div class="slide prose layout-${p.layout}">${p.html}</div></section>`).join('')
   } else box.innerHTML = `<style>@page { size: A4; margin: 18mm 16mm }</style><article class="prose">${noteHTML(doc.content)}</article>`
+  // Light before anything is drawn, so diagrams come out light too.
+  const root = document.documentElement, theme = root.dataset.theme, title = document.title
+  root.dataset.theme = 'light'
   document.body.append(box)
   await filled(box, doc.card.path)
   await document.fonts.ready
   for (const frame of box.querySelectorAll<HTMLElement>('.frame')) fit(frame, frame.querySelector<HTMLElement>('.slide')!)
 
-  const root = document.documentElement, theme = root.dataset.theme, title = document.title
-  root.dataset.theme = 'light'
   document.title = doc.card.title // the dialog offers this as the file name
   window.addEventListener('afterprint', () => {
     box.remove()

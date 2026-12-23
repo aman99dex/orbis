@@ -9,6 +9,9 @@ to the same place. Your files stay on your machine. Written in Rust with [Tauri]
 
 ## Download
 
+> The downloads are still version 0.1.2, the older app for Windows and macOS. The Rust version described here, with
+> the Linux and `.dmg` files, arrives with 0.2.0. Until then, [build it yourself](#build-it-yourself).
+
 | Your computer | Download |
 |---|---|
 | **Windows 10/11** (installer, recommended) | [Orbis-Setup-windows-x64.exe](https://github.com/aman99dex/orbis/releases/latest/download/Orbis-Setup-windows-x64.exe): per-user install, no admin |
@@ -198,3 +201,7 @@ at the newest.
 - [Agentic_Memory](https://github.com/aman99dex/Agentic_Memory): long-term memory for AI agents and Claude Code
 - [postgres-mcp-raw](https://github.com/aman99dex/postgres-mcp-raw): Postgres MCP server in Go with no SDK
 - [Decentralised-P2P-File-Sharing](https://github.com/aman99dex/Decentralised-P2P-File-Sharing): encrypted peer-to-peer file transfer in Go
+
+## License
+
+[MIT](LICENSE).

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
   import * as api from './api'
-  import { fixRefs } from './md'
+  import { fixRefs, enhance } from './md'
   import { fit, pages, portable } from './present'
   import { themeOf, themes, withTheme } from './deck'
   import SlideView from './SlideView.svelte'
@@ -43,6 +43,7 @@
     if (!slideEl) return
     fixRefs(slideEl, doc.card.path)
     for (const img of slideEl.querySelectorAll('img')) img.onload = refit
+    enhance(slideEl).then(refit)
     tick().then(() => { refit(); if (stage) stage.scrollTop = 0 })
   })
   $effect(() => {

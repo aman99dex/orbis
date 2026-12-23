@@ -7,7 +7,7 @@ name: release
 # The builds aren't code-signed: SmartScreen / Gatekeeper warn on first launch.
 on:
   push:
-    branches: [main, rust-tauri]
+    branches: [main, rust-tauri, "stage/**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -46,6 +46,21 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  # The interface with real mouse and keyboard input, against an in-memory vault.
+  ui:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: node scripts/ui-logic-check.mjs
+      - run: node scripts/ui-check.mjs shots/ui
+        env: { JOBS: "3" }
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: ui-shots, path: shots, if-no-files-found: ignore }
+
   # What the README tells people to do, with no cache.
   source:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
@@ -70,7 +85,7 @@ jobs:
 
   build:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: test
+    needs: [test, ui]
     strategy:
       fail-fast: false
       matrix:
