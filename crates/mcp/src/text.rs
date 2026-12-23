@@ -115,7 +115,8 @@ pub fn prose_lines(text: &str) -> Vec<(usize, usize, &str)> {
                     fence = None;
                 }
             }
-            None if run >= 3 => fence = mark.map(|c| (c, run)),
+            // Backticks later on the line make it inline code: ```x``` opens nothing.
+            None if run >= 3 && !(mark == Some('`') && t[run..].contains('`')) => fence = mark.map(|c| (c, run)),
             None => out.push((at, i + 1, line)),
         }
         at += line.len();
@@ -361,6 +362,9 @@ mod tests {
 
     #[test]
     fn append_into_sections() {
+        let mut inline = "# Setup\n```npm i``` installs it.\n\n# Journal\nyears\n".to_string();
+        apply_edits(&mut inline, &[Edit { heading: Some("Setup".into()), new_text: Some("Use pnpm.".into()), ..Default::default() }], true).unwrap();
+        assert!(inline.contains("# Journal\nyears"), "{inline}");
         let doc = "---\ntitle: x\n# Log\n---\n# Plan\n## Log\na\n```sh\n# not a heading\n```\n### sub\nb\n\n## Next\nc";
         assert_eq!(appended(doc, "new", Some("Log")), doc.replace("b\n\n## Next", "b\nnew\n\n## Next"));
         assert_eq!(appended(doc, "new", Some("## Next")), format!("{doc}\nnew\n"));

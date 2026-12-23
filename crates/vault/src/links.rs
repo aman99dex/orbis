@@ -4,12 +4,12 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use regex::Regex;
 use serde::Serialize;
 
 use crate::text::{join, percent_decode, split_frontmatter};
-use crate::{Vault, is_md, key_lines, revision_of, split_ext, write_atomic};
+use crate::{Vault, is_md, key_lines, parse_front, revision_of, split_ext, write_atomic};
 
 /// `[[name]]`, `](<path>)`, `](path)`, `[id]: path`, `href="path"`, `src='path'`
 static LINK: LazyLock<Regex> = LazyLock::new(|| {
@@ -219,8 +219,9 @@ fn encode(p: &str) -> String {
 }
 
 /// `text` (of the file now at `src`, before at `was`) with links adjusted for `from` → `to`.
-fn relink(text: &str, was: &str, src: &str, from: &str, to: &str, old: &Names, new: &Names) -> Option<String> {
+fn relink(text: &str, was: &str, src: &str, from: &str, to: &str, old: &Names, new: &Names) -> Result<Option<String>> {
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let body = text.len() - split_frontmatter(text).1.len();
     for f in find_links(text) {
         let raw = &text[f.start..f.end];
         let decoded = if f.wiki { String::new() } else { percent_decode(raw) };
@@ -243,6 +244,9 @@ fn relink(text: &str, was: &str, src: &str, from: &str, to: &str, old: &Names, n
             }
             if f.angle { p } else { encode(&p) }
         };
+        if f.wiki && written.contains(['#', '^', '[', ']', '|']) {
+            bail!("a [[link]] can't point at {written}");
+        }
         edits.push((f.start, f.end, written));
     }
     // The card's `links:` list holds plain vault paths.
@@ -256,19 +260,33 @@ fn relink(text: &str, was: &str, src: &str, from: &str, to: &str, old: &Names, n
             // Wikilinks were dealt with above; editing one twice would mangle it.
             let done = text[..i].ends_with("[[") || edits.iter().any(|e| e.0 < i + from.len() && i < e.1);
             if !done && matches!(before, Some(' ' | '[' | '"' | '\'' | ',')) && matches!(after, None | Some(',' | ']' | '"' | '\'' | '\r' | '\n')) {
-                edits.push((i, i + from.len(), to.to_string()));
+                let plain = !to.contains(['#', ',', '[', ']', '{', '}', ':', '"', '\'', '\\']);
+                edits.push((i, i + from.len(), match before {
+                    Some('"') => to.replace('\\', "\\\\").replace('"', "\\\""),
+                    Some('\'') => to.replace('\'', "''"),
+                    _ if plain => to.to_string(),
+                    _ => serde_json::to_string(to)?,
+                }));
             }
         }
     }
     if edits.is_empty() {
-        return None;
+        return Ok(None);
     }
     edits.sort_by_key(|e| e.0);
     let mut out = text.to_string();
     for (a, b, s) in edits.iter().rev() {
         out.replace_range(*a..*b, s);
     }
-    Some(out)
+    // The properties must still say the same thing, apart from where the links lead.
+    if edits.iter().any(|e| e.0 < body) {
+        let (was, now) = (parse_front(fm)?, parse_front(split_frontmatter(&out).0)?);
+        let count = |m: &serde_yaml_ng::Mapping| m.get("links").and_then(|l| l.as_sequence()).map(Vec::len);
+        if !was.keys().eq(now.keys()) || count(&was) != count(&now) {
+            bail!("the new name doesn't fit in the note's properties");
+        }
+    }
+    Ok(Some(out))
 }
 
 /// The line around byte `at`, short enough to show in a list.
@@ -295,7 +313,8 @@ impl Vault {
         let from = self.rel(&self.resolve(from)?)?;
         let before = self.names()?;
         // The name as it is on disk, which may differ in case from what was asked.
-        let from = before.iter().find(|p| p.to_lowercase() == from.to_lowercase()).cloned().unwrap_or(from);
+        let same = |p: &&String| p.to_lowercase() == from.to_lowercase();
+        let from = before.iter().find(|p| **p == from).or_else(|| before.iter().find(same)).cloned().unwrap_or(from.clone());
         let marked: Vec<String> = self.agent_changes().into_iter().map(|c| c.path).collect();
         let to = self.rename(&from, to)?;
         let after: Vec<String> = before.iter().map(|p| if *p == from { to.clone() } else { p.clone() }).collect();
@@ -305,7 +324,15 @@ impl Vault {
             let was = if *src == to { from.as_str() } else { src.as_str() };
             let Ok(raw) = self.read_raw(src) else { continue };
             let Ok(text) = String::from_utf8(raw) else { continue };
-            let Some(next) = relink(&text, was, src, &from, &to, &old, &new) else { continue };
+            let next = match relink(&text, was, src, &from, &to, &old, &new) {
+                Ok(Some(next)) => next,
+                Ok(None) => continue,
+                Err(e) => {
+                    eprintln!("orbis: links in {src} left as they are: {e:#}");
+                    out.failed.push(src.clone());
+                    continue;
+                }
+            };
             // An agent's unreviewed change stays unreviewed.
             let mark = marked.iter().any(|m| m == was).then(|| self.read_mark(src).ok()).flatten();
             let done = self.snapshot(src).and_then(|()| write_atomic(&self.resolve(src)?, next.as_bytes()));

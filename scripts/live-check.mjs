@@ -43,7 +43,7 @@ let app, ws, send, errors
 async function start(args) {
   app = spawn(exe, args, { env: { ...process.env, ORBIS_ROOT: '', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT} --remote-allow-origins=*` }, stdio: ['ignore', 'ignore', 'inherit'] })
   app.done = new Promise((r) => app.on('exit', (code) => { app.code = code; r(code) }))
-  const page = await until(async () => (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((t) => t.type === 'page' && t.url.includes('tauri.localhost')), 20000)
+  const page = await until(async () => (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((t) => t.type === 'page' && t.url.includes('tauri.localhost')), 60000) // a new machine's first start is slow
   if (!page) throw new Error('the window did not open')
   ws = new WebSocket(page.webSocketDebuggerUrl)
   await new Promise((r) => ws.addEventListener('open', r))
@@ -104,7 +104,7 @@ async function agent(root) {
   return { stop: () => p.stdin.end(), call: async (name, args) => { const r = await rpc('tools/call', { name, arguments: args }); if (r.error || r.result.isError) throw new Error(JSON.stringify(r)); return r.result.content[0].text } }
 }
 
-const dog = setTimeout(() => { console.log('FAIL  timed out'); app?.kill(); process.exit(1) }, 240_000)
+const dog = setTimeout(() => { console.log('FAIL  timed out'); app?.kill(); process.exit(1) }, 300_000)
 let mcp
 const part = async (name, f) => { try { await f() } catch (e) { check(name, false, e.message); await shot('failed').catch(() => {}) } }
 try {

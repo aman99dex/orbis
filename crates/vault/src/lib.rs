@@ -312,7 +312,10 @@ impl Vault {
             let out = match text {
                 Some(text) => {
                     let old = fs::read(&abs).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-                    strip_body_links(&mut c, split_frontmatter(text).1);
+                    let (fm, body) = split_frontmatter(text);
+                    let mut stored = Card::default();
+                    apply_front(&mut stored, &parse_front(fm)?);
+                    strip_body_links(&mut c, body, &stored.links);
                     with_card(text, split_frontmatter(&old).0, &c)?
                 }
                 None => content.to_vec(),
@@ -322,7 +325,7 @@ impl Vault {
         } else {
             self.snapshot(&c.path)?;
             write_atomic(&abs, content)?;
-            strip_body_links(&mut c, &String::from_utf8_lossy(content));
+            strip_body_links(&mut c, &String::from_utf8_lossy(content), &[]);
             self.write_sidecar(&c)?;
         }
         Ok(self.read(&c.path)?.0)
@@ -350,9 +353,10 @@ impl Vault {
         let text = String::from_utf8_lossy(&raw);
         if !is_md(&c.path) {
             let body = if is_text(&c.path) { &*text } else { "" };
-            let own = fs::read(self.sidecar_path(&c.path)).ok().and_then(|raw| serde_json::from_slice(&raw).ok());
-            unchanged(&mut c, &shown, own.unwrap_or_default());
-            strip_body_links(&mut c, body);
+            let own: Card = fs::read(self.sidecar_path(&c.path)).ok().and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default();
+            let stored = own.links.clone();
+            unchanged(&mut c, &shown, own);
+            strip_body_links(&mut c, body, &stored);
             return self.write_sidecar(&c);
         }
         if std::str::from_utf8(&raw).is_err() {
@@ -364,8 +368,9 @@ impl Vault {
         let (fm, body) = split_frontmatter(&text);
         let mut own = Card::default();
         apply_front(&mut own, &parse_front(fm)?);
+        let stored = own.links.clone();
         unchanged(&mut c, &shown, own);
-        strip_body_links(&mut c, body);
+        strip_body_links(&mut c, body, &stored);
         let out = with_card(&text, "", &c)?;
         if out == raw {
             return Ok(());
@@ -425,6 +430,10 @@ impl Vault {
         if b.exists() && !recase {
             bail!("{to} already exists");
         }
+        let name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+        if let Some(c) = name(&to).chars().find(|c| is_md(&to) && "#^[]|".contains(*c) && !name(&from).contains(*c)) {
+            bail!("a note's name can't contain {c} because links to it wouldn't work");
+        }
         fs::create_dir_all(b.parent().unwrap())?;
         fs::rename(&a, &b)?;
         let (sa, sb) = (self.sidecar_path(&from), self.sidecar_path(&to));
@@ -459,7 +468,12 @@ impl Vault {
             return Ok(()); // already kept
         }
         fs::create_dir_all(&dir)?;
-        let id = Utc::now().format("%Y%m%dT%H%M%S%6fZ").to_string();
+        // Always after the newest one, even when that came from a clock running ahead: "the
+        // version just kept" is found by order.
+        const ID: &str = "%Y%m%dT%H%M%S%6fZ";
+        let now = Utc::now().naive_utc();
+        let last = self.history(&rel)?.first().and_then(|id| chrono::NaiveDateTime::parse_from_str(id, ID).ok());
+        let id = last.map_or(now, |l| now.max(l + chrono::Duration::microseconds(1))).format(ID).to_string();
         // Not fs::copy: on macOS that clones, which reports the original as changed.
         std::io::copy(&mut fs::File::open(&abs)?, &mut fs::File::create(dir.join(id))?)?;
         let all = self.history(&rel)?;
@@ -860,9 +874,10 @@ fn fill(c: &mut Card, from: Card) {
 }
 
 /// `read` merges links found in the body into the card; don't store those twice.
-fn strip_body_links(c: &mut Card, body: &str) {
+/// Those the file's own list (`stored`) already has stay in it.
+fn strip_body_links(c: &mut Card, body: &str, stored: &[String]) {
     let found = extract_links(&c.path, body);
-    c.links.retain(|l| !found.contains(l));
+    c.links.retain(|l| stored.contains(l) || !found.contains(l));
 }
 
 fn dedupe(v: &mut Vec<String>) {
@@ -874,6 +889,11 @@ fn dedupe(v: &mut Vec<String>) {
 fn write_atomic(abs: &Path, data: &[u8]) -> Result<()> {
     let dir = abs.parent().context("no parent folder")?;
     fs::create_dir_all(dir)?;
+    let name = abs.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    // Replacing a file by renaming over it would ignore this on macOS and Linux.
+    if fs::metadata(abs).is_ok_and(|m| m.permissions().readonly()) {
+        bail!("Can't save {name}: it is read-only");
+    }
     let mut b = tempfile::Builder::new();
     b.prefix(".orbis-tmp-");
     #[cfg(unix)]
@@ -893,11 +913,9 @@ fn write_atomic(abs: &Path, data: &[u8]) -> Result<()> {
             Err(e) => e,
         };
         let busy = cfg!(windows) && (e.error.kind() == std::io::ErrorKind::PermissionDenied || e.error.raw_os_error() == Some(32));
-        let read_only = fs::metadata(abs).is_ok_and(|m| m.permissions().readonly());
-        if !busy || read_only || left == 0 {
-            let why = if read_only { "it is read-only" } else { "another program is using it, or you don't have permission" };
-            let name = abs.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            return Err(e.error).context(if busy { format!("Can't save {name}: {why}") } else { format!("Can't save {name}") });
+        if !busy || left == 0 {
+            let why = if busy { ": another program is using it, or you don't have permission" } else { "" };
+            return Err(e.error).context(format!("Can't save {name}{why}"));
         }
         tmp = e.file;
         std::thread::sleep(std::time::Duration::from_millis(50));

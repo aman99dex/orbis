@@ -760,11 +760,15 @@ impl Server {
         if split_ext(&norm(&self.ix.v, &i.new_path)?).1.is_empty() {
             bail!("new_path {:?} needs a file extension", i.new_path);
         }
+        // Their review keeps its own starting point; marking again would lose it.
+        let marked: Vec<String> = self.ix.v.agent_changes().into_iter().map(|c| c.path).collect();
         let Renamed { path: to, updated, failed } = self.ix.v.rename_linked(&from, &i.new_path)?;
         self.ix.remove(&from)?;
         self.index(&to)?;
         for rel in &updated {
-            self.mark(rel, &by, false);
+            if !marked.contains(if *rel == to { &from } else { rel }) {
+                self.mark(rel, &by, false);
+            }
             self.index(rel)?;
         }
         let mut out = json!({"path": to, "updated_links": updated});

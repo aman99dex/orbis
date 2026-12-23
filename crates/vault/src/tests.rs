@@ -455,3 +455,82 @@ fn rename_keeps_links_working() {
     let (_, m) = v.references("notes/other.md", "other", &[], &["work/w.md".into()]).unwrap();
     assert_eq!(m[0].line, "the Other thing");
 }
+
+#[test]
+fn renames_never_break_what_links_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::open(dir.path()).unwrap();
+    let raw = |p: &str| String::from_utf8(v.read_raw(p).unwrap()).unwrap();
+    v.write_raw("notes/b.md", b"b\n").unwrap();
+    let a = "---\ntitle: A\nlinks: [notes/b.md]\n---\nsee [[b]]\n";
+    v.write_raw("notes/a.md", a.as_bytes()).unwrap();
+    // A link can't name these, so the rename is refused before anything changes.
+    for bad in ["notes/Issue #4.md", "notes/Plan [v2].md"] {
+        assert!(v.rename_linked("notes/b.md", bad).is_err(), "{bad}");
+    }
+    assert_eq!(raw("notes/a.md"), a);
+    v.rename_linked("notes/b.md", "notes/Plan, it's v2.md").unwrap();
+    assert_eq!(raw("notes/a.md"), "---\ntitle: A\nlinks: [\"notes/Plan, it's v2.md\"]\n---\nsee [[Plan, it's v2]]\n");
+    assert_eq!(v.read("notes/a.md").unwrap().0.links[0], "notes/Plan, it's v2.md");
+    v.set_title("notes/a.md", "New").unwrap();
+    // The card's own list survives a card save, though the text has the link too.
+    assert!(raw("notes/a.md").contains("links: [\"notes/Plan, it's v2.md\"]"), "{}", raw("notes/a.md"));
+
+    // An agent's rewrite, then a rename that touches the same note: Undo still leads back.
+    v.write_raw("notes/c.md", b"mine [[d]]\n").unwrap();
+    v.write_raw("notes/d.md", b"d\n").unwrap();
+    v.snapshot("notes/c.md").unwrap();
+    v.write_raw("notes/c.md", b"rewritten [[d]]\n").unwrap();
+    v.mark_agent("notes/c.md", "agent", false).unwrap();
+    v.rename_linked("notes/d.md", "notes/e.md").unwrap();
+    v.undo_change("notes/c.md").unwrap();
+    assert_eq!(raw("notes/c.md"), "mine [[d]]\n");
+}
+
+#[test]
+fn versions_from_a_clock_ahead_do_not_win() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::open(dir.path()).unwrap();
+    v.write_raw("notes/a.md", b"cat today\n").unwrap();
+    let h = v.root.join(".orbis/history/notes/a.md.versions");
+    std::fs::create_dir_all(&h).unwrap();
+    std::fs::write(h.join("20990101T000000000000Z"), "last month\n").unwrap();
+    let find = Find { text: "cat".into(), ..Default::default() };
+    let revision = v.revision("notes/a.md").unwrap();
+    let out = v.replace(&find, "dog", &[Pick { path: "notes/a.md".into(), revision, lines: vec![0] }]).unwrap();
+    assert_eq!(v.read_raw("notes/a.md").unwrap(), b"dog today\n");
+    v.undo_rewrite(&out.changed);
+    assert_eq!(v.read_raw("notes/a.md").unwrap(), b"cat today\n");
+}
+
+#[test]
+fn read_only_files_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::open(dir.path()).unwrap();
+    v.write_raw("notes/a.md", b"keep\n").unwrap();
+    let p = v.root.join("notes/a.md");
+    let mut perm = std::fs::metadata(&p).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&p, perm).unwrap();
+    assert!(v.write_raw("notes/a.md", b"lost\n").unwrap_err().to_string().contains("read-only"));
+    assert_eq!(v.read_raw("notes/a.md").unwrap(), b"keep\n");
+    #[cfg(windows)] // or the temporary folder can't be removed
+    {
+        let mut perm = std::fs::metadata(&p).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        std::fs::set_permissions(&p, perm).unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn renames_the_right_one_of_two_cases() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::open(dir.path()).unwrap();
+    v.write_raw("notes/Ideas.md", b"upper").unwrap();
+    v.write_raw("notes/ideas.md", b"lower").unwrap();
+    v.rename_linked("notes/ideas.md", "notes/moved.md").unwrap();
+    assert_eq!(v.read_raw("notes/moved.md").unwrap(), b"lower");
+    assert_eq!(v.read_raw("notes/Ideas.md").unwrap(), b"upper");
+}

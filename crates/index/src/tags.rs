@@ -5,7 +5,8 @@ pub(crate) fn inline(body: &str) -> Vec<String> {
     let mut fenced = false;
     for line in body.lines() {
         let start = line.trim_start();
-        if start.starts_with("```") || start.starts_with("~~~") {
+        // ```x``` on one line is inline code, not the start of a block.
+        if start.strip_prefix("```").is_some_and(|rest| fenced || !rest.trim_start_matches('`').contains('`')) || start.starts_with("~~~") {
             fenced = !fenced;
             continue;
         }
