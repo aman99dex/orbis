@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const [exe, out = join(tmpdir(), 'orbis-talk')] = process.argv.slice(2)
-const PORT = 9300 + (process.pid % 600)
+const PORT = +(process.env.LIVE_PORT ?? 9300 + (process.pid % 600))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let fails = 0
 const check = (name, ok, extra = '') => { if (!ok) fails++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${extra !== '' ? `  (${extra})` : ''}`) }
