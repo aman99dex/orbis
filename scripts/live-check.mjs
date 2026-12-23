@@ -225,7 +225,7 @@ try {
     check('and can be undone', await until(() => disk('Zoo.md').includes('feed the zebra')))
     await click(btn('Tags', `document.querySelector('.panes')`))
     await click(`[...document.querySelectorAll('.tags .all button')].find(b => b.textContent.startsWith('#animals'))`)
-    await js(`const i = document.querySelector('[aria-label="New name for the tag"]'); i.focus(); i.select()`); await type('beasts'); await key('Enter', 'Enter', 0, 13)
+    await js(`const i = document.querySelector('[aria-label="New name for the tag"]'); i.focus(); i.select()`); await type('beasts'); await click(btn('Rename everywhere'))
     check('renaming a tag edits the note', await until(() => disk('Zoo.md').includes('beasts')), disk('Zoo.md').slice(0, 60))
     await click(btn('Tasks', `document.querySelector('.panes')`))
     await click(`[...document.querySelectorAll('.pane.tasks li')].find(l => l.textContent.includes('feed the zebra')).querySelector('input[type=checkbox]')`)
