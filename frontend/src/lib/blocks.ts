@@ -3,6 +3,7 @@
 import { syntaxTree } from '@codemirror/language'
 import { type EditorState, Prec, StateField, type Text } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView, keymap, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view'
+import { frontmatterLength } from './changes'
 import { draw, maths, watch } from './enhance'
 import { fixRefs, render } from './md'
 
@@ -15,11 +16,13 @@ const DELIMITER = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$
 export function findBlocks(doc: Text): Block[] {
   const out: Block[] = []
   // ponytail: reads every line after each edit (~1 ms for 5,000); use the syntax tree if notes get much longer.
-  const lines = doc.toString().split('\n')
+  const text = doc.toString(), lines = text.split('\n')
   const at: number[] = [0]
   for (const l of lines) at.push(at[at.length - 1] + l.length + 1)
   const add = (a: number, b: number, kind: Kind, source: string) => out.push({ from: at[a], to: at[b + 1] - 1, kind, source })
-  for (let i = 0; i < lines.length; i++) {
+  // The card at the top folds on its own (noteView.ts).
+  const body = frontmatterLength(text)
+  for (let i = body ? doc.lineAt(Math.min(body, doc.length)).number - 1 : 0; i < lines.length; i++) {
     const line = lines[i]
     const fence = /^ {0,3}(`{3,}|~{3,})[ \t]*([^`\s]*)/.exec(line)
     if (fence) {
@@ -37,7 +40,7 @@ export function findBlocks(doc: Text): Block[] {
         if (j < lines.length) body = [first, ...lines.slice(i + 1, j), lines[j].trimEnd().slice(0, -2)].join('\n')
       }
       if (body?.trim()) { add(i, j, 'math', body.trim()); i = j }
-    } else if (line.includes('|') && lines[i + 1]?.includes('-') && DELIMITER.test(lines[i + 1]) && !/^( {4}|\t)/.test(line)) {
+    } else if (line.includes('|') && lines[i + 1]?.includes('|') && lines[i + 1].includes('-') && DELIMITER.test(lines[i + 1]) && !/^( {4}|\t)/.test(line)) {
       let j = i + 2
       while (j < lines.length && lines[j].includes('|') && lines[j].trim()) j++
       add(i, j - 1, 'table', lines.slice(i, j).join('\n'))
@@ -53,12 +56,13 @@ export const INLINE = /(?<![\\$])(?:\$\$([^$]+)\$\$|\$(?![\s$])((?:\\.|[^$\\])+?
 const touched = (s: EditorState, from: number, to: number) => s.selection.ranges.some((r) => r.from <= to && r.to >= from)
 
 // Drawn HTML by theme and source, so leaving a block again shows it at once.
-const drawn = new Map<string, { html: string; height: number }>()
+const drawn = new Map<string, { html: string; cls: string; height: number }>()
+const dark = matchMedia('(prefers-color-scheme: dark)')
 
 class Drawn extends WidgetType {
   constructor(readonly kind: Kind | 'inline', readonly source: string, readonly path: string) { super() }
   eq(o: Drawn) { return o.kind === this.kind && o.source === this.source }
-  get key() { return `${document.documentElement.dataset.theme ?? ''}\n${this.kind}\n${this.source}` }
+  get key() { return `${document.documentElement.dataset.theme ?? dark.matches}\n${this.kind}\n${this.source}` }
   get estimatedHeight() { return drawn.get(this.key)?.height ?? -1 }
   ignoreEvent() { return true }
   toDOM(view: EditorView) {
@@ -73,10 +77,10 @@ class Drawn extends WidgetType {
     box.addEventListener('click', (e) => e.preventDefault()) // a link in a table must not leave the window
     const inner = box.appendChild(document.createElement(this.kind === 'inline' ? 'span' : 'div'))
     if (this.kind === 'mermaid') { inner.className = 'diagram'; inner.dataset.source = this.source; watch() }
-    if (hit) { inner.innerHTML = hit.html; return box }
+    if (hit) { inner.innerHTML = hit.html; inner.className = hit.cls; return box }
     const keep = () => {
       if (drawn.size > 300) drawn.clear()
-      drawn.set(key, { html: inner.innerHTML, height: this.kind === 'inline' ? -1 : box.offsetHeight })
+      drawn.set(key, { html: inner.innerHTML, cls: inner.className, height: this.kind === 'inline' ? -1 : box.offsetHeight })
       view.requestMeasure()
     }
     if (this.kind === 'table') {
