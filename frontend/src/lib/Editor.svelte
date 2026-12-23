@@ -124,6 +124,13 @@
     else follow(path, href, links)
   }
 
+  /** Puts the cursor on a line of the file (0-based) and scrolls to it. */
+  export function goto(line: number) {
+    const at = view.state.doc.line(Math.min(view.state.doc.lines, line + 1))
+    view.dispatch({ selection: { anchor: at.to }, effects: EditorView.scrollIntoView(at.from, { y: 'center' }) })
+    view.focus()
+  }
+
   /** Links images that are now in the folder at the cursor. */
   export function addImages(paths: string[]) { linkImages(view, path, paths) }
 

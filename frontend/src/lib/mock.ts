@@ -1,6 +1,7 @@
 // Development only: a small in-memory vault so the UI runs in a plain browser
 // (scripts/ui-check.mjs). `window.__mock.write(path, content)` plays the outside agent.
 import type { Card, Edge } from './api'
+import { findCommands } from './mockFind'
 
 const files = new Map<string, string>()
 const versions = new Map<string, { id: string; content: string }[]>()
@@ -224,7 +225,11 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
       write(`${brought!.folder}/Home.md`, '# Home\n\nImported.\n')
       return brought
     }
-    default: throw `unknown command ${cmd}`
+    default: {
+      const more = findCommands(files, write, rev)[cmd]
+      if (more) return more(a)
+      throw `unknown command ${cmd}`
+    }
   }
 }
 

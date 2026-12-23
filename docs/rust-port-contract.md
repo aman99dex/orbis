@@ -66,3 +66,10 @@ Range requests are supported. A page served from here must never be able to call
 
 - Smallest code that works; match the style of `crates/vault`. No abstractions for later.
 - Never touch the real `~/Orbis`; tests use temp folders.
+
+## Find, tags and tasks
+
+`find(query, with)`, `tags()` and `tasks()` scan notes (and `.txt` for find) on disk, capped by size, count and time.
+`replace(query, with, picks)`, `undo_rewrite(files)`, `retag(from, to)` and `set_task(path, line, expected, done)`
+are exact text edits under the folder lock with a snapshot first. A file whose revision changed since the preview,
+or that isn't UTF-8, is skipped and named. `query` is `{text, case, word, regex}`; lines are 0-based.

@@ -55,6 +55,13 @@
     "allow-create-text",
     "allow-set-block-external",
     "allow-bring-preview",
-    "allow-bring-import"
+    "allow-bring-import",
+    "allow-find",
+    "allow-replace",
+    "allow-undo-rewrite",
+    "allow-tags",
+    "allow-retag",
+    "allow-tasks",
+    "allow-set-task"
   ]
 }

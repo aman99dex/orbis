@@ -15,13 +15,17 @@
   import Slides from './lib/Slides.svelte'
   import Memory from './lib/Memory.svelte'
   import BringIn from './lib/BringIn.svelte'
+  import Find from './lib/Find.svelte'
+  import Tags from './lib/Tags.svelte'
+  import Tasks from './lib/Tasks.svelte'
   import { isMod, modKey } from './lib/platform'
   import { findFile } from './lib/changes'
   import ViewPane from './lib/ViewPane.svelte'
   import { isView, makeView, type View } from './lib/view'
   import { daily, fromTemplate, templates } from './lib/notes'
 
-  type Mode = 'view' | 'edit' | 'orbit' | 'memory'
+  type Mode = 'view' | 'edit' | 'orbit' | 'memory' | 'find' | 'tags' | 'tasks'
+  const PANES = { find: 'Find in all notes', tags: 'Tags', tasks: 'Tasks', orbit: 'Connections', memory: 'Memory' }
   let cards = $state<api.Card[]>([])
   let folders = $state<string[]>([])
   let changes = $state<api.AgentChange[]>([])
@@ -154,6 +158,12 @@
     else mode = m
   }
   const toggleMode = (m: Mode) => setMode(mode === m ? 'view' : m)
+
+  async function openAt(path: string, line: number) {
+    await open(path, { m: 'edit' })
+    await tick()
+    if (current === path && mode === 'edit') editor?.goto(line)
+  }
 
   async function present() {
     if (!current) return
@@ -361,6 +371,9 @@
     { label: 'Theme: System', icon: 'settings', run: () => (theme = '') },
     { label: 'Theme: Light', icon: 'settings', run: () => (theme = 'light') },
     { label: 'Theme: Dark', icon: 'settings', run: () => (theme = 'dark') },
+    { label: 'Find and replace in all notes', icon: 'search', hint: `${modKey} Shift F`, run: () => setMode('find') },
+    { label: 'Show all tags', icon: 'tag', run: () => setMode('tags') },
+    { label: 'Show all tasks', icon: 'task', run: () => setMode('tasks') },
     { label: 'Show connections', icon: 'graph', hint: `${modKey} G`, run: () => setMode('orbit') },
     ...(canPresent ? [{ label: 'Present this document', icon: 'present' as const, hint: 'F5', run: present }] : []),
     { label: 'Connect an agent', icon: 'plus', run: () => connect?.showModal() },
@@ -426,6 +439,7 @@
         return
       }
       if (mod && k === 'k') { e.preventDefault(); palette = true }
+      else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); setMode('find') }
       else if (mod && k === 'n') { e.preventDefault(); create('note') }
       else if (mod && k === 'd') { e.preventDefault(); openDaily() }
       else if (mod && k === 'w') { e.preventDefault(); if (current) closeTab(current) }
@@ -453,7 +467,7 @@
   <Sidebar bind:this={sidebar} {cards} {folders} {changed} {current} {info} {theme} memory={!!memoryMode}
     onopen={openFile} onnew={create} onnewfolder={createFolder} onimport={importFiles} onrename={rename} ontrash={remove}
     onreveal={reveal} onview={openView} {blockExternal} onblock={() => (blockExternal = !blockExternal)} onpalette={() => (palette = true)} onfolder={openFolder} ontheme={(t) => (theme = t)}
-    onexport={exportZip} onimportzip={importZip} onmemory={() => setMode('memory')} onconnect={() => connect?.showModal()} onbring={() => bringIn?.show()} />
+    onexport={exportZip} onimportzip={importZip} onmemory={() => setMode('memory')} onconnect={() => connect?.showModal()} onbring={() => bringIn?.show()} onpane={toggleMode} />
 
   <main class="sheet">
     {#if error}<p class="bar error" role="alert"><span>{error}</span><button onclick={() => (error = '')}>Dismiss</button></p>{/if}
@@ -464,14 +478,14 @@
       <div class="doc">
         {#if !home}
           <div class="tools">
-            {#if mode === 'orbit' || mode === 'memory'}
-              <span class="crumb" data-path="">{mode === 'orbit' ? 'Connections' : 'Memory'}</span>
+            {#if mode !== 'view' && mode !== 'edit'}
+              <span class="crumb" data-path="">{PANES[mode]}</span>
               <button onclick={() => setMode('view')}>Close</button>
             {:else if doc}
               <span class="crumb" data-path={doc.card.path} title={doc.card.path}>{crumb}</span>
               {#if doc.text}<button onclick={() => toggleMode('edit')} title="{modKey}+E">{mode === 'edit' ? 'Read' : 'Edit'}</button>{/if}
             {/if}
-            {#if doc && mode !== 'memory'}
+            {#if doc && (mode === 'view' || mode === 'edit' || mode === 'orbit')}
               {#if mode === 'edit' && /\.(md|markdown)$/i.test(doc.card.path)}<button aria-pressed={split} onclick={() => (split = !split)}>Side by side</button>{/if}
               <button aria-pressed={mode === 'orbit'} onclick={() => toggleMode('orbit')} title="{modKey}+G">Connections</button>
               {#if canPresent}<button class="primary" onclick={present} title="F5">Present</button>{/if}
@@ -481,7 +495,13 @@
         {/if}
 
         <div class="stage">
-          {#if mode === 'memory'}
+          {#if mode === 'find'}
+            <Find {cards} onopen={openAt} />
+          {:else if mode === 'tags'}
+            <Tags {cards} onopen={(p) => open(p, { m: 'view' })} />
+          {:else if mode === 'tasks'}
+            <Tasks {cards} onopen={openAt} />
+          {:else if mode === 'memory'}
             <Memory mode={memoryMode} />
           {:else if mode === 'orbit'}
             <Graph focus={current} onopen={(p) => open(p, { m: 'view' })} />
@@ -500,7 +520,7 @@
         </div>
       </div>
 
-      {#if panel && doc && mode !== 'orbit' && mode !== 'memory' && !isView(doc.card.path)}
+      {#if panel && doc && (mode === 'view' || mode === 'edit') && !isView(doc.card.path)}
         <CardPanel {doc} onopen={(p) => open(p, { m: 'view' })} onsave={(card) => change(() => api.saveCard(card))} onprop={(key, value) => change(() => api.setProperty(current!, key, value))}
           onrestore={(id) => change(() => api.restore(current!, id))} ondelete={remove} />
       {/if}

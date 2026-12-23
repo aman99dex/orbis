@@ -3,10 +3,10 @@
   import type { Card, FolderInfo } from './api'
   import Icon from './Icon.svelte'
   import { menu } from './menu'
-  import { buildTree, flatten, parentOf, type Row } from './tree'
+  import { buildTree, flatten, parentOf, type Row, type Sort } from './tree'
   import { fileManager, modKey } from './platform'
 
-  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, onpalette, onfolder, ontheme, onexport, onimportzip, onmemory, onconnect, onbring }: {
+  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, onpalette, onfolder, ontheme, onexport, onimportzip, onmemory, onconnect, onbring, onpane }: {
     cards: Card[]; folders: string[]; changed: Set<string>; current: string | null
     info: FolderInfo | null; theme: string; memory: boolean
     onopen: (path: string, newTab?: boolean) => void
@@ -22,6 +22,7 @@
     onfolder: (path: string | null) => void
     ontheme: (t: string) => void
     onexport: () => void; onimportzip: () => void; onmemory: () => void; onconnect: () => void; onbring: () => void
+    onpane: (pane: 'find' | 'tags' | 'tasks') => void
   } = $props()
 
   const ROW = 32
@@ -35,7 +36,13 @@
     if (!r || r === loadedFor) return
     loadedFor = r
     try { closed = new Set(JSON.parse(localStorage.getItem(`orbis-closed:${r}`) || '[]')) } catch { closed = new Set() }
+    try { sort = (localStorage.getItem(`orbis-sort:${r}`) as Sort) || 'name' } catch { sort = 'name' }
   })
+  let sort = $state<Sort>('name')
+  function sortBy(s: Sort) {
+    sort = s
+    try { localStorage.setItem(`orbis-sort:${loadedFor}`, s) } catch {}
+  }
   function toggle(path: string, open = closed.has(path)) {
     const next = new Set(closed)
     if (open) next.delete(path)
@@ -45,7 +52,7 @@
   }
 
   const nodes = $derived(buildTree(cards, folders))
-  const rows = $derived(flatten(nodes, closed))
+  const rows = $derived(flatten(nodes, closed, sort))
 
   let sel = $state('')
   let renaming = $state('')
@@ -201,6 +208,11 @@
     </div>
   {/if}
   <button class="find" onclick={onpalette}><Icon name="search" /><span>Search or jump to</span><kbd>{modKey} K</kbd></button>
+  <div class="panes">
+    <button onclick={() => onpane('find')} title="Find in all notes ({modKey}+Shift+F)"><Icon name="search" />Find</button>
+    <button onclick={() => onpane('tags')}><Icon name="tag" />Tags</button>
+    <button onclick={() => onpane('tasks')}><Icon name="task" />Tasks</button>
+  </div>
 
   <div class="tree" role="tree" tabindex="0" aria-label="Files and folders" aria-activedescendant={sel ? uid(sel) : undefined}
     bind:this={tree} bind:clientHeight={height} onscroll={() => (top = tree!.scrollTop)} onkeydown={keys}>
@@ -255,6 +267,11 @@
   {/if}
   {#if open === 'settings'}
     <div class="menu" role="menu" aria-label="Settings" style="bottom:62px" use:menu={close}>
+      <p>Sort files by</p>
+      {#each [['name', 'Name'], ['new', 'Last changed, newest first'], ['old', 'Last changed, oldest first']] as [v, label] (v)}
+        <button role="menuitemradio" aria-checked={sort === v} onclick={pick(() => sortBy(v as Sort))}><span class="tick">{#if sort === v}<Icon name="check" />{/if}</span>{label}</button>
+      {/each}
+      <hr />
       <p>Theme</p>
       {#each [['', 'System'], ['light', 'Light'], ['dark', 'Dark']] as [v, label] (v)}
         <button role="menuitemradio" aria-checked={theme === v} onclick={pick(() => ontheme(v))}><span class="tick">{#if theme === v}<Icon name="check" />{/if}</span>{label}</button>
@@ -291,6 +308,9 @@
   .find { display: flex; flex: none; align-items: center; gap: 8px; width: 100%; height: 36px; margin: 8px 0 8px; padding: 0 11px; border-radius: 10px; background: var(--chrome-3); color: var(--ink-2); font-size: 15px; font-weight: 500; text-align: left; }
   .find:hover { background: var(--chrome-3); color: var(--ink); }
   .find span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .panes { display: flex; flex: none; gap: 4px; margin-bottom: 8px; }
+  .panes button { display: flex; flex: 1; align-items: center; justify-content: center; gap: 5px; padding: 4px; font-size: 14.5px; color: var(--ink-2); }
+  .panes button:hover { background: var(--chrome-3); color: var(--ink); }
   .tree { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; scrollbar-width: thin; scrollbar-color: var(--chrome-2) transparent; overflow-anchor: none; }
   .tree:focus-visible { outline-offset: -2px; border-radius: 8px; }
   .row { display: flex; align-items: center; gap: 9px; width: 100%; height: 32px; padding-right: 4px; border-radius: 8px; font-size: 15.5px; cursor: pointer; user-select: none; }

@@ -46,7 +46,7 @@ pub struct Reference {
 }
 
 /// Marks every byte that is inside code, where nothing is a link.
-fn code_mask(text: &str) -> Vec<bool> {
+pub(crate) fn code_mask(text: &str) -> Vec<bool> {
     let mut mask = vec![false; text.len()];
     let body = text.len() - split_frontmatter(text).1.len();
     let (mut at, mut fence, mut blank, mut indented, mut list) = (body, None::<(char, usize)>, true, false, false);
@@ -110,6 +110,11 @@ fn code_mask(text: &str) -> Vec<bool> {
         }
     }
     mask
+}
+
+/// Where links sit, so a `#` inside one isn't taken for a tag.
+pub(crate) fn link_spans(text: &str) -> Vec<std::ops::Range<usize>> {
+    LINK.find_iter(text).map(|m| m.range()).collect()
 }
 
 /// Every link outside code, in order. The range is the name or path alone.

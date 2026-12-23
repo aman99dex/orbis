@@ -1,6 +1,7 @@
 //! The Orbis folder: layout, path safety, node cards, history.
 //! Files on disk are the source of truth; everything else is a cache.
 
+mod find;
 mod links;
 mod text;
 
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 use sha2::{Digest, Sha256};
 
+pub use find::{Changed, Find, Found, Outcome, Pick, Tag, Task, toggle_task};
 pub use links::{Reference, Renamed};
 pub use text::{extract_links, plain_text, slug, split_frontmatter};
 
