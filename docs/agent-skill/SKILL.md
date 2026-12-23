@@ -58,18 +58,16 @@ All take `sort` (`{"by": "due", "desc": false}`), `filter` (words) and `folder` 
 
 ## Drawings
 
-Write a file ending in `.excalidraw` (for example `drawings/flow.excalidraw`) with `orbis_write`:
+Write a file ending in `.excalidraw` (for example `drawings/flow.excalidraw`) with `orbis_write`. The short form is enough:
 
 ```json
-{"type": "excalidraw", "version": 2, "source": "orbis", "appState": {}, "files": {}, "elements": [
-  {"id": "a", "type": "rectangle", "x": 0, "y": 0, "width": 160, "height": 60, "strokeColor": "#1e1e1e", "backgroundColor": "transparent",
-   "boundElements": [{"type": "text", "id": "at"}, {"type": "arrow", "id": "ab"}]},
-  {"id": "at", "type": "text", "x": 50, "y": 18, "width": 60, "height": 25, "text": "Start", "originalText": "Start", "fontSize": 20, "fontFamily": 5,
-   "textAlign": "center", "verticalAlign": "middle", "containerId": "a"},
-  {"id": "ab", "type": "arrow", "x": 160, "y": 30, "width": 80, "height": 0, "points": [[0, 0], [80, 0]],
-   "startBinding": {"elementId": "a", "focus": 0, "gap": 1}, "endArrowhead": "arrow"}
+{"type": "excalidraw", "elements": [
+  {"type": "rectangle", "id": "a", "x": 0, "y": 0, "width": 160, "height": 60, "label": {"text": "Start"}},
+  {"type": "ellipse", "id": "b", "x": 260, "y": 0, "width": 160, "height": 60, "label": {"text": "Finish"}},
+  {"type": "arrow", "x": 160, "y": 30, "width": 100, "height": 0, "start": {"id": "a"}, "end": {"id": "b"}}
 ]}
 ```
 
-Element types: `rectangle`, `ellipse`, `diamond`, `text`, `arrow`, `line`. Give every element a unique `id`; leave space between shapes.
+Types: `rectangle`, `ellipse`, `diamond`, `text` (with `text`), `arrow`, `line`. Leave space between shapes.
+Show it in a note with `![[flow.excalidraw]]`.
 For a quick diagram inside a note, a ```` ```mermaid ```` block is simpler.

@@ -59,3 +59,7 @@
 .prose .tok-meta, .prose .tok-operator, .prose .tok-punctuation, .prose .tok-propertyName { color: var(--ink-2); }
 /* Ctrl/Cmd +, - and 0. Not on slides. */
 .reader .prose, .preview .prose { zoom: var(--text-scale, 1); }
+
+/* A drawing embedded in a note or slide; it sits on its own paper in both themes. */
+.prose a.drawing { display: inline-block; max-width: 100%; }
+.prose a.drawing img { display: block; border: 1px solid var(--line); }

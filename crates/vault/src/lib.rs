@@ -122,7 +122,8 @@ impl Vault {
     /// A free path for a new file: in `folder` if given, else in the folder for
     /// its type, else (a folder without the standard layout) at the top.
     pub fn new_path(&self, kind: &str, folder: Option<&str>, name: &str) -> String {
-        let dir = folder.unwrap_or_else(|| dir_for(kind).filter(|d| self.root.join(d).is_dir()).unwrap_or(""));
+        let home = if kind == "drawing" { "artifact" } else { kind };
+        let dir = folder.unwrap_or_else(|| dir_for(home).filter(|d| self.root.join(d).is_dir()).unwrap_or(""));
         let dir = dir.trim_matches('/');
         self.free_path(&if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") })
     }
@@ -615,6 +616,9 @@ fn clean(rel: &str) -> Result<String> {
 
 /// Node type from the top-level folder, or from the extension outside the standard ones.
 pub fn type_of(rel: &str) -> &'static str {
+    if ext_of(rel) == ".excalidraw" {
+        return "drawing"; // wherever it lives, it opens on the canvas
+    }
     let top = rel.split_once('/').map_or("", |(top, _)| top);
     TYPE_DIRS.iter().find(|(_, d)| *d == top).map_or_else(|| type_for_ext(split_ext(rel).1), |(t, _)| t)
 }
@@ -656,6 +660,7 @@ pub fn type_for_ext(ext: &str) -> &'static str {
         ".md" | ".markdown" => "note",
         ".html" | ".htm" => "page",
         ".pdf" => "pdf",
+        ".excalidraw" => "drawing",
         ".png" | ".jpg" | ".jpeg" | ".gif" | ".webp" | ".svg" | ".bmp" | ".avif" => "image",
         _ => "file",
     }
@@ -666,6 +671,7 @@ pub fn default_ext(kind: &str) -> &'static str {
     match kind {
         "note" => ".md",
         "page" | "artifact" => ".html",
+        "drawing" => ".excalidraw",
         _ => ".txt",
     }
 }

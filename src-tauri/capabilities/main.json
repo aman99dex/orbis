@@ -50,6 +50,7 @@
     "allow-agent-changes",
     "allow-keep-change",
     "allow-undo-change",
+    "allow-save-export",
     "allow-rows",
     "allow-set-property",
     "allow-references",

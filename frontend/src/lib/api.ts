@@ -50,6 +50,9 @@ export const folderInfo = () => call<FolderInfo>('folder_info')
 export const openFolder = (path: string | null) => call<string | null>('open_folder', { path })
 export const reveal = (path: string | null) => call<null>('reveal', { path })
 export const folders = () => call<string[]>('folders')
+/** Writes a new file next to the drawing at `path` and returns its path. Never overwrites. */
+export const saveExport = async (path: string, ext: 'png' | 'svg', blob: Blob) =>
+  call<string>('save_export', { path, ext, data: Array.from(new Uint8Array(await blob.arrayBuffer())) })
 export const createFolder = (path: string) => call<null>('create_folder', { path })
 /** Renames, and rewrites links to the file; how many files changed is announced as `orbis:links`. */
 export async function rename(path: string, to: string): Promise<string> {

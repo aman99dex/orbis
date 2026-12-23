@@ -67,10 +67,11 @@ function card(path: string): Card {
   const c = read(path)
   const fm = c.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? ''
   const get = (k: string) => fm.match(new RegExp(`^${k}: *(.*)$`, 'm'))?.[1] ?? ''
-  const type = /\.(md|markdown|txt)$/i.test(path) ? 'note' : /\.pdf$/i.test(path) ? 'pdf' : /\.(png|jpe?g|gif|webp|svg)$/i.test(path) ? 'image' : /\.html?$/i.test(path) ? 'page' : 'file'
+  const type = /\.(md|markdown|txt)$/i.test(path) ? 'note' : /\.pdf$/i.test(path) ? 'pdf' : /\.(png|jpe?g|gif|webp|svg)$/i.test(path) ? 'image' : /\.html?$/i.test(path) ? 'page' : /\.excalidraw$/i.test(path) ? 'drawing' : 'file'
   return {
-    path, type, title: get('title') || c.match(/<title>(.*?)<\/title>/)?.[1] || c.match(/^# +((?!.*\{\{).+)$/m)?.[1] || path.split('/').pop()!.replace(/\.(md|view\.json)$/, ''),
-    summary: get('summary'), tags: get('tags') ? get('tags').split(', ') : undefined,
+    path, type, title: get('title') || c.match(/<title>(.*?)<\/title>/)?.[1] || c.match(/^# +((?!.*\{\{).+)$/m)?.[1] || path.split('/').pop()!.replace(/\.(md|excalidraw|view\.json)$/, ''),
+    // the words in a drawing, so the mock's search finds them too
+    summary: get('summary') || (type === 'drawing' ? [...c.matchAll(/"text": *"([^"]*)"/g)].map((w) => w[1]).join(' ') : ''), tags: get('tags') ? get('tags').split(', ') : undefined,
     aliases: get('aliases') ? get('aliases').split(', ') : undefined,
     created_by: 'human', updated: '2026-01-01T00:00:00Z',
   }
@@ -145,7 +146,21 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
       else write(a.path, `---\n${line}\n---\n${c}`)
       return null
     }
+    case 'save_export': {
+      const base = String(a.path).replace(/\.excalidraw$/i, '')
+      let to = `${base}.${a.ext}`
+      for (let i = 2; files.has(to); i++) to = `${base}-${i}.${a.ext}`
+      write(to, new TextDecoder().decode(new Uint8Array(a.data)))
+      return to
+    }
     case 'create': {
+      if (a.kind === 'drawing') {
+        const dir = a.folder ?? 'artifacts'
+        let path = `${dir ? dir + '/' : ''}untitled.excalidraw`
+        for (let i = 2; files.has(path); i++) path = `${dir ? dir + '/' : ''}untitled-${i}.excalidraw`
+        write(path, '{"type":"excalidraw","version":2,"source":"orbis","elements":[],"appState":{"viewBackgroundColor":"#ffffff"},"files":{}}')
+        return path
+      }
       const dir = a.folder ?? (a.kind === 'note' ? 'notes' : 'pages'), ext = a.kind === 'note' ? 'md' : 'html'
       const title = a.title || 'Untitled'
       let path = `${dir ? dir + '/' : ''}untitled.${ext}`

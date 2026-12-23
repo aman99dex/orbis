@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it'
+import { drawEmbeds } from './drawEmbed'
 import { cards, openDoc, vaultURL } from './api'
 import { embedNotes, obsidian } from './obsidian'
 import { anchors, findFile, markBlocks, resolvePath, splitSlides, slug, stripFrontmatter, tasks, wikilinks, type Block, type Hunk } from './changes'
@@ -71,6 +72,7 @@ export function slides(body: string): string[] {
 
 /** Point relative and `![[embedded]]` images inside `el` at the vault and mark wikilinks. */
 export function fixRefs(el: HTMLElement, from: string, seen?: string[]) {
+  drawEmbeds(el, from)
   enhance(el)
   embedNotes(el, from, { cards, openDoc, find: findFile, resolve: resolvePath, body: stripFrontmatter, slug, render, fix: fixRefs }, seen)
   const embeds = [...el.querySelectorAll<HTMLImageElement>('img[data-embed]')]

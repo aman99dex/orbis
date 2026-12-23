@@ -10,6 +10,7 @@
   import Icon from './lib/Icon.svelte'
   import Viewer from './lib/Viewer.svelte'
   import Editor from './lib/Editor.svelte'
+  import Draw from './lib/Draw.svelte'
   import CardPanel from './lib/CardPanel.svelte'
   import Graph from './lib/Graph.svelte'
   import Slides from './lib/Slides.svelte'
@@ -35,7 +36,8 @@
   let tabs = $state<string[]>([])
   let current = $state<string | null>(null) // the open document; null is Home
   let doc = $state<api.Doc | null>(null)
-  let editor = $state<Editor>()
+  // Editor, or Draw for a drawing, which takes no pasted images
+  let editor = $state<Pick<Editor, 'flush' | 'sync' | 'unsaved' | 'conflicted'> & Partial<Pick<Editor, 'addImages'>>>()
   let sidebar = $state<Sidebar>()
   let mode = $state<Mode>('view')
   let presenting = $state(false)
@@ -269,7 +271,7 @@
       await refresh()
       // Images dropped on a note being written go into the note.
       const note = mode === 'edit' && /\.(md|markdown)$/i.test(current ?? '')
-      if (note && editor && ps?.length && ps.every((p) => /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(p))) { editor.addImages(ps); return }
+      if (note && editor && ps?.length && ps.every((p) => /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(p))) { editor.addImages?.(ps); return }
       if (ps?.length) { notice = `Added ${ps.length} ${ps.length === 1 ? 'file' : 'files'}`; await open(ps[0]) }
     } catch (e) { fail(e) }
   }
@@ -387,10 +389,12 @@
     } catch (e) { fail(e) }
   }
 
+  const drawing = $derived(!!doc?.text && /\.excalidraw$/i.test(doc.card.path))
   const canPresent = $derived(!!doc && (doc.card.type === 'note' || /\.html?$/i.test(doc.card.path)))
 
   const commands = $derived<Command[]>([
     { label: 'New note', icon: 'note', hint: `${modKey} N`, run: () => create('note') },
+    { label: 'New drawing', icon: 'drawing', run: () => create('drawing') },
     { label: 'New HTML page', icon: 'page', run: () => create('page') },
     { label: 'Open another folder', icon: 'folder', run: () => openFolder(null) },
     { label: 'Bring notes in', icon: 'upload', run: () => bringIn?.show() },
@@ -483,7 +487,7 @@
       else if (mod && k === 'd') { e.preventDefault(); openDaily() }
       else if (mod && k === 'w') { e.preventDefault(); if (current) closeTab(current) }
       else if (e.ctrlKey && e.key === 'Tab') { e.preventDefault(); cycle(e.shiftKey ? -1 : 1) }
-      else if (mod && k === 'e' && doc?.text) { e.preventDefault(); toggleMode('edit') }
+      else if (mod && k === 'e' && doc?.text && !drawing) { e.preventDefault(); toggleMode('edit') }
       else if (mod && k === 'g') { e.preventDefault(); toggleMode('orbit') }
       else if (e.key === 'F5' && current) { e.preventDefault(); present() }
     }
@@ -538,7 +542,7 @@
               <button onclick={() => setMode('view')}>Close</button>
             {:else if doc}
               <span class="crumb" data-path={doc.card.path} title={doc.card.path}>{crumb}</span>
-              {#if doc.text}<button onclick={() => toggleMode('edit')} title="{modKey}+E">{mode === 'edit' ? 'Read' : 'Edit'}</button>{/if}
+              {#if doc.text && !drawing}<button onclick={() => toggleMode('edit')} title="{modKey}+E">{mode === 'edit' ? 'Read' : 'Edit'}</button>{/if}
             {/if}
             {#if doc && (mode === 'view' || mode === 'edit' || mode === 'orbit')}
               {#if mode === 'edit' && /\.(md|markdown)$/i.test(doc.card.path)}<button aria-pressed={split} onclick={() => (split = !split)}>Side by side</button>{/if}
@@ -560,6 +564,10 @@
             <Memory mode={memoryMode} />
           {:else if mode === 'orbit'}
             <Graph focus={current} onopen={(p) => open(p, { m: 'view' })} />
+          {:else if drawing}
+            {#key doc!.card.path}
+              <Draw bind:this={editor} doc={doc!} onsaved={saved} onerror={(e) => (error = e)} onchange={change} />
+            {/key}
           {:else if doc && mode === 'edit'}
             {#key doc.card.path}
               <Editor bind:this={editor} {doc} onsaved={saved} onerror={(e) => (error = e)} onchange={change} {split}

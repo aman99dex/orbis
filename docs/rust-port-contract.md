@@ -43,6 +43,7 @@ Added for the redesign (docs/design/mockup.src.html):
 | `folders` | | string[] of every folder, empty ones included |
 | `create_folder` | `path` | null |
 | `create` | `kind, title, folder` (null = default place) | path |
+| `save_export` | `path, ext` (png or svg), `data` (bytes) | new path, next to `path` |
 | `rename` | `path, to` | `{path, updated, failed}`; links to the file in other notes are rewritten |
 | `rows` | `folder` ("" = all) | `{path, title, updated, props}[]` of notes |
 | `set_property` | `path, key, value` (null removes) | null; only that frontmatter key changes |

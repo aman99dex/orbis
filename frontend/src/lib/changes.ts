@@ -227,7 +227,7 @@ export function wikilinks(md: Md) {
     const [name, hash = ''] = target.split(target.includes('#') ? /#(.*)/ : /(?=\^)(.*)/).filter((s, i) => i !== 2)
     if (!name && !hash) return false
     if (!silent) {
-      if (m[1] && /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(name)) {
+      if (m[1] && /\.(png|jpe?g|gif|webp|svg|bmp|avif|excalidraw)$/i.test(name)) {
         const t = state.push('wiki_image', 'img', 0)
         t.meta = { name: name.trim(), label }
       } else {

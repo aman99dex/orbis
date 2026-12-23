@@ -169,14 +169,16 @@ fn save_card(app: State<App>, card: Card) -> Cmd<String> {
 }
 
 fn new_file(v: &Vault, kind: &str, title: &str, folder: Option<&str>) -> Result<String> {
-    if orbis_vault::dir_for(kind).is_none() || matches!(kind, "pdf" | "image") {
+    if (orbis_vault::dir_for(kind).is_none() && kind != "drawing") || matches!(kind, "pdf" | "image") {
         return Err(anyhow!("can't create {kind:?} here; use Import for PDFs and images"));
     }
     let ext = orbis_vault::default_ext(kind);
     let untitled = title.trim().is_empty();
     let title = if untitled { "Untitled" } else { title.trim() }.to_string();
     let path = v.new_path(kind, folder, &format!("{}{ext}", orbis_vault::slug(&title)));
-    let body = if ext == ".html" {
+    let body = if ext == ".excalidraw" {
+        r##"{"type":"excalidraw","version":2,"source":"orbis","elements":[],"appState":{"viewBackgroundColor":"#ffffff"},"files":{}}"##.to_string()
+    } else if ext == ".html" {
         let t = title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
         format!("<!doctype html>\n<html>\n<head><meta charset=\"utf-8\"><title>{t}</title></head>\n<body>\n<h1>{t}</h1>\n</body>\n</html>\n")
     } else {
@@ -184,7 +186,7 @@ fn new_file(v: &Vault, kind: &str, title: &str, folder: Option<&str>) -> Result<
     };
     // No card yet, so the title follows what the person writes.
     if untitled {
-        v.write_raw(&path, if ext == ".html" { &body } else { "# " }.as_bytes())?;
+        v.write_raw(&path, if ext == ".md" { "# " } else { &body }.as_bytes())?;
         return Ok(path);
     }
     let card = Card { path, title, created_by: "human".into(), ..Default::default() };
@@ -199,6 +201,26 @@ fn create(handle: AppHandle, app: State<App>, kind: String, title: String, folde
     reindex(&f, &path);
     changed(&handle, vec![path.clone()]);
     Ok(path)
+}
+
+/// A picture of a drawing, saved next to it under a free name.
+#[tauri::command(async)]
+fn save_export(handle: AppHandle, app: State<App>, path: String, ext: String, data: Vec<u8>) -> Cmd<String> {
+    let f = app.folder();
+    let _guard = (lock(&f.saves), text(f.ix.v.lock())?);
+    let to = text(export_file(&f.ix.v, &path, &ext, &data))?;
+    reindex(&f, &to);
+    changed(&handle, vec![to.clone()]);
+    Ok(to)
+}
+
+fn export_file(v: &Vault, path: &str, ext: &str, data: &[u8]) -> Result<String> {
+    if !matches!(ext, "png" | "svg") {
+        return Err(anyhow!("can only export png or svg"));
+    }
+    let to = v.free_path(&format!("{}.{ext}", orbis_vault::split_ext(path).0));
+    v.write_raw(&to, data)?;
+    Ok(to)
 }
 
 /// The largest image a paste or drop may add.
@@ -960,7 +982,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
         keep_change, undo_change,
         root, cards, search, open_doc, save_content, save_image, save_card, create, trash, import_files, neighbors,
         graph, history, restore, open_external, agent_command, export_zip, import_zip, memory_mode, memory_context,
-        recall, set_fullscreen, rows, set_property, references, create_text, set_block_external, bring_preview, bring_import, presenter, export_html, capture::set_capture_shortcut, capture::capture_append, capture::capture_close, find, replace, undo_rewrite, tags, retag, tasks, set_task
+        recall, set_fullscreen, rows, set_property, references, create_text, set_block_external, bring_preview, bring_import, presenter, export_html, capture::set_capture_shortcut, capture::capture_append, capture::capture_close, find, replace, undo_rewrite, tags, retag, tasks, set_task, save_export
     ]
 }
 

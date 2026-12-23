@@ -161,6 +161,9 @@ fn text_helpers() {
     assert_eq!(plain_text("a.html", "<style>x{}</style><b>hi</b>\n there"), "hi there");
     let d = r#"{"elements":[{"text":"Load balancer"},{"text":"gone","isDeleted":true},{"type":"arrow"}]}"#;
     assert_eq!(plain_text("files/a.excalidraw", d), "Load balancer");
+    let short = r#"{"elements":[{"type":"rectangle","label":{"text":"Gateway"}},{"type":"text","text":"Ca\nche","originalText":"Cache"}]}"#;
+    assert_eq!(plain_text("files/a.excalidraw", short), "Gateway Cache");
+    assert_eq!(crate::type_of("artifacts/a.excalidraw"), "drawing");
 }
 
 #[test]

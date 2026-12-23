@@ -61,7 +61,7 @@ struct Server {
 #[schemars(crate = "rmcp::schemars")]
 struct SearchIn {
     query: String,
-    /// note | page | artifact | pdf | image | file
+    /// note | page | artifact | drawing | pdf | image | file
     r#type: Option<String>,
     tag: Option<String>,
     project: Option<String>,
@@ -72,7 +72,7 @@ struct SearchIn {
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 struct ListIn {
-    /// note | page | artifact | pdf | image | file
+    /// note | page | artifact | drawing | pdf | image | file
     r#type: Option<String>,
     tag: Option<String>,
     project: Option<String>,
@@ -572,7 +572,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Create a file, or replace a whole one, with its card. Note = Markdown ([[Title]] links, - [ ] tasks), page/artifact = HTML, file = any text. Omit path to create one named from the title. Overwriting keeps omitted card fields; for small changes use orbis_edit.",
+        description = "Create a file, or replace a whole one, with its card. Note = Markdown ([[Title]] links, - [ ] tasks), page/artifact = HTML, file = any text. Omit path to create one named from the title. Overwriting keeps omitted card fields; for small changes use orbis_edit. Drawing = a path ending .excalidraw holding {\"type\":\"excalidraw\",\"elements\":[...]}; each element needs type (rectangle|ellipse|diamond|arrow|line|text), x, y; optional id, width, height, text (for text), label:{text} inside a shape, start:{id} and end:{id} on an arrow.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     fn orbis_write(&self, Parameters(i): Parameters<WriteIn>, ctx: RequestContext<RoleServer>) -> CallToolResult {
@@ -597,7 +597,7 @@ impl Server {
             }
             None => {
                 let kind = i.r#type.as_deref().filter(|s| !s.is_empty()).unwrap_or("note");
-                if dir_for(kind).is_none() || kind == "pdf" || kind == "image" {
+                if (dir_for(kind).is_none() && kind != "drawing") || kind == "pdf" || kind == "image" {
                     bail!("type {kind:?}: use note, page, artifact or file (orbis_import for PDFs/images)");
                 }
                 let title = title.as_deref().context("title is required for a new file")?;

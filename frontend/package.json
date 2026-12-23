@@ -13,6 +13,8 @@
     "@sveltejs/vite-plugin-svelte": "^7.3.1",
     "@tsconfig/svelte": "^5.0.0",
     "@types/markdown-it": "^14.2.0",
+    "@types/react": "^18.3.33",
+    "@types/react-dom": "^18.3.7",
     "@types/turndown": "^5.0.6",
     "svelte": "^5.55.7",
     "svelte-check": "^4.0.0",
@@ -29,6 +31,7 @@
     "@codemirror/language-data": "^6.5.2",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.43.15",
+    "@excalidraw/excalidraw": "^0.18.1",
     "@fontsource-variable/literata": "^5.3.0",
     "@fontsource-variable/sofia-sans-semi-condensed": "^5.3.1",
     "@lezer/highlight": "^1.2.5",
@@ -42,6 +45,8 @@
     "markdown-it": "^15.0.3",
     "mermaid": "^13.0.0",
     "pdfjs-dist": "^6.5.438",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
     "sigma": "^3.0.3",
     "turndown": "^7.2.5"
   }

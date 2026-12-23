@@ -1,0 +1,262 @@
+<!-- The canvas for .excalidraw files. It keeps Editor.svelte's contract (flush, sync,
+     unsaved, conflicted), so App treats a drawing like any other open document. -->
+<script lang="ts">
+  import { onMount, untrack } from 'svelte'
+  import * as api from './api'
+  import Changes from './Changes.svelte'
+  import { isMod } from './platform'
+  import { isDark, loadExcalidraw, onTheme, parseScene } from './scene'
+
+  let { doc, onsaved, onerror, onchange }: {
+    doc: api.Doc; onsaved: (path: string, content: string, revision: string) => void; onerror: (e: string) => void
+    onchange: (write: () => Promise<unknown>) => Promise<unknown>
+  } = $props()
+
+  // Fixed for this component's lifetime: App keys it by path.
+  const { card: { path }, content: initial, revision: opened } = untrack(() => doc)
+  let revision = opened
+
+  let host: HTMLDivElement
+  let lib: typeof import('./excalidraw') | null = null
+  let canvas: ReturnType<typeof import('./excalidraw').mount> | null = null
+  let broken = $state(false)
+  let conflict = $state(false)
+  let status = $state<'saved' | 'unsaved' | 'saving'>('saved')
+  let said = $state('') // result of an export
+  let timer: ReturnType<typeof setTimeout>
+
+  // Null until the person has touched something: until then nothing here can be a change,
+  // so opening (or converting an agent's short form) never rewrites the file.
+  let base: string | null = null
+  let stamp = ''
+  const dirty = () => {
+    const s = canvas?.scene()
+    return base !== null && !!s && lib!.signature(s) !== base
+  }
+  // Runs before Excalidraw sees the event, so `base` is the drawing as it was.
+  function arm() {
+    const s = base === null && canvas?.scene()
+    if (s) { base = lib!.signature(s); stamp = canvas!.stamp() }
+  }
+  function changed() {
+    if (base === null || !canvas || canvas.stamp() === stamp) return
+    stamp = canvas.stamp()
+    status = 'unsaved'
+    said = ''
+    clearTimeout(timer)
+    if (!conflict) timer = setTimeout(() => enqueue(write), 700)
+  }
+
+  // One queue for everything that touches disk, so saves never overlap or race a reload.
+  let queue: Promise<unknown> = Promise.resolve()
+  function enqueue<T>(job: () => Promise<T>): Promise<T> {
+    const next = queue.then(job)
+    queue = next.catch(() => {})
+    return next
+  }
+
+  async function write(): Promise<boolean> {
+    if (conflict) return false
+    if (!dirty()) { status = 'saved'; return true }
+    const scene = canvas!.scene()!, sig = lib!.signature(scene), content = lib!.toJSON(scene)
+    status = 'saving'
+    try {
+      revision = await api.saveContent(path, content, revision)
+      base = sig
+      status = dirty() ? 'unsaved' : 'saved'
+      onsaved(path, content, revision)
+      return true
+    } catch (e) {
+      status = 'unsaved'
+      if (String(e).startsWith('CONFLICT')) conflict = true
+      else onerror(String(e))
+      return false
+    }
+  }
+
+  /** Saves until nothing is left unsaved. False: a conflict or an error stopped it. */
+  export async function flush(): Promise<boolean> {
+    clearTimeout(timer)
+    do { if (!(await enqueue(write))) return false } while (dirty())
+    return true
+  }
+  export function unsaved() { return conflict || dirty() }
+  export function conflicted() { return conflict }
+
+  function close() {
+    canvas?.unmount()
+    canvas = null
+    base = null
+  }
+
+  // Puts the file's text on the canvas, or shows that it can't be read.
+  function show(content: string, undoable = false) {
+    const raw = parseScene(content)
+    try {
+      if (!raw) throw new Error('not a drawing')
+      if (canvas) canvas.load(raw, undoable)
+      else {
+        const mounted = lib!.mount(host.appendChild(Object.assign(document.createElement('div'), { className: 'excal' })), lib!.toScene(raw), {
+          dark: isDark(), onChange: changed,
+          onLink: (url) => { if (/^https?:/i.test(url)) api.openExternal(url).catch((e) => onerror(String(e))) },
+        })
+        canvas = { ...mounted, unmount: () => { mounted.unmount(); host.replaceChildren() } }
+      }
+      broken = false
+      if (base !== null) { const s = canvas.scene()!; base = lib!.signature(s); stamp = canvas.stamp() }
+    } catch (e) {
+      console.warn(path, e)
+      close()
+      broken = true
+    }
+  }
+
+  function adopt(d: api.Doc, undoable = false) {
+    clearTimeout(timer)
+    revision = d.revision
+    conflict = false
+    status = 'saved'
+    show(d.content, undoable)
+  }
+
+  async function fromDisk() {
+    const d = await api.openDoc(path)
+    if (!d.text) throw `${path} can no longer be edited here`
+    return d
+  }
+
+  /** The file may have changed outside. Returns the fresh copy once the canvas matches it. */
+  export function sync(): Promise<api.Doc | null> {
+    return enqueue(async () => {
+      await ready
+      const d = await fromDisk().catch((e) => { clearTimeout(timer); throw e })
+      if (d.revision === revision) return conflict || dirty() ? null : d // our own save
+      if (!dirty()) { adopt(d); return d }
+      clearTimeout(timer)
+      conflict = true
+      status = 'unsaved'
+      return null
+    })
+  }
+
+  async function keepMine() {
+    try {
+      await enqueue(async () => { revision = (await api.openDoc(path)).revision; conflict = false })
+      await flush()
+    } catch (e) { onerror(String(e)) }
+  }
+
+  async function loadTheirs() {
+    try {
+      await enqueue(async () => {
+        const d = await fromDisk()
+        adopt(d, true)
+        onsaved(path, d.content, d.revision)
+      })
+    } catch (e) { onerror(String(e)) }
+  }
+
+  // Exports go next to the drawing, under a name nothing else has: they never overwrite.
+  async function exportAs(kind: 'png' | 'svg') {
+    try {
+      const s = canvas!.scene()!
+      const blob = kind === 'png' ? await lib!.toPNG(s) : new Blob([await lib!.toSVG(s)], { type: 'image/svg+xml' })
+      const to = await api.saveExport(path, kind, blob)
+      said = `Saved ${to.split('/').pop()}`
+    } catch (e) { onerror(String(e)) }
+  }
+  async function copyPNG() {
+    try {
+      // The clipboard takes the promise, so the click still counts while the picture is drawn.
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': lib!.toPNG(canvas!.scene()!) })])
+      said = 'Copied as PNG'
+    } catch (e) { onerror(String(e)) }
+  }
+
+  // The app's shortcuts keep working with the canvas focused; the rest belong to Excalidraw.
+  function appKeys(node: HTMLElement) {
+    const first = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase()
+      if (!((isMod(e) && !e.shiftKey && !e.altKey && ['k', 'n', 'w'].includes(k)) || (e.ctrlKey && e.key === 'Tab'))) {
+        if (isMod(e) && k === 's') { e.preventDefault(); e.stopPropagation(); flush() }
+        return
+      }
+      e.preventDefault(); e.stopPropagation()
+      window.dispatchEvent(new KeyboardEvent('keydown', e))
+    }
+    // Ctrl+G is "group" here, even with nothing selected: it must not switch to Connections.
+    const last = (e: KeyboardEvent) => { if (isMod(e) && e.key.toLowerCase() === 'g') { e.preventDefault(); e.stopPropagation() } }
+    node.addEventListener('keydown', first, true)
+    node.addEventListener('keydown', last)
+    return { destroy() { node.removeEventListener('keydown', first, true); node.removeEventListener('keydown', last) } }
+  }
+
+  let started: () => void
+  const ready = new Promise<void>((r) => (started = r))
+
+  onMount(() => {
+    let gone = false
+    loadExcalidraw().then((m) => {
+      if (gone) return
+      lib = m
+      show(initial)
+      started()
+    }).catch((e) => onerror(String(e)))
+    const touched = ['pointerdown', 'keydown', 'paste', 'drop', 'click']
+    for (const t of touched) window.addEventListener(t, arm, true)
+    const off = onTheme(() => canvas?.theme(isDark()))
+    // App flushes before it switches away, so nothing is left to save here.
+    return () => {
+      gone = true
+      clearTimeout(timer)
+      off()
+      for (const t of touched) window.removeEventListener(t, arm, true)
+      close()
+    }
+  })
+</script>
+
+<div class="wrap">
+  <Changes {doc} {onchange} />
+  {#if conflict}
+    <div class="conflict" role="alert">
+      <span>This file changed on disk while you had unsaved edits.</span>
+      <button onclick={keepMine}>Keep mine</button>
+      <button onclick={loadTheirs}>Load theirs</button>
+    </div>
+  {/if}
+  {#if broken}
+    <div class="broken" role="alert">
+      <h2>This drawing can't be read</h2>
+      <p>The file isn't a valid Excalidraw drawing. Orbis leaves it exactly as it is.</p>
+      <p class="path">{path}</p>
+    </div>
+  {:else}
+    <div class="bar">
+      <span aria-live="polite">{said || (status === 'saved' ? 'Saved' : status === 'saving' ? 'Saving…' : 'Unsaved')}</span>
+      <button onclick={() => exportAs('png')}>Export PNG</button>
+      <button onclick={() => exportAs('svg')}>Export SVG</button>
+      <button onclick={copyPNG}>Copy as PNG</button>
+    </div>
+  {/if}
+  <div class="host" hidden={broken} use:appKeys bind:this={host}></div>
+</div>
+
+<style>
+  .wrap { position: absolute; inset: 0; display: flex; flex-direction: column; }
+  /* isolation keeps Excalidraw's own z-indexes from climbing over the app's menus */
+  .host { flex: 1; min-height: 0; position: relative; isolation: isolate; }
+  .host :global(.excal) { position: absolute; inset: 0; }
+  .host :global(.excalidraw) { --color-primary: var(--agent); }
+  /* links to their website, and the button that leads there */
+  .host :global(.help-icon), .host :global(.HelpDialog__header), .host :global(.library-menu-browse-button) { display: none !important; }
+  .bar { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; padding: 2px 14px; border-bottom: 1px solid var(--line); font-size: 14px; }
+  .bar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 8px; color: var(--ink-2); }
+  .conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; background: var(--sheet-2); border-bottom: 1px solid var(--line); font-weight: 600; }
+  .conflict span { flex: 1; min-width: 20ch; }
+  .conflict button { border: 1.5px solid var(--line); background: var(--sheet); }
+  .broken { flex: 1; overflow: auto; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; padding: 24px; text-align: center; }
+  .broken h2 { margin: 0; font-size: 24px; font-weight: 800; }
+  .broken p { margin: 0; color: var(--ink-2); }
+  .broken .path { font: 13px var(--mono); overflow-wrap: anywhere; max-width: 100%; }
+</style>
