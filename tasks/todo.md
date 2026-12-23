@@ -32,3 +32,11 @@ Order follows SPEC.md build order. Each task: tests green (`go test ./...`) befo
 - [ ] "Block external loads in HTML pages" setting (SPEC decision 3) not built yet; external loads are allowed.
 - 2026-11-06 Pushed to github.com/aman99dex/orbis (private). GPU stays on (decision 7). First CI run: tests failed on Linux — `..\x` accepted because `\` isn't a separator there; Resolve now treats `\` as a separator everywhere; CI tests now run on Linux + Windows. Agentic Memory local mode: Orbis calls the `agentic-memory` CLI; verified with the real AM code on a throwaway AGENTIC_MEMORY_HOME (2 turns → 3 facts via Haiku), real `claude -p` → `orbis_recall` returned user + project facts; app Memory view shows briefing + recall (screenshots).
 - 2026-11-06 Aman: "if I am reading a page I can't scroll". Root cause: the app grid had no row height, so the row grew to the content and the reader/card panel never overflowed (screenshots looked fine; my one scripted scroll silently did nothing). Fixed with `grid-template-rows: minmax(0, 1fr)` + `min-height: 0`; confirmed by running the same real-wheel check on the old layout (fails) and the new one (passes). Slides now split at headings when a note has no `---`. `scripts/ui-check.mjs`: 14 checks with real mouse/keyboard input; all pass.
+
+## 0.2: Rust rewrite and beyond
+- [x] Rust + Tauri port, Linux, new design and logo, open any folder, agent changes to review, 12 MCP tools with editing
+- [ ] Writing: live formatting, `/` menu, tables, maths, diagrams, code colours, side by side
+- [ ] Drawing: Excalidraw files and embeds
+- [ ] Presenting: presenter window, laser, pen, themes, PDF/HTML export
+- [ ] Properties, table/board views, backlinks, rename keeps links, daily notes, templates
+- [ ] Release 0.2.0 (tag) after Aman has tried it
