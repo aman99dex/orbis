@@ -113,9 +113,9 @@ export default async ({ send, check, js, until, click, key, type, shot, at, butt
   check('deleting a folder deletes what was in it', (await gone('Beta/first.md')) && (await gone('Beta/Gam ma/second.md')))
   check('and closes its tabs and pins', await until(`!document.querySelector('.tree').textContent.includes('Pinned') && ![...document.querySelectorAll('[role="tab"]')].some(t => /first|second|third/i.test(t.textContent)) && !document.querySelector('.crumb')?.dataset.path?.startsWith('Beta/')`))
   // Nothing typed, nothing renamed: a title may hold characters a file name can't.
-  await agentWrites('notes/what-is.md', '# What is C#?\n\nBody.\n'); await until(`document.querySelector('.tree').textContent.includes('What is C#?')`)
-  await openItem('What is C#?'); await is('notes/what-is.md'); await key('F2'); await until(`document.activeElement?.matches('.tree input')`); await key('Enter')
+  await agentWrites('what-is.md', '# What is C#?\n\nBody.\n'); await until(`document.querySelector('.tree').textContent.includes('What is C#?')`)
+  await openItem('What is C#?'); await is('what-is.md'); await key('F2'); await until(`document.activeElement?.matches('.tree input')`); await key('Enter')
   await new Promise((r) => setTimeout(r, 600))
-  check('F2 and Enter without typing changes nothing', (await disk('notes/what-is.md')) === '# What is C#?\n\nBody.\n' && (await crumb()) === 'notes/what-is.md', await crumb())
+  check('F2 and Enter without typing changes nothing', (await disk('what-is.md')) === '# What is C#?\n\nBody.\n' && (await crumb()) === 'what-is.md', await crumb())
   await theme('light'); await shot('after-light'); await theme('dark'); await shot('after-dark')
 }
