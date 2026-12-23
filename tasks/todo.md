@@ -40,6 +40,7 @@ Order follows SPEC.md build order. Each task: tests green (`go test ./...`) befo
 - [x] Presenting: presenter window, laser, pen, themes, PDF/HTML export
 - [x] Properties, table/board/calendar views, backlinks, rename keeps links, daily notes, templates
 - [x] Find and replace, tags and tasks pages, search inside PDFs
+- [x] Pinned files, back and forward, drag to move, folder rename and delete, duplicate, folding, spell checking
 - [x] Quick capture from a global shortcut
 - [x] Import from Notion and Obsidian; agent skill
 - [x] Four fresh reviews (interface, security, data safety, first use), findings fixed

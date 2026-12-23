@@ -46,15 +46,15 @@ On a Mac, read `Ctrl` as `⌘`. `Ctrl /` in the app lists every shortcut.
 - **Write.** Markdown that formats as you type: headings, tables, tasks, code, callouts, `$maths$` and Mermaid
   diagrams are drawn in place, and turn back into plain text where your cursor is. Type `/` to insert something,
   `[[` to link a note. Paste a picture and it is saved next to your notes; paste from a web page and it becomes
-  clean Markdown. The files stay ordinary `.md`.
+  clean Markdown. Sections fold under their headings, and spelling is checked on Windows and macOS. The files stay ordinary `.md`.
 - **Draw.** Excalidraw is built in and works offline. Drawings are standard `.excalidraw` files; show one inside a
   note with `![[flow.excalidraw]]`.
 - **Present.** `F5` turns any note into slides, split on `---` or on headings. Themes, columns, steps, a laser and
   a pen, and a presenter window with your notes, the next slide and a timer. Export as PDF or as one HTML file.
 - **Organise.** Give notes properties and see a folder as a table, a board or a calendar. One list of all tasks,
-  one of all tags (rename or merge a tag everywhere). Links to a note keep working when you rename or move it, and each note
-  shows what links to it. **Orbit** (`Ctrl G`) draws the connections.
-- **Find.** `Ctrl K` jumps to any file or command. `Ctrl Shift F` finds and replaces across every note, shows each
+  one of all tags (rename or merge a tag everywhere). Pin the notes you use most, and drag files and folders where
+  they belong: links to them keep working, and each note shows what links to it. **Orbit** (`Ctrl G`) draws the connections.
+- **Find.** `Ctrl K` jumps to any file or command, `Alt ←` goes back. `Ctrl Shift F` finds and replaces across every note, shows each
   change first, and can undo it. Text inside PDFs is searched too.
 - **Capture.** `Ctrl Shift Space`, from any app while Orbis is running, adds a line to today's note.
 - **Read anything.** HTML pages, PDFs, images and code open in the same window. HTML runs in a sandbox that can't
