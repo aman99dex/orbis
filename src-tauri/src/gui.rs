@@ -13,9 +13,9 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use orbis_index::{Edge, GNode, Query};
+use orbis_index::{Edge, GNode, PropRow, Query};
 use orbis_mcp::memory::Memory;
-use orbis_vault::{AgentChange, Card, Vault};
+use orbis_vault::{AgentChange, Card, Properties, Reference, Renamed, Vault};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::NewWindowResponse;
@@ -102,6 +102,7 @@ struct Doc {
     text: bool,
     size: u64,
     revision: String,
+    props: Properties,
 }
 
 #[derive(Serialize)]
@@ -132,13 +133,13 @@ fn search(app: State<App>, q: String) -> Cmd<Vec<Card>> {
 }
 
 fn doc(v: &Vault, path: &str) -> Result<Doc> {
-    let (card, _) = v.read(path)?;
+    let (card, _, props) = v.read_all(path)?;
     let raw = v.read_raw(path)?;
     let revision = orbis_vault::revision_of(&raw);
     let size = raw.len() as u64;
     // Text that isn't UTF-8 stays closed: saving a lossy copy would corrupt it.
     let content = (orbis_vault::is_text(path) && raw.len() <= MAX_TEXT).then(|| String::from_utf8(raw).ok()).flatten();
-    Ok(Doc { card, text: content.is_some(), content: content.unwrap_or_default(), size, revision })
+    Ok(Doc { card, text: content.is_some(), content: content.unwrap_or_default(), size, revision, props })
 }
 
 #[tauri::command(async)]
@@ -357,18 +358,85 @@ fn create_folder(handle: AppHandle, app: State<App>, path: String) -> Cmd<()> {
     Ok(())
 }
 
+#[derive(Serialize)]
+struct Moved {
+    path: String,
+    updated: Vec<String>,
+    failed: Vec<String>,
+}
+
+/// Renames and keeps the links to the file working.
 #[tauri::command(async)]
-fn rename(handle: AppHandle, app: State<App>, path: String, to: String) -> Cmd<String> {
+fn rename(handle: AppHandle, app: State<App>, path: String, to: String) -> Cmd<Moved> {
     let f = app.folder();
     let mut written = lock(&f.saves);
     let _files = text(f.ix.v.lock())?;
-    let new = text(f.ix.v.rename(&path, &to))?;
-    written.remove(&path);
-    written.remove(&new);
-    reindex(&f, &path);
-    reindex(&f, &new);
-    changed(&handle, vec![path, new.clone()]);
-    Ok(new)
+    let Renamed { path: new, updated, failed } = text(f.ix.v.rename_linked(&path, &to))?;
+    let mut paths = vec![path, new.clone()];
+    paths.extend(updated.iter().filter(|p| **p != new).cloned());
+    for p in &paths {
+        written.remove(p);
+        reindex(&f, p);
+    }
+    changed(&handle, paths);
+    Ok(Moved { path: new, updated, failed })
+}
+
+#[tauri::command(async)]
+fn rows(app: State<App>, folder: String) -> Cmd<Vec<PropRow>> {
+    text(app.folder().ix.rows(&folder))
+}
+
+#[tauri::command(async)]
+fn set_property(handle: AppHandle, app: State<App>, path: String, key: String, value: Option<serde_json::Value>) -> Cmd<()> {
+    let f = app.folder();
+    let mut written = lock(&f.saves);
+    let _files = text(f.ix.v.lock())?;
+    if text(f.ix.v.set_property(&path, &key, value.as_ref()))? {
+        written.remove(&path);
+        reindex(&f, &path);
+        changed(&handle, vec![path]);
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct References {
+    linked: Vec<Reference>,
+    mentions: Vec<Reference>,
+}
+
+#[tauri::command(async)]
+fn references(app: State<App>, path: String) -> Cmd<References> {
+    text(app.folder().ix.references(&path).map(|(linked, mentions)| References { linked, mentions }))
+}
+
+/// A new note or view file with this content; one that is already there is left alone.
+fn new_text(v: &Vault, path: &str, content: &str) -> Result<bool> {
+    if !(orbis_vault::is_md(path) || path.ends_with(".view.json")) {
+        bail!("only notes and views can be written this way");
+    }
+    if v.resolve(path)?.exists() {
+        return Ok(false);
+    }
+    v.write_raw(path, content.as_bytes())?;
+    Ok(true)
+}
+
+#[tauri::command(async)]
+fn create_text(handle: AppHandle, app: State<App>, path: String, content: String) -> Cmd<()> {
+    let f = app.folder();
+    let _guard = (lock(&f.saves), text(f.ix.v.lock())?);
+    if text(new_text(&f.ix.v, &path, &content))? {
+        reindex(&f, &path);
+        changed(&handle, vec![path]);
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn set_block_external(on: bool) {
+    crate::files::block_external(on);
 }
 
 #[tauri::command(async)]
@@ -705,7 +773,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
         keep_change, undo_change,
         root, cards, search, open_doc, save_content, save_image, save_card, create, trash, import_files, neighbors,
         graph, history, restore, open_external, agent_command, export_zip, import_zip, memory_mode, memory_context,
-        recall, set_fullscreen
+        recall, set_fullscreen, rows, set_property, references, create_text, set_block_external
     ]
 }
 
@@ -798,6 +866,19 @@ mod tests {
         assert!(is_web("https://x.dev/a"));
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "HTTPx://a", "calc", "vault://localhost/a"] {
             assert!(!is_web(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn new_text_never_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        assert!(new_text(&v, "notes/daily/2026-01-01.md", "a").unwrap());
+        assert!(!new_text(&v, "notes/daily/2026-01-01.md", "b").unwrap());
+        assert_eq!(v.read_raw("notes/daily/2026-01-01.md").unwrap(), b"a");
+        assert!(new_text(&v, "x/Tasks.view.json", "{}").unwrap());
+        for bad in ["a.html", "../a.md", ".orbis/a.md"] {
+            assert!(new_text(&v, bad, "x").is_err(), "{bad}");
         }
     }
 

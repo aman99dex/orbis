@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use orbis_vault::Vault;
 use tauri::http::{Method, Request, Response, StatusCode, header};
@@ -11,6 +12,19 @@ use tauri::http::{Method, Request, Response, StatusCode, header};
 const MAX_CHUNK: u64 = 8 << 20;
 
 const SANDBOX: &str = "sandbox allow-scripts allow-popups allow-forms allow-modals";
+
+/// Added when the person blocks external loads: nothing from outside the folder.
+const LOCAL_ONLY: &str = "; default-src vault: http://vault.localhost data: blob: 'unsafe-inline' 'unsafe-eval'; form-action vault: http://vault.localhost";
+
+static BLOCK_EXTERNAL: AtomicBool = AtomicBool::new(false);
+
+pub fn block_external(on: bool) {
+    BLOCK_EXTERNAL.store(on, Ordering::Relaxed);
+}
+
+fn csp() -> String {
+    format!("{SANDBOX}{}", if BLOCK_EXTERNAL.load(Ordering::Relaxed) { LOCAL_ONLY } else { "" })
+}
 
 pub fn mime(path: &str) -> &'static str {
     let ext = path.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_ascii_lowercase());
@@ -148,7 +162,7 @@ fn respond(v: &Vault, req: &Request<Vec<u8>>, from_app: bool) -> Response<Vec<u8
     // Everything but PDF (the built-in viewer won't run sandboxed): no file may
     // become a document with the vault's own origin, which Tauri treats as local.
     if kind != "application/pdf" {
-        res = res.header(header::CONTENT_SECURITY_POLICY, SANDBOX);
+        res = res.header(header::CONTENT_SECURITY_POLICY, csp());
     }
     let asked = req.headers().get(header::RANGE).and_then(|h| h.to_str().ok());
     let (start, count) = match range(asked, len) {
@@ -248,6 +262,10 @@ mod tests {
         let foreign = get("vault://localhost/no.md", &[(header::ORIGIN, "null")]);
         assert!(!foreign.headers().contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
         assert_eq!(get("vault://localhost/pages", &[]).status(), 404);
+        block_external(true);
+        let shut = get("vault://localhost/pages/a.html", &[]);
+        assert!(shut.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().starts_with(&format!("{SANDBOX}; default-src vault:")));
+        block_external(false);
         for bad in ["..%2Fsecret", ".orbis%2Findex.db", "%2Fetc%2Fpasswd", "%zz"] {
             assert_eq!(get(&format!("vault://localhost/{bad}"), &[]).status(), 400, "{bad}");
         }

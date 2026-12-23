@@ -1,6 +1,7 @@
 //! The Orbis folder: layout, path safety, node cards, history.
 //! Files on disk are the source of truth; everything else is a cache.
 
+mod links;
 mod text;
 
 use std::fs;
@@ -14,7 +15,13 @@ use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 use sha2::{Digest, Sha256};
 
+pub use links::{Reference, Renamed};
 pub use text::{extract_links, plain_text, slug, split_frontmatter};
+
+/// Frontmatter keys that make up the card; every other key is a property.
+pub const CARD_KEYS: [&str; 7] = ["title", "summary", "tags", "project", "links", "created_by", "session"];
+
+pub type Properties = serde_json::Map<String, serde_json::Value>;
 
 /// (node type, top-level folder)
 pub const TYPE_DIRS: [(&str, &str); 6] = [
@@ -180,6 +187,12 @@ impl Vault {
 
     /// The card and, for text files, the body without frontmatter (capped at 256 KiB).
     pub fn read(&self, rel: &str) -> Result<(Card, String)> {
+        let (card, body, _) = self.read_all(rel)?;
+        Ok((card, body))
+    }
+
+    /// `read`, plus a note's properties.
+    pub fn read_all(&self, rel: &str) -> Result<(Card, String, Properties)> {
         let (rel, abs) = self.at(rel)?;
         let rel = &rel;
         let meta = fs::metadata(&abs).with_context(|| format!("open {rel}"))?;
@@ -195,11 +208,13 @@ impl Vault {
             body = String::from_utf8_lossy(&raw).into_owned();
         }
         let mut c = Card::default();
+        let mut props = Properties::new();
         if is_md(rel) {
             let (fm, rest) = split_frontmatter(&body);
             // Bad frontmatter means no card; the file stays usable.
             if let Ok(m) = parse_front(fm) {
                 apply_front(&mut c, &m);
+                props = properties(&m);
             }
             body = rest.trim_start_matches(['\r', '\n']).to_string();
         } else if let Ok(raw) = fs::read(self.sidecar_path(rel)) {
@@ -216,7 +231,47 @@ impl Vault {
         }
         c.links.extend(extract_links(rel, &body));
         dedupe(&mut c.links);
-        Ok((c, body))
+        Ok((c, body, props))
+    }
+
+    /// Sets or (None) removes one property of a note, touching only that key's lines.
+    /// Returns whether the file changed.
+    pub fn set_property(&self, rel: &str, key: &str, value: Option<&serde_json::Value>) -> Result<bool> {
+        let rel = &clean(rel)?;
+        if !is_md(rel) {
+            bail!("only Markdown notes have properties");
+        }
+        if key.trim() != key || key.is_empty() || key.contains(['\n', '\r']) {
+            bail!("invalid property name {key:?}");
+        }
+        if CARD_KEYS.contains(&key) {
+            bail!("{key} is part of the card; change it there");
+        }
+        let scalar = |v: &serde_json::Value| !v.is_array() && !v.is_object() && !v.is_null();
+        if value.is_some_and(|v| !scalar(v) && !v.as_array().is_some_and(|a| a.iter().all(scalar))) {
+            bail!("a property is text, a number, true or false, or a list of those");
+        }
+        let raw = self.read_raw(rel)?;
+        let text = std::str::from_utf8(&raw).ok().with_context(|| format!("{rel} isn't UTF-8 text, so it can't be changed"))?;
+        if text::broken_frontmatter(text) {
+            bail!("{rel}: the properties at the top aren't valid YAML; fix them first");
+        }
+        let (fm, body) = split_frontmatter(text);
+        let want = parse_front(fm)?;
+        let value = value.map(serde_yaml_ng::to_value).transpose()?;
+        if want.get(key) == value.as_ref() {
+            return Ok(false);
+        }
+        let last = value.is_none() && want.len() == 1;
+        let mut out = set_keys(text, fm.to_string(), want, vec![(key, value)])?;
+        // The last property gone: no empty block left behind.
+        if last && split_frontmatter(std::str::from_utf8(&out)?).0.trim().is_empty() {
+            let bom = if text.starts_with('\u{FEFF}') { "\u{FEFF}" } else { "" };
+            out = format!("{bom}{}", body.strip_prefix("\r\n").or_else(|| body.strip_prefix('\n')).unwrap_or(body)).into_bytes();
+        }
+        self.snapshot(rel)?;
+        write_atomic(&self.resolve(rel)?, &out)?;
+        Ok(true)
     }
 
     /// The whole file exactly as stored, frontmatter included.
@@ -651,7 +706,7 @@ fn apply_front(c: &mut Card, m: &Mapping) {
 /// `text` with the card in its frontmatter, plus any keys only `old_fm` has. Lines that
 /// needn't change stay exactly as written: comments, `version: 1.10`, order, line ends.
 fn with_card(text: &str, old_fm: &str, c: &Card) -> Result<Vec<u8>> {
-    let (fm, body) = split_frontmatter(text);
+    let fm = split_frontmatter(text).0;
     let mut want = parse_front(fm)?;
     let mut own = Card::default();
     apply_front(&mut own, &want);
@@ -670,12 +725,11 @@ fn with_card(text: &str, old_fm: &str, c: &Card) -> Result<Vec<u8>> {
     .filter(|(.., same)| !same)
     .map(|(k, v, empty, _)| (k, (!empty).then_some(v)))
     .collect();
-    let known = ["title", "summary", "tags", "project", "links", "created_by", "session"];
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let yaml = |k: &str, v: &Value| -> Result<String> { Ok(serde_yaml_ng::to_string(&Mapping::from_iter([(Value::from(k), v.clone())]))?.replace('\n', eol)) };
     let mut new = fm.to_string();
     for (k, v) in parse_front(old_fm)? {
-        if let Some(name) = k.as_str().filter(|k| !known.contains(k) && !want.contains_key(*k)) {
+        if let Some(name) = k.as_str().filter(|k| !CARD_KEYS.contains(k) && !want.contains_key(*k)) {
             // As it was written: 1.10 must not come back as 1.1.
             new += &match key_lines(old_fm, name) {
                 Some(r) => old_fm[r].replace("\r\n", "\n").replace('\n', eol),
@@ -687,6 +741,15 @@ fn with_card(text: &str, old_fm: &str, c: &Card) -> Result<Vec<u8>> {
     if changes.is_empty() && new == fm {
         return Ok(text.into());
     }
+    set_keys(text, new, want, changes)
+}
+
+/// `text` with `changes` made to the frontmatter `new`, which should then read as `want`
+/// with the changes; None removes a key. Every other line stays as written.
+fn set_keys(text: &str, mut new: String, mut want: Mapping, changes: Vec<(&str, Option<Value>)>) -> Result<Vec<u8>> {
+    let body = split_frontmatter(text).1;
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let yaml = |k: &str, v: &Value| -> Result<String> { Ok(serde_yaml_ng::to_string(&Mapping::from_iter([(Value::from(k), v.clone())]))?.replace('\n', eol)) };
     for (k, v) in changes {
         let span = key_lines(&new, k);
         let line = v.as_ref().map(|v| yaml(k, v)).transpose()?.unwrap_or_default();
@@ -704,6 +767,13 @@ fn with_card(text: &str, old_fm: &str, c: &Card) -> Result<Vec<u8>> {
     let bom = if text.starts_with('\u{FEFF}') { "\u{FEFF}" } else { "" };
     let gap = if body.starts_with(['\r', '\n']) || body.is_empty() { "" } else { eol };
     Ok(format!("{bom}---{eol}{new}---{eol}{gap}{body}").into_bytes())
+}
+
+/// The keys of a note that aren't part of its card.
+fn properties(m: &Mapping) -> Properties {
+    m.iter()
+        .filter_map(|(k, v)| Some((k.as_str().filter(|k| !CARD_KEYS.contains(k))?.to_string(), serde_json::to_value(v).ok()?)))
+        .collect()
 }
 
 /// Where a top-level key and its value sit in frontmatter.
