@@ -301,7 +301,7 @@ async function safety({ check, js, until, click, key, type, shot, at, byText, bu
   check('typing during a save saves both, with no false conflict', (await disk('notes/note-7.md')).includes('FIRST SECOND') && !(await hasConflict()))
 
   await edit('Note 8')
-  await click(await posOf(`[...document.querySelectorAll('.cm-line')].find(l => l.textContent === '# Note 8')`))
+  await click(await posOf(`[...document.querySelectorAll('.cm-line')].find(l => l.textContent.endsWith('Note 8'))`))
   await key('End')
   await agentWrites('notes/note-8.md', (await disk('notes/note-8.md')) + 'FROM-AGENT\n'); await sleep(800)
   check('an outside change appears in the open editor', (await editorText()).includes('FROM-AGENT') && !(await hasConflict()))

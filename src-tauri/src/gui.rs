@@ -199,6 +199,49 @@ fn create(handle: AppHandle, app: State<App>, kind: String, title: String, folde
     Ok(path)
 }
 
+/// The largest image a paste or drop may add.
+const MAX_IMAGE: usize = 20 << 20;
+
+/// The extension an image's own first bytes call for. SVG is left out: it can carry script.
+fn image_ext(data: &[u8]) -> Option<&'static str> {
+    match data {
+        [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] => Some("png"),
+        [0xff, 0xd8, 0xff, ..] => Some("jpg"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("webp"),
+        [_, _, _, _, b'f', b't', b'y', b'p', b'a', b'v', b'i', b'f' | b's', ..] => Some("avif"),
+        [b'B', b'M', ..] => Some("bmp"),
+        _ => None,
+    }
+}
+
+fn new_image(v: &Vault, data: &[u8]) -> Result<String> {
+    if data.len() > MAX_IMAGE {
+        bail!("that image is over 20 MB, too large to add");
+    }
+    let ext = image_ext(data).context("that isn't a PNG, JPEG, GIF, WebP, AVIF or BMP image")?;
+    let name = format!("pasted-{}.{ext}", chrono::Local::now().format("%Y-%m-%d-%H%M%S"));
+    let path = v.new_path("image", Some("images"), &name);
+    v.write_raw(&path, data)?;
+    Ok(path)
+}
+
+/// Saves a pasted or dropped image. The bytes are the whole request body.
+#[tauri::command(async)]
+fn save_image(handle: AppHandle, app: State<App>, request: tauri::ipc::Request<'_>) -> Cmd<String> {
+    let data = match request.body() {
+        tauri::ipc::InvokeBody::Raw(d) => std::borrow::Cow::Borrowed(d.as_slice()),
+        // Where the raw channel is unavailable Tauri sends the bytes as a JSON array.
+        tauri::ipc::InvokeBody::Json(j) => std::borrow::Cow::Owned(text(serde_json::from_value::<Vec<u8>>(j.clone()).context("no image bytes"))?),
+    };
+    let f = app.folder();
+    let _guard = (lock(&f.saves), text(f.ix.v.lock())?);
+    let path = text(new_image(&f.ix.v, &data))?;
+    reindex(&f, &path);
+    changed(&handle, vec![path.clone()]);
+    Ok(path)
+}
+
 #[tauri::command(async)]
 fn trash(handle: AppHandle, window: WebviewWindow, app: State<App>, path: String) -> Cmd<bool> {
     let f = app.folder();
@@ -660,7 +703,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
     tauri::generate_handler![
         folder_info, open_folder, reveal, folders, set_title, create_folder, rename, import_paths, version_content, agent_changes,
         keep_change, undo_change,
-        root, cards, search, open_doc, save_content, save_card, create, trash, import_files, neighbors,
+        root, cards, search, open_doc, save_content, save_image, save_card, create, trash, import_files, neighbors,
         graph, history, restore, open_external, agent_command, export_zip, import_zip, memory_mode, memory_context,
         recall, set_fullscreen
     ]
@@ -775,6 +818,21 @@ mod tests {
             assert!(new_file(&v, "note", "x", Some(bad)).is_err(), "{bad}");
         }
         assert!(v.read_raw("work/q1/in.md").unwrap().ends_with(b"# In\n\n"));
+    }
+
+    #[test]
+    fn saves_images_by_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let first = new_image(&v, png).unwrap();
+        assert!(first.starts_with("images/pasted-") && first.ends_with(".png"), "{first}");
+        assert_ne!(new_image(&v, png).unwrap(), first, "never overwrites");
+        assert_eq!(v.read_raw(&first).unwrap(), png);
+        for bad in [&b"<svg onload=alert(1)>"[..], b"MZ\x90", b""] {
+            assert!(new_image(&v, bad).is_err());
+        }
+        assert!(new_image(&v, &vec![0xff; MAX_IMAGE + 1]).is_err());
     }
 
     #[test]

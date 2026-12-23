@@ -11,6 +11,7 @@ What the UI, the shell and the file scheme agree on.
 | `search` | `q` | Card[] (limit 50) |
 | `open_doc` | `path` | `{card, content, text, size, revision}`; `content` is the raw file incl. frontmatter, empty for binaries and text > 8 MiB (then `text` is false) |
 | `save_content` | `path, content, revision` | new revision. Rejects with a message starting `CONFLICT` if the file's revision is no longer `revision` |
+| `save_image` | the image's bytes as the raw request body | path of the new file in `images/`; PNG, JPEG, GIF, WebP, AVIF or BMP by content, up to 20 MB |
 | `save_card` | `card` | new revision |
 | `trash` | `path` | boolean; native confirm first, then recycle bin |
 | `import_files` | | string[] (native picker) |
