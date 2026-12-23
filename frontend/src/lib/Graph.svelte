@@ -24,7 +24,7 @@
 
   const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim()
   // Files are told apart by shade; agent-written ones are the blue ones.
-  const tone = (kind: string) => css(!isFile(kind) ? '--chrome-2' : kind === 'note' ? '--ink' : kind === 'file' ? '--ink-3' : '--ink-2')
+  const tone = (kind: string) => css(!isFile(kind) ? '--soft' : kind === 'note' ? '--ink' : kind === 'file' ? '--ink-3' : '--ink-2')
   const isFile = (kind: string) => FILE_KINDS.includes(kind)
 
   function build(d: api.GraphData, c: string | null, maxDepth: number, withHubs: boolean) {

@@ -180,7 +180,7 @@
 </aside>
 
 <style>
-  aside { width: 280px; height: 100%; min-height: 0; overflow-y: auto; overflow-x: hidden; border-left: 1px solid var(--line); padding: 14px 18px 24px; font-size: 15px; scrollbar-width: thin; scrollbar-color: var(--chrome-2) transparent; }
+  aside { width: 280px; height: 100%; min-height: 0; overflow-y: auto; overflow-x: hidden; border-left: 1px solid var(--line); padding: 14px 18px 24px; font-size: 15px; scrollbar-width: thin; }
   h4 { font-size: 15px; font-weight: 750; margin: 20px 0 6px; }
   p { margin: 0; color: var(--ink-2); }
   /* Fields read as text until you touch them. */

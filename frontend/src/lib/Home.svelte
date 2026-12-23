@@ -71,7 +71,7 @@
 </div>
 
 <style>
-  .homepage { height: 100%; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--chrome-2) transparent; }
+  .homepage { height: 100%; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
   .in { max-width: 860px; margin: 0 auto; padding: 44px 32px 60px; }
   h1 { font-size: 40px; font-weight: 800; line-height: 1.05; margin: 0 0 20px; }
   .lead { margin: -8px 0 20px; color: var(--ink-2); max-width: 60ch; }

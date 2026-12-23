@@ -320,7 +320,7 @@
   .bar input.prop { width: 130px; }
   label { display: flex; align-items: center; gap: 6px; color: var(--ink-2); }
   .count { margin-left: auto; color: var(--ink-2); }
-  .scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--chrome-2) transparent; overflow-anchor: none; }
+  .scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; overflow-anchor: none; }
   table { width: 100%; border-collapse: collapse; table-layout: fixed; }
   th { position: sticky; top: 0; z-index: 1; background: var(--sheet); text-align: left; border-bottom: 1.5px solid var(--line); height: 34px; padding: 0; white-space: nowrap; }
   th:first-child, td:first-child { width: 34%; position: sticky; left: 0; background: var(--sheet); }
@@ -340,7 +340,7 @@
   .lane.over { border-color: var(--agent); }
   h3 { margin: 0 0 6px; padding: 0 4px; font-size: 15px; font-weight: 750; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   h3 span { color: var(--ink-2); font-weight: 500; }
-  .cards { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--chrome-2) transparent; overflow-anchor: none; }
+  .cards { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; overflow-anchor: none; }
   ul { position: absolute; left: 0; right: 0; list-style: none; margin: 0; padding: 0; }
   li { height: 64px; padding-bottom: 6px; }
   .card { display: block; width: 100%; height: 58px; padding: 6px 10px; border-radius: 10px; background: var(--sheet); text-align: left; cursor: grab; touch-action: none; user-select: none; }
