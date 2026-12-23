@@ -235,15 +235,15 @@ try {
   })
 
   await part('board', async () => {
-    writeFileSync(join(A, 'Work.view.json'), '{"view":"board","group":"status","filter":"status: todo"}')
+    writeFileSync(join(A, 'Work.view.json'), '{"view":"board","group":"status"}')
     await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Work')`))
-    await jump('Work.view')
+    await jump('Work')
     check('a board opens and shows notes by property', (await crumb('Work.view.json')) && await until(() => js(`return document.querySelector('[data-lane=todo]')?.innerText.includes('Plan B')`)), await js(`return document.querySelector('.stage')?.innerText.slice(0, 200)`))
     await shot('board')
   })
 
   await part('rename', async () => {
-    await mcp.call('orbis_move', { path: 'Plan B.md', to: 'Projects/Plan C.md' })
+    await mcp.call('orbis_move', { path: 'Plan B.md', new_path: 'Projects/Plan C.md' })
     check('moving a note fixes the links to it', existsSync(join(A, 'Projects/Plan C.md')) && await until(() => disk('Rich.md').includes('[[Plan C]]')), disk('Rich.md').slice(-120))
   })
 
