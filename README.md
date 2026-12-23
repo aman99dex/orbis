@@ -4,19 +4,76 @@
 
 Local-first context for humans and coding agents. One small desktop app keeps your notes, HTML pages,
 agent artifacts, PDFs and images in a plain folder, lets you read, edit and present them, shows how they
-connect, and lets any MCP-capable agent (Claude Code, Cursor, …) search and write to the same place.
-Nothing leaves your machine.
+connect, and lets any MCP-capable agent (Claude Code, Claude Desktop, Cursor, Codex, …) search and write
+to the same place. Your files stay on your machine. Written in Rust with [Tauri](https://tauri.app).
 
 ## Download
 
 | Your computer | Download |
 |---|---|
-| **Windows 10/11** (installer, recommended) | [Orbis-Setup-windows-x64.exe](https://github.com/aman99dex/orbis/releases/latest/download/Orbis-Setup-windows-x64.exe): per-user install, no admin, Start menu + desktop shortcuts, uninstaller |
+| **Windows 10/11** (installer, recommended) | [Orbis-Setup-windows-x64.exe](https://github.com/aman99dex/orbis/releases/latest/download/Orbis-Setup-windows-x64.exe): per-user install, no admin |
 | **Windows** (portable, no install) | [orbis-windows-x64.exe](https://github.com/aman99dex/orbis/releases/latest/download/orbis-windows-x64.exe) |
-| **macOS 11+** (Apple Silicon and Intel) | [Orbis-macos-universal.zip](https://github.com/aman99dex/orbis/releases/latest/download/Orbis-macos-universal.zip): unzip, drag Orbis.app to Applications |
+| **macOS 11+** (Apple Silicon and Intel) | [Orbis-macos-universal.dmg](https://github.com/aman99dex/orbis/releases/latest/download/Orbis-macos-universal.dmg), or [the zip](https://github.com/aman99dex/orbis/releases/latest/download/Orbis-macos-universal.zip): drag Orbis.app to Applications |
+| **Linux** x86_64, any distro | [Orbis-linux-x86_64.AppImage](https://github.com/aman99dex/orbis/releases/latest/download/Orbis-linux-x86_64.AppImage) |
+| **Debian / Ubuntu** amd64 | [orbis-linux-amd64.deb](https://github.com/aman99dex/orbis/releases/latest/download/orbis-linux-amd64.deb): `sudo apt install ./orbis-linux-amd64.deb` |
 
-All versions and checksums: [Releases](https://github.com/aman99dex/orbis/releases). The builds aren't code-signed yet, so
-the first launch warns you. On Windows click *More info* → *Run anyway*. On macOS right-click Orbis.app → *Open* → *Open*.
+All versions and checksums (`SHA256SUMS.txt`): [Releases](https://github.com/aman99dex/orbis/releases).
+
+### First launch
+
+The builds aren't code-signed, so your system warns you once.
+
+- **Windows:** in the SmartScreen box click *More info* → *Run anyway*.
+- **macOS:** run `xattr -dr com.apple.quarantine /Applications/Orbis.app`. Or open the app once, then go to
+  *System Settings* → *Privacy & Security* → *Open Anyway*.
+- **Linux AppImage:** `chmod +x Orbis-linux-x86_64.AppImage`, then run it.
+
+### Linux notes
+
+- The builds need Ubuntu 22.04, Debian 12 or something at least as new.
+- If the AppImage says FUSE is missing, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04+), or run it with
+  `APPIMAGE_EXTRACT_AND_RUN=1`.
+- A blank window on NVIDIA graphics: start with `WEBKIT_DISABLE_DMABUF_RENDERER=1`. Orbis sets this itself
+  when it detects the NVIDIA driver.
+
+## Build it yourself
+
+You don't need to trust a download: the app builds on your own machine.
+
+1. Install [Git](https://git-scm.com), [Node.js](https://nodejs.org) 22 or newer and
+   [Rust](https://rustup.rs) (current stable).
+2. Install what your system needs:
+   - **Windows:** [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with
+     *Desktop development with C++*. WebView2 is already part of Windows 10 (1803+) and 11.
+   - **macOS:** `xcode-select --install`
+   - **Debian / Ubuntu:**
+     ```
+     sudo apt update
+     sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev \
+       libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
+     ```
+   - **Fedora:**
+     ```
+     sudo dnf install webkit2gtk4.1-devel openssl-devel curl wget file libappindicator-gtk3-devel \
+       librsvg2-devel libxdo-devel
+     sudo dnf group install c-development
+     ```
+   - **Arch:**
+     ```
+     sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl appmenu-gtk-module \
+       libappindicator-gtk3 librsvg xdotool
+     ```
+3. Build:
+   ```
+   git clone https://github.com/aman99dex/orbis
+   cd orbis
+   npm install
+   npm run tauri build
+   ```
+
+The app ends up in `target/release/` (`orbis.exe` or `orbis`), installers and packages in
+`target/release/bundle/`. On Fedora or Arch, if making the AppImage fails, use
+`NO_STRIP=true npm run tauri build`.
 
 ## Use it
 
@@ -25,26 +82,48 @@ orbis                       # open the app (folder: ~/Orbis, or -root DIR, or $O
 orbis mcp                   # MCP server on stdio, for agents
 orbis export orbis.zip      # whole Orbis as one zip
 orbis import orbis.zip      # merge a zip in; never overwrites (conflicts kept as "name (imported).md")
+orbis version
 ```
 
-Connect Claude Code once (the empty screen in the app shows this with your real paths):
+## Connect your agents
+
+Every client runs the same command: the Orbis program with the argument `mcp`. Use the full path to it:
+
+| Install | Path |
+|---|---|
+| Windows installer | `C:\Users\YOU\AppData\Local\Orbis\orbis.exe` |
+| Windows portable | wherever you put `orbis-windows-x64.exe` |
+| macOS | `/Applications/Orbis.app/Contents/MacOS/orbis` |
+| Linux .deb | `/usr/bin/orbis` |
+| Linux AppImage | wherever you put the `.AppImage` |
+
+The app's start screen shows the Claude Code command with your real paths. Add `-root DIR` after `mcp` to
+use a folder other than `~/Orbis`.
+
+**Claude Code**
 
 ```
-claude mcp add orbis --scope user -- "C:\path\to\orbis.exe" mcp
+claude mcp add orbis --scope user -- /usr/bin/orbis mcp
 ```
 
-## How it stores things
+**Claude Desktop** (*Settings* → *Developer* → *Edit Config*, then restart) and **Cursor**
+(`~/.cursor/mcp.json`) take the same JSON. On Windows write the path with doubled backslashes.
 
-```
-~/Orbis/
-  notes/  pages/  artifacts/  pdfs/  images/  files/   ← your files, plain and readable
-  .orbis/meta/   cards for non-Markdown files (travels in the zip)
-  .orbis/index.db  search cache (rebuilt automatically; safe to delete)
+```json
+{
+  "mcpServers": {
+    "orbis": { "command": "/usr/bin/orbis", "args": ["mcp"] }
+  }
+}
 ```
 
-Every file has a **card**: title, summary, tags, project, who wrote it, session. Markdown keeps it in
-frontmatter; everything else in a sidecar JSON. Agents read cards first (10 results ≈ 1k tokens) and open
-full files only when needed. The writing agent supplies the summary, so Orbis needs no LLM of its own.
+**Codex** (`~/.codex/config.toml`). The single quotes keep Windows backslashes as they are.
+
+```toml
+[mcp_servers.orbis]
+command = '/usr/bin/orbis'
+args = ["mcp"]
+```
 
 ## Agent tools
 
@@ -54,8 +133,14 @@ full files only when needed. The writing agent supplies the summary, so Orbis ne
 | `orbis_list` | Recent cards, filter by type / tag / project |
 | `orbis_neighbors` | Linked files and files sharing a tag, project or session |
 | `orbis_read` | One file's card + text (PDFs/images: card + absolute path) |
-| `orbis_write` | Create or update a note/page/artifact with its card |
+| `orbis_write` | Create or replace a note/page/artifact with its card |
 | `orbis_import` | Copy a PDF, image or any file in with a card |
+| `orbis_edit` | Exact-text replacements in a file; all apply or none |
+| `orbis_append` | Add to the end of a file, or under a heading in Markdown |
+| `orbis_update_card` | Change title, summary, tags, project or links, not the body |
+| `orbis_move` | Rename or move a file with its card; never overwrites |
+| `orbis_delete` | Move a file to the recycle bin |
+| `orbis_history` | List a file's saved versions, or restore one |
 | `orbis_recall` | Recall facts and past sessions from [Agentic Memory](https://github.com/aman99dex/Agentic_Memory), when it's set up (below) |
 
 ## Agentic Memory (optional)
@@ -64,32 +149,49 @@ Orbis holds your files; Agentic Memory remembers facts and past sessions. With i
 `orbis_recall` and the app gets a **Memory** view (the briefing a new session starts with, plus recall).
 
 - **Local, no server:** install the `agentic-memory` CLI (Orbis finds it on `PATH`), or point Orbis at a
-  checkout: `ORBIS_MEMORY_CMD="uv run --directory C:\path\to\Agentic_Memory agentic-memory"`. Orbis
-  passes the agent's project folder, so project memories come back along with user-wide ones.
-- **Server:** `MEMORY_URL`, `MEMORY_API_KEY`, `MEMORY_USER_ID` (default `me`, same as Agentic Memory) → `POST /memories:search` and `/memories:context`.
+  checkout: `ORBIS_MEMORY_CMD="uv run --directory /path/to/Agentic_Memory agentic-memory"`. Orbis passes
+  the agent's project folder, so project memories come back along with user-wide ones.
+- **Server:** `MEMORY_URL`, `MEMORY_API_KEY`, `MEMORY_USER_ID` (default `me`, same as Agentic Memory) →
+  `POST /memories:search` and `/memories:context`.
 
 For the app, set the variable as a user environment variable; for agents, put it in the MCP config
-(`claude mcp add orbis -e ORBIS_MEMORY_CMD=... -- orbis.exe mcp`).
+(`claude mcp add orbis -e ORBIS_MEMORY_CMD=... -- /usr/bin/orbis mcp`).
 
 ## The app
 
 Sidebar by type with search (`Ctrl K`), reader for Markdown/HTML/PDF/images/text, editor with autosave
 (`Ctrl E`), card panel (what agents see), **Orbit** graph (`Ctrl G`) where the focused file sits in the
 centre and each hop is a ring, slides from Markdown split on `---` (`F5`), export/import in the footer.
-HTML pages run in a sandbox that can't reach the app.
+HTML pages run in a sandbox that can't reach the app. On macOS use `⌘` for `Ctrl`.
+
+## How it stores things
+
+```
+~/Orbis/
+  notes/  pages/  artifacts/  pdfs/  images/  files/   ← your files, plain and readable
+  .orbis/meta/     cards for non-Markdown files (travels in the zip)
+  .orbis/history/  earlier versions of changed files (stays on this machine)
+  .orbis/index.db  search cache (rebuilt automatically; safe to delete)
+```
+
+Every file has a **card**: title, summary, tags, project, who wrote it, session. Markdown keeps it in
+frontmatter; everything else in a sidecar JSON. Agents read cards first (10 results ≈ 1k tokens) and open
+full files only when needed. The writing agent supplies the summary, so Orbis needs no LLM of its own.
 
 ## Develop
 
 ```
-go test ./...                       # core + MCP + stdio smoke (builds the binary)
-go test -short ./...                # skip the 10k-file scale test and the binary build
-wails dev                           # app with hot reload
-wails build                         # build/bin/orbis.exe (or Orbis.app on macOS)
-ORBIS_BIN=build/bin/orbis.exe go test . -run TestStdioSmoke   # prove the GUI build serves MCP too
+npm install
+npm run tauri dev                                    # app with hot reload
+npm run build:ui && cargo test --workspace           # the app crate needs the built UI
+cargo clippy --workspace --all-targets -- -D warnings
+node scripts/build-smoke.mjs target/release/orbis    # check a built binary, MCP included
 ```
 
 Spec and decisions: [SPEC.md](SPEC.md). Task log: [tasks/todo.md](tasks/todo.md).
-Releases: `git tag vX.Y.Z && git push origin vX.Y.Z` → [.github/workflows/release.yml](.github/workflows/release.yml) builds the Windows installer, portable exe and macOS app, and publishes them with fixed names so the Download links above always point at the newest.
+Releases: `git tag vX.Y.Z && git push origin vX.Y.Z` → [.github/workflows/release.yml](.github/workflows/release.yml)
+builds Windows, macOS and Linux and publishes them with fixed names, so the download links above always point
+at the newest.
 
 ## Related projects
 

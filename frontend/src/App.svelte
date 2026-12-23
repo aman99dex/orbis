@@ -1,199 +1,523 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
-  import * as api from '../wailsjs/go/main/App'
-  import { EventsOn } from '../wailsjs/runtime/runtime'
-  import type { vault, main } from '../wailsjs/go/models'
+  import { onMount, tick } from 'svelte'
+  import { isTauri } from '@tauri-apps/api/core'
+  import { getCurrentWebview } from '@tauri-apps/api/webview'
+  import * as api from './lib/api'
+  import Titlebar from './lib/Titlebar.svelte'
   import Sidebar from './lib/Sidebar.svelte'
+  import Home from './lib/Home.svelte'
+  import Palette, { type Command } from './lib/Palette.svelte'
+  import Icon from './lib/Icon.svelte'
   import Viewer from './lib/Viewer.svelte'
   import Editor from './lib/Editor.svelte'
   import CardPanel from './lib/CardPanel.svelte'
   import Graph from './lib/Graph.svelte'
   import Slides from './lib/Slides.svelte'
   import Memory from './lib/Memory.svelte'
+  import { isMod, modKey } from './lib/platform'
+  import { findFile } from './lib/changes'
 
   type Mode = 'view' | 'edit' | 'orbit' | 'memory'
-  let cards = $state<vault.Card[]>([])
-  let current = $state<string | null>(null)
-  let doc = $state<main.Doc | null>(null)
+  let cards = $state<api.Card[]>([])
+  let folders = $state<string[]>([])
+  let changes = $state<api.AgentChange[]>([])
+  let info = $state<api.FolderInfo | null>(null)
+  let tabs = $state<string[]>([])
+  let current = $state<string | null>(null) // the open document; null is Home
+  let doc = $state<api.Doc | null>(null)
+  let editor = $state<Editor>()
+  let sidebar = $state<Sidebar>()
   let mode = $state<Mode>('view')
   let presenting = $state(false)
+  let palette = $state(false)
+  let panel = $state(read('orbis-panel') !== 'off')
+  let dropping = $state(false)
   let error = $state('')
   let notice = $state('')
   let agentCmd = $state('')
+  let connect = $state<HTMLDialogElement>()
   let memoryMode = $state('')
-  let theme = $state(readTheme())
-  let searchEl = $state<HTMLInputElement>()
+  let theme = $state(read('orbis-theme'))
 
-  function readTheme(): string {
-    try { return localStorage.getItem('orbis-theme') || '' } catch { return '' }
+  function read(key: string): string {
+    try { return localStorage.getItem(key) || '' } catch { return '' }
+  }
+  function store(key: string, value: string) {
+    try { localStorage.setItem(key, value) } catch {}
   }
   $effect(() => {
     if (theme) document.documentElement.dataset.theme = theme
     else delete document.documentElement.dataset.theme
-    try { localStorage.setItem('orbis-theme', theme) } catch {}
+    store('orbis-theme', theme)
+  })
+  $effect(() => store('orbis-panel', panel ? 'on' : 'off'))
+
+  // Tabs are remembered per folder, once they have been restored.
+  let restored = $state(false)
+  $effect(() => {
+    if (restored && info) store(`orbis-tabs:${info.root}`, JSON.stringify({ tabs, active: current }))
   })
 
-  async function refresh() { cards = (await api.Cards()) ?? [] }
+  const changed = $derived(new Set(changes.map((c) => c.path)))
+  const home = $derived(!current && (mode === 'view' || mode === 'edit'))
 
-  async function open(path: string, m: Mode = mode === 'orbit' ? 'view' : mode) {
+  async function refresh() {
+    const [c, f, a] = await Promise.all([api.cards(), api.folders(), api.agentChanges()])
+    cards = c ?? []; folders = f ?? []; changes = a ?? []
+    const have = new Set(cards.map((x) => x.path))
+    if (tabs.some((p) => p !== current && !have.has(p))) tabs = tabs.filter((p) => p === current || have.has(p))
+  }
+  const fail = (e: unknown) => { error = String(e) }
+
+  // Every way out of the editor goes through here, so typed text is on disk first.
+  let goneWarned = ''
+  async function leave() {
+    if (!editor || (await editor.flush())) return true
+    if (!current || cards.some((c) => c.path === current)) return false
+    // The file is gone, so there is nowhere to save to: warn once, then let go.
+    if (goneWarned === current) return true
+    goneWarned = current
+    error = `${current} was removed on disk. Copy your unsaved text; leaving again discards it.`
+    return false
+  }
+  let nav = 0
+
+  // A note made here is untitled.md until it is left for the first time; then its file takes the title.
+  const fresh = new Set<string>()
+  async function nameNew(path: string | null) {
+    if (!path || !fresh.has(path)) return
+    fresh.delete(path)
     try {
-      doc = await api.Open(path)
-      current = path
-      mode = m === 'edit' && !doc.text ? 'view' : m
-      error = ''
-    } catch (e) { error = String(e) }
+      const { title } = (await api.openDoc(path)).card
+      const name = title.replace(/[\\/:*?"<>|#^[\]]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+|\.+$/g, '').slice(0, 80).trim()
+      if (!name || /^untitled/i.test(name)) return
+      const now = await api.rename(path, path.slice(0, path.lastIndexOf('/') + 1) + name + '.md')
+      tabs = tabs.map((p) => (p === path ? now : p))
+      await refresh()
+    } catch {} // a file by that name exists: it stays untitled.md, with its own title
   }
 
-  async function create(type: string) {
+  async function open(path: string, { m = mode === 'edit' && /\.(md|markdown|txt)$/i.test(path) ? 'edit' : 'view', newTab = false }: { m?: Mode; newTab?: boolean } = {}) {
+    const n = ++nav
     try {
-      const p = await api.Create(type, '')
+      if (!(await leave())) return
+      const d = await api.openDoc(path)
+      if (!(await leave()) || n !== nav) return // typed while it loaded
+      const left = current
+      if (!tabs.includes(path)) {
+        const i = current ? tabs.indexOf(current) : -1
+        if (i >= 0 && !newTab) tabs[i] = path // a plain click reuses the active tab
+        else tabs.push(path)
+      }
+      doc = d
+      current = path
+      mode = m === 'edit' && !d.text ? 'view' : m
+      error = ''
+      if (left !== path) nameNew(left)
+    } catch (e) { fail(e) }
+  }
+  const openFile = (path: string, newTab = false) => open(path, { m: path === current || (mode === 'edit' && /\.(md|markdown|txt)$/i.test(path)) ? mode : 'view', newTab })
+
+  async function goHome() {
+    const n = ++nav
+    if (!(await leave()) || n !== nav) return false
+    const left = current
+    current = null; doc = null; mode = 'view'
+    nameNew(left)
+    return true
+  }
+
+  async function closeTab(path: string) {
+    if (path !== current) { tabs = tabs.filter((p) => p !== path); return }
+    const i = tabs.indexOf(path), next = tabs[i + 1] ?? tabs[i - 1]
+    if (next) { await open(next); if (current !== next) return }
+    else if (!(await goHome())) return
+    tabs = tabs.filter((p) => p !== path)
+  }
+
+  function cycle(step: number) {
+    const all = [null, ...tabs]
+    const next = all[(all.indexOf(current) + step + all.length) % all.length]
+    if (next) open(next)
+    else goHome()
+  }
+
+  async function setMode(m: Mode) {
+    if (current) await open(current, { m })
+    else mode = m
+  }
+  const toggleMode = (m: Mode) => setMode(mode === m ? 'view' : m)
+
+  async function present() {
+    if (!current) return
+    await open(current, { m: mode })
+    if (editor?.unsaved()) return
+    ;(document.activeElement as HTMLElement | null)?.blur() // keys must drive the slides, not the editor
+    presenting = true
+  }
+
+  // Re-read the open file after it may have changed; the editor decides what to keep.
+  async function reload() {
+    const p = current
+    if (!p) return
+    try {
+      const d = editor ? await editor.sync() : await api.openDoc(p)
+      if (d && current === p) doc = d
+    } catch (e) {
+      if (current !== p) return
+      if (cards.some((c) => c.path === p)) fail(e)
+      else if (editor?.unsaved()) error = `${p} was removed on disk. Your unsaved text is still in the editor; copy it before leaving.`
+      else { current = null; doc = null; tabs = tabs.filter((t) => t !== p) }
+    }
+  }
+
+  async function create(kind: string, folder: string | null = sidebar?.folderForNew() ?? null) {
+    try {
+      if (!(await leave())) return
+      const p = await api.create(kind, '', folder)
+      if (p.endsWith('.md')) fresh.add(p)
       await refresh()
-      await open(p, 'edit')
-    } catch (e) { error = String(e) }
+      await open(p, { m: 'edit' })
+    } catch (e) { fail(e) }
+  }
+
+  async function createFolder(path: string) {
+    try { await api.createFolder(path); await refresh() } catch (e) { fail(e) }
+  }
+
+  // Renaming changes the file name and, so the list shows what was typed, the title.
+  async function rename(path: string, typed: string) {
+    const name = typed.replace(/[\\/:*?"<>|]/g, ' ').trim().replace(/^\.+/, '')
+    const card = cards.find((c) => c.path === path)
+    if (!name || !card || name === card.title) return
+    const open_ = current === path, was = mode
+    try {
+      if (open_) {
+        if (!(await leave())) return
+        current = null; doc = null // no editor may save to the old name while it moves
+      }
+      const file = path.slice(path.lastIndexOf('/') + 1), dot = file.lastIndexOf('.')
+      const to = path.slice(0, path.length - file.length) + name + (dot > 0 ? file.slice(dot) : '')
+      let now = path
+      try {
+        if (to !== path) now = await api.rename(path, to)
+        tabs = tabs.map((p) => (p === path ? now : p))
+        await refresh()
+        const moved = cards.find((c) => c.path === now)
+        if (moved && moved.title !== name) { await api.setTitle(now, name); await refresh() }
+      } finally {
+        if (open_) await open(now, { m: was })
+      }
+    } catch (e) { fail(e) }
   }
 
   async function importFiles() {
     try {
-      const ps = await api.Import()
+      const ps = await api.importFiles()
       await refresh()
-      if (ps?.length) open(ps[0], 'view')
-    } catch (e) { error = String(e) }
+      if (ps?.length) await open(ps[0])
+    } catch (e) { fail(e) }
+  }
+
+  async function importDropped(paths: string[]) {
+    try {
+      const ps = await api.importPaths(paths)
+      await refresh()
+      if (ps?.length) { notice = `Added ${ps.length} ${ps.length === 1 ? 'file' : 'files'}`; await open(ps[0]) }
+    } catch (e) { fail(e) }
   }
 
   async function remove(path: string) {
-    if (await api.Delete(path)) {
-      if (current === path) { current = null; doc = null }
+    try {
+      if (current === path && !(await leave())) return // the recycle bin gets the latest text
+      if (await api.trash(path)) {
+        if (current === path) await closeTab(path)
+        if (current === path) { current = null; doc = null }
+        tabs = tabs.filter((p) => p !== path)
+        await refresh()
+      }
+    } catch (e) { fail(e) }
+  }
+
+  // Card saves and restores rewrite the open file, so the editor saves first and reloads after.
+  async function change(write: () => Promise<unknown>) {
+    try {
+      if (!(await leave())) return
+      await write()
       await refresh()
-    }
+      await reload()
+    } catch (e) { fail(e) }
+  }
+
+  function saved(path: string, content: string, revision: string) {
+    if (doc?.card.path === path) { doc.content = content; doc.revision = revision }
+    if (error.startsWith("Can't save")) error = '' // it worked this time
+    refresh()
+  }
+
+  // A failed save keeps the window open once; a conflict until it is resolved.
+  let closeWarned = false
+  async function canClose() {
+    if (await leave()) return true
+    if (editor?.conflicted()) { closeWarned = false; return false }
+    if (closeWarned) return true
+    closeWarned = true
+    error = `${error} Not saved. Close again to discard your changes.`
+    return false
+  }
+
+  // Another folder: save, drop everything on screen, then start over on the new vault.
+  async function openFolder(path: string | null) {
+    try {
+      if (!(await leave())) return
+      if ((await api.openFolder(path)) === null) return
+      restored = false
+      current = null; doc = null
+      await tick()
+      location.reload()
+    } catch (e) { fail(e) }
   }
 
   async function exportZip() {
-    try { const p = await api.ExportZip(); if (p) notice = `Exported to ${p}` } catch (e) { error = String(e) }
+    try { if (!(await leave())) return; const p = await api.exportZip(); if (p) notice = `Exported to ${p}` } catch (e) { fail(e) }
   }
 
   async function importZip() {
     try {
-      const r = await api.ImportZip()
+      if (!(await leave())) return
+      const r = await api.importZip()
       if (!r) return
       await refresh()
       notice = `Imported ${r.added} files` + (r.unchanged ? `, ${r.unchanged} already here` : '') +
-        (r.renamed?.length ? `. Kept both versions of ${r.renamed.length}: ${r.renamed.join(', ')}` : '')
-    } catch (e) { error = String(e) }
+        (r.renamed?.length ? `. Kept both versions of ${r.renamed.length}: ${r.renamed.join(', ')}` : '') +
+        (r.skipped?.length ? `. Left out ${r.skipped.length} with names this computer can't use: ${r.skipped.join(', ')}` : '')
+    } catch (e) { fail(e) }
   }
 
+  const reveal = (p: string | null) => api.reveal(p).catch(fail)
+
+  // A link to a note that isn't there yet offers to write it, next to the note that asked.
+  let missing = $state<{ name: string; from: string } | null>(null)
   function openWiki(name: string) {
-    const n = name.toLowerCase()
-    const hit = cards.find((c) => c.path.toLowerCase() === n) ??
-      cards.find((c) => c.path.split('/').pop()!.replace(/\.[^.]+$/, '').toLowerCase() === n) ??
-      cards.find((c) => c.title.toLowerCase() === n)
-    if (hit) open(hit.path, 'view')
-    else error = `No file named “${name}” yet.`
+    const hit = findFile(cards, current ?? '', name)
+    if (hit) open(hit, { m: 'view' })
+    else missing = { name, from: current ?? '' }
+  }
+
+  async function createMissing() {
+    if (!missing) return
+    const parts = missing.name.replace(/\.md$/i, '').split('/').filter((p) => p && p !== '.' && p !== '..')
+    const title = parts.pop()
+    const folder = [...missing.from.split('/').slice(0, -1), ...parts].join('/')
+    missing = null
+    if (!title) return
+    try {
+      if (!(await leave())) return
+      let p = await api.create('note', title, folder)
+      // The file takes the name the link used, so the link finds it.
+      const wanted = `${folder ? folder + '/' : ''}${title}.md`
+      if (p !== wanted) p = await api.rename(p, wanted).catch(() => p)
+      await refresh()
+      await open(p, { m: 'edit' })
+    } catch (e) { fail(e) }
+  }
+
+  const canPresent = $derived(!!doc && (doc.card.type === 'note' || /\.html?$/i.test(doc.card.path)))
+
+  const commands = $derived<Command[]>([
+    { label: 'New note', icon: 'note', hint: `${modKey} N`, run: () => create('note') },
+    { label: 'New HTML page', icon: 'page', run: () => create('page') },
+    { label: 'Open another folder', icon: 'folder', run: () => openFolder(null) },
+    { label: 'Theme: System', icon: 'settings', run: () => (theme = '') },
+    { label: 'Theme: Light', icon: 'settings', run: () => (theme = 'light') },
+    { label: 'Theme: Dark', icon: 'settings', run: () => (theme = 'dark') },
+    { label: 'Show connections', icon: 'graph', hint: `${modKey} G`, run: () => setMode('orbit') },
+    ...(canPresent ? [{ label: 'Present this document', icon: 'present' as const, hint: 'F5', run: present }] : []),
+    { label: 'Connect an agent', icon: 'plus', run: () => connect?.showModal() },
+    ...(memoryMode ? [{ label: 'Memory', icon: 'file' as const, run: () => setMode('memory') }] : []),
+  ])
+
+  // The same program and folder, written the way each agent wants it.
+  const setups = $derived.by(() => {
+    const m = agentCmd.match(/-- "?(.+?)"? mcp(?: -root "?(.*?)"?)?$/)
+    const exe = m?.[1] ?? 'orbis'
+    const args = ['mcp', '-root', m?.[2] ?? info?.root ?? '']
+    const json = JSON.stringify({ mcpServers: { orbis: { command: exe, args } } }, null, 2)
+    return [
+      { name: 'Claude Code', hint: 'Run this once in a terminal.', text: agentCmd },
+      { name: 'Claude Desktop', hint: 'Add to claude_desktop_config.json.', text: json },
+      { name: 'Cursor', hint: 'Add to .cursor/mcp.json.', text: json },
+      { name: 'Codex', hint: 'Add to ~/.codex/config.toml.', text: `[mcp_servers.orbis]\ncommand = ${JSON.stringify(exe)}\nargs = ${JSON.stringify(args)}` },
+    ]
+  })
+  let setup = $state(0)
+  let copied = $state(false)
+  async function copy() {
+    try { await navigator.clipboard.writeText(setups[setup].text); copied = true } catch (e) { fail(e) }
   }
 
   onMount(() => {
-    refresh()
-    api.AgentCommand().then((c) => (agentCmd = c))
-    api.MemoryMode().then((m) => (memoryMode = m))
-    const off = EventsOn('vault:changed', async (paths: string[]) => {
+    api.folderInfo().then(async (i) => {
       await refresh()
-      if (current && paths.includes(current)) {
-        if (!cards.some((c) => c.path === current)) { current = null; doc = null }
-        else if (mode !== 'edit') doc = await api.Open(current) // never clobber an open editor
-      }
+      info = i
+      let last: { tabs?: string[]; active?: string | null } = {}
+      try { last = JSON.parse(read(`orbis-tabs:${i.root}`) || '{}') } catch {}
+      const have = new Set(cards.map((c) => c.path))
+      // Anything opened while the list loaded stays.
+      tabs = [...new Set([...(last.tabs ?? []).filter((p) => have.has(p)), ...tabs])]
+      if (!current && last.active && have.has(last.active)) await open(last.active)
+      restored = true
+    }).catch(fail)
+    api.agentCommand().then((c) => (agentCmd = c))
+    api.memoryMode().then((m) => (memoryMode = m))
+    const off = api.onVaultChanged(async (paths) => {
+      await refresh()
+      if (current && (!paths.length || paths.includes(current))) await reload()
     })
+    const offClose = api.onClose(canClose, () => !!editor?.unsaved())
+    const offDrop = isTauri()
+      ? getCurrentWebview().onDragDropEvent((e) => {
+          const p = e.payload
+          dropping = p.type === 'enter' || p.type === 'over'
+          if (p.type === 'drop' && p.paths.length) importDropped(p.paths)
+        })
+      : null
     const keys = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey
-      if (mod && e.key === 'k') { e.preventDefault(); searchEl?.focus(); searchEl?.select() }
-      else if (mod && e.key === 'n') { e.preventDefault(); create('note') }
-      else if (mod && e.key === 'e' && doc?.text) { e.preventDefault(); mode = mode === 'edit' ? 'view' : 'edit' }
-      else if (mod && e.key === 'g') { e.preventDefault(); mode = mode === 'orbit' ? 'view' : 'orbit' }
-      else if (e.key === 'F5' && current) { e.preventDefault(); presenting = true }
+      if (e.defaultPrevented) return // the editor or a menu has used it
+      const mod = isMod(e), k = e.key.toLowerCase()
+      if (presenting || document.querySelector('dialog[open]')) {
+        if (mod && k === 'k') { e.preventDefault(); palette = false }
+        return
+      }
+      if (mod && k === 'k') { e.preventDefault(); palette = true }
+      else if (mod && k === 'n') { e.preventDefault(); create('note') }
+      else if (mod && k === 'w') { e.preventDefault(); if (current) closeTab(current) }
+      else if (e.ctrlKey && e.key === 'Tab') { e.preventDefault(); cycle(e.shiftKey ? -1 : 1) }
+      else if (mod && k === 'e' && doc?.text) { e.preventDefault(); toggleMode('edit') }
+      else if (mod && k === 'g') { e.preventDefault(); toggleMode('orbit') }
+      else if (e.key === 'F5' && current) { e.preventDefault(); present() }
     }
     window.addEventListener('keydown', keys)
-    return () => { off(); window.removeEventListener('keydown', keys) }
+    return () => { off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys) }
   })
 
-  const canPresent = $derived(!!doc && (doc.card.type === 'note' || /\.html?$/i.test(doc.card.path)))
+  const crumb = $derived(doc ? [...doc.card.path.split('/').slice(0, -1), doc.card.title].join(' / ') : '')
 </script>
 
-<div class="shell">
-  <Sidebar {cards} {current} bind:searchEl onopen={(p) => open(p)} oncreate={create} onimport={importFiles} onexport={exportZip} onimportzip={importZip} />
+<div class="app">
+  <Titlebar {tabs} {current} {home} {cards} onhome={goHome} onselect={(p) => open(p)} onclose={closeTab} />
 
-  <main>
-    <header>
-      {#if doc && mode !== 'orbit' && mode !== 'memory'}
-        <span class="crumb" title={doc.card.path}>{doc.card.path}</span>
-      {:else}
-        <span class="crumb muted">{mode === 'orbit' ? 'Orbit' : mode === 'memory' ? 'Memory' : 'Orbis'}</span>
-      {/if}
-      <nav aria-label="Mode">
-        <button class="quiet" aria-pressed={mode === 'view'} disabled={!doc} onclick={() => (mode = 'view')}>Read</button>
-        <button class="quiet" aria-pressed={mode === 'edit'} disabled={!doc?.text} onclick={() => (mode = 'edit')} title="Ctrl+E">Edit</button>
-        <button class="quiet" disabled={!canPresent} onclick={() => (presenting = true)} title="F5">Present</button>
-        <button class="quiet" aria-pressed={mode === 'orbit'} onclick={() => (mode = mode === 'orbit' ? 'view' : 'orbit')} title="Ctrl+G">Orbit</button>
-        {#if memoryMode}<button class="quiet" aria-pressed={mode === 'memory'} onclick={() => (mode = mode === 'memory' ? 'view' : 'memory')}>Memory</button>{/if}
-        <button class="quiet" title="Switch theme" aria-label="Switch theme"
-          onclick={() => (theme = theme === '' ? 'dark' : theme === 'dark' ? 'light' : '')}>{theme === '' ? 'Auto' : theme === 'dark' ? 'Dark' : 'Light'}</button>
-      </nav>
-    </header>
-    {#if error}<p class="error" role="alert">{error} <button class="quiet" onclick={() => (error = '')}>Dismiss</button></p>{/if}
-    {#if notice}<p class="notice" role="status">{notice} <button class="quiet" onclick={() => (notice = '')}>Dismiss</button></p>{/if}
+  <Sidebar bind:this={sidebar} {cards} {folders} {changed} {current} {info} {theme} memory={!!memoryMode}
+    onopen={openFile} onnew={create} onnewfolder={createFolder} onimport={importFiles} onrename={rename} ontrash={remove}
+    onreveal={reveal} onpalette={() => (palette = true)} onfolder={openFolder} ontheme={(t) => (theme = t)}
+    onexport={exportZip} onimportzip={importZip} onmemory={() => setMode('memory')} onconnect={() => connect?.showModal()} />
 
-    <section class="stage">
-      {#if mode === 'memory'}
-        <Memory mode={memoryMode} />
-      {:else if mode === 'orbit'}
-        <Graph focus={current} onopen={(p) => open(p, 'view')} />
-      {:else if doc && mode === 'edit'}
-        {#key doc.card.path}
-          <Editor {doc} onsaved={refresh} onerror={(e) => (error = e)} />
-        {/key}
-      {:else if doc}
-        <Viewer {doc} onopen={(p) => open(p, 'view')} onwiki={openWiki} onexternal={(u) => api.OpenExternal(u)} />
-      {:else}
-        <div class="empty">
-          {#if cards.length === 0}
-            <h1>Nothing here yet</h1>
-            <p>Write a note, add files, or let an agent fill it. To connect Claude Code, run this once in a terminal:</p>
-          {:else}
-            <h1>{cards.length} {cards.length === 1 ? 'file' : 'files'} in your Orbis</h1>
-            <p>Pick one on the left, search with <kbd>Ctrl K</kbd>, or open the orbit with <kbd>Ctrl G</kbd>. To connect Claude Code:</p>
-          {/if}
-          <pre>{agentCmd}</pre>
-          <div class="row">
-            <button onclick={() => create('note')}>New note</button>
-            <button onclick={importFiles}>Add files</button>
-            <button onclick={() => navigator.clipboard.writeText(agentCmd)}>Copy command</button>
+  <main class="sheet">
+    {#if error}<p class="bar error" role="alert"><span>{error}</span><button onclick={() => (error = '')}>Dismiss</button></p>{/if}
+    {#if missing && missing.from === current}<p class="bar notice" role="status"><span>No file named “{missing.name}” yet.</span><button onclick={createMissing}>Create it</button><button onclick={() => (missing = null)}>Dismiss</button></p>{/if}
+    {#if notice}<p class="bar notice" role="status"><span>{notice}</span><button onclick={() => (notice = '')}>Dismiss</button></p>{/if}
+
+    <div class="body">
+      <div class="doc">
+        {#if !home}
+          <div class="tools">
+            {#if mode === 'orbit' || mode === 'memory'}
+              <span class="crumb" data-path="">{mode === 'orbit' ? 'Connections' : 'Memory'}</span>
+              <button onclick={() => setMode('view')}>Close</button>
+            {:else if doc}
+              <span class="crumb" data-path={doc.card.path} title={doc.card.path}>{crumb}</span>
+              {#if doc.text}<button onclick={() => toggleMode('edit')} title="{modKey}+E">{mode === 'edit' ? 'Read' : 'Edit'}</button>{/if}
+            {/if}
+            {#if doc && mode !== 'memory'}
+              <button aria-pressed={mode === 'orbit'} onclick={() => toggleMode('orbit')} title="{modKey}+G">Connections</button>
+              {#if canPresent}<button class="primary" onclick={present} title="F5">Present</button>{/if}
+              <button class="panel" aria-pressed={panel} aria-label="Info panel" title="Info panel" onclick={() => (panel = !panel)}><Icon name="panel" /></button>
+            {/if}
           </div>
-        </div>
-      {/if}
-    </section>
-  </main>
+        {/if}
 
-  {#if doc && mode !== 'orbit' && mode !== 'memory'}
-    <CardPanel {doc} onopen={(p) => open(p, 'view')} onsaved={async () => { await refresh(); if (current) doc = await api.Open(current) }}
-      ondelete={remove} onerror={(e) => (error = e)} />
-  {/if}
+        <div class="stage">
+          {#if mode === 'memory'}
+            <Memory mode={memoryMode} />
+          {:else if mode === 'orbit'}
+            <Graph focus={current} onopen={(p) => open(p, { m: 'view' })} />
+          {:else if doc && mode === 'edit'}
+            {#key doc.card.path}
+              <Editor bind:this={editor} {doc} onsaved={saved} onerror={(e) => (error = e)} onchange={change} />
+            {/key}
+          {:else if doc}
+            <Viewer {doc} onchange={change} onopen={(p) => open(p, { m: 'view' })} onwiki={openWiki} onexternal={(u) => api.openExternal(u).catch(fail)} />
+          {:else if !current}
+            <Home {cards} {changes} onopen={openFile} onnew={() => create('note')} onfolder={() => openFolder(null)} onconnect={() => connect?.showModal()} onimport={importFiles} />
+          {/if}
+        </div>
+      </div>
+
+      {#if panel && doc && mode !== 'orbit' && mode !== 'memory'}
+        <CardPanel {doc} onopen={(p) => open(p, { m: 'view' })} onsave={(card) => change(() => api.saveCard(card))}
+          onrestore={(id) => change(() => api.restore(current!, id))} ondelete={remove} />
+      {/if}
+    </div>
+  </main>
 </div>
+
+{#if palette}
+  <Palette {cards} {commands} onopen={openFile} onclose={() => (palette = false)} />
+{/if}
+
+<dialog class="connect" bind:this={connect} aria-labelledby="connect-title" onclose={() => (copied = false)}>
+  <header>
+    <h2 id="connect-title">Connect an agent</h2>
+    <button aria-label="Close" onclick={() => connect?.close()}><Icon name="close" /></button>
+  </header>
+  <p>The agent can then search and read this folder, and every change it makes is marked so you can undo it.</p>
+  <div class="which" role="group" aria-label="Agent">
+    {#each setups as s, i (s.name)}
+      <button aria-pressed={setup === i} onclick={() => { setup = i; copied = false }}>{s.name}</button>
+    {/each}
+  </div>
+  <p>{setups[setup].hint}</p>
+  <pre>{setups[setup].text}</pre>
+  <button class="primary" onclick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+</dialog>
 
 {#if presenting && doc}
   <Slides {doc} onclose={() => (presenting = false)} />
 {/if}
 
+{#if dropping}
+  <div class="drop" role="status"><span><Icon name="upload" />Drop to add to this folder</span></div>
+{/if}
+
 <style>
-  /* One row pinned to the window height: without it the row grows to the content and nothing can scroll. */
-  .shell { display: grid; grid-template-columns: 264px minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr); height: 100vh; overflow: hidden; }
-  main { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--rule); }
-  header { display: flex; align-items: center; gap: var(--s3); padding: var(--s2) var(--s3); border-bottom: 1px solid var(--rule); min-height: 41px; }
-  .crumb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--mono); color: var(--ink-2); }
-  nav { display: flex; gap: 2px; }
+  /* Rows and columns are pinned to the window: without that they grow to the content and nothing can scroll. */
+  .app { --side: 248px; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-template-rows: 46px minmax(0, 1fr); height: 100vh; overflow: hidden; background: var(--chrome); }
+  .sheet { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--sheet); border-radius: 12px 0 0 0; overflow: hidden; }
+  .body { flex: 1; display: flex; min-height: 0; }
+  .doc { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .tools { display: flex; flex: none; align-items: center; gap: 4px; height: 48px; padding: 0 14px 0 22px; font-size: 15px; color: var(--ink-2); }
+  .crumb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tools button { flex: none; }
+  .panel { padding: 6px 8px; }
   .stage { flex: 1; min-height: 0; overflow: auto; position: relative; }
-  .notice { margin: 0; padding: var(--s2) var(--s3); color: var(--ink-2); border-bottom: 1px solid var(--rule); background: var(--brass-soft); }
-  .error { margin: 0; padding: var(--s2) var(--s3); color: var(--danger); border-bottom: 1px solid var(--rule); }
-  .empty { max-width: 60ch; margin: 12vh auto 0; padding: 0 var(--s5); }
-  .empty h1 { font: 600 26px/1.2 var(--read); margin: 0 0 var(--s3); }
-  .empty p { color: var(--ink-2); }
-  .empty pre { font: 12px/1.5 var(--mono); background: var(--paper-2); padding: var(--s3); border-radius: 8px; white-space: pre-wrap; word-break: break-all; }
-  .row { display: flex; gap: var(--s2); }
-  @media (max-width: 900px) { .shell { grid-template-columns: 220px minmax(0, 1fr); } }
+  .bar { display: flex; flex: none; align-items: center; gap: var(--s3); margin: 0; padding: 4px 14px 4px 22px; border-bottom: 1px solid var(--line); }
+  .bar span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .error { color: var(--danger); }
+  .notice { background: var(--sheet-2); color: var(--ink-2); }
+
+  .connect { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto; padding: 18px 22px 20px; border: 0; border-radius: 14px; background: var(--sheet); color: var(--ink); box-shadow: 0 18px 60px #17122b66; }
+  .connect::backdrop { background: #17122b66; }
+  .connect header { display: flex; align-items: center; }
+  .connect h2 { flex: 1; margin: 0; font-size: 26px; font-weight: 800; }
+  .connect header button { display: flex; padding: 6px; }
+  .connect p { margin: 8px 0; color: var(--ink-2); }
+  .which { display: flex; flex-wrap: wrap; gap: 4px; }
+  .which button { border: 1.5px solid var(--line); }
+  .which button[aria-pressed="true"] { border-color: var(--agent); }
+  pre { margin: 0 0 12px; max-height: 40vh; overflow: auto; padding: 12px; border-radius: 10px; background: var(--sheet-2); font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+
+  .drop { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 20px; background: #17122b80; pointer-events: none; }
+  .drop span { display: flex; align-items: center; gap: 10px; padding: 22px 30px; border: 2.5px dashed var(--agent); border-radius: 14px; background: var(--sheet); font-size: 20px; font-weight: 700; }
+
+  @media (max-width: 900px) { .app { --side: 208px; } .panel { display: none; } }
 </style>

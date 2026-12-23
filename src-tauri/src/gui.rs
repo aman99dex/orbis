@@ -1,0 +1,796 @@
+//! The desktop app: one window, the commands in docs/rust-port-contract.md, and the watcher.
+//!
+//! Vault pages are hostile. Tauri treats every app-registered scheme (`vault` included) as
+//! a "local" origin, and on Windows wry injects the IPC script and its key into sub-frames
+//! too, where the page can read the key. What keeps them out:
+//! - every vault file but PDF is CSP-sandboxed: opaque origin, which the IPC endpoint rejects;
+//! - WebView2 delivers a frame's postMessage to the frame object, which nothing listens to
+//!   (observed, not promised by wry: rerun tests/hostile.html after upgrading tauri or wry);
+//! - the window never navigates away from the app, and `trusted` refuses anything that did.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail};
+use orbis_index::{Edge, GNode, Query};
+use orbis_mcp::memory::Memory;
+use orbis_vault::{AgentChange, Card, Vault};
+use serde::Serialize;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::webview::NewWindowResponse;
+use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+use crate::folders::{self, Folder, Saves};
+
+/// Largest text file the editor loads.
+const MAX_TEXT: usize = 8 << 20;
+/// Autosaves within this long of a snapshot don't take another.
+const SNAPSHOT_EVERY: Duration = Duration::from_secs(600);
+
+struct App {
+    current: RwLock<Arc<Folder>>,
+    mem: Option<Memory>,
+    /// Where the remembered folders live.
+    recents: PathBuf,
+}
+
+type Cmd<T> = std::result::Result<T, String>;
+
+fn text<T>(r: Result<T>) -> Cmd<T> {
+    r.map_err(|e| format!("{e:#}"))
+}
+
+impl App {
+    /// The open folder. Each command takes it once and stays on it.
+    fn folder(&self) -> Arc<Folder> {
+        self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+fn changed(handle: &AppHandle, paths: Vec<String>) {
+    let _ = handle.emit("vault-changed", paths);
+}
+
+/// The file on disk has changed (or gone); a stale cache entry is healed by the watcher
+/// or the next start.
+fn reindex(f: &Folder, path: &str) {
+    let here = f.ix.v.resolve(path).is_ok_and(|p| p.is_file());
+    if let Err(e) = if here { f.ix.put(path) } else { f.ix.remove(path) } {
+        eprintln!("orbis: index {path}: {e:#}");
+    }
+}
+
+fn lock(saves: &Saves) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, (Instant, String)>> {
+    saves.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Saves the editor buffer if the file is still what the editor started from.
+fn save(v: &Vault, saves: &Saves, path: &str, content: &str, revision: &str) -> Result<String> {
+    let mut written = lock(saves);
+    let _files = v.lock()?;
+    match v.revision(path) {
+        Ok(now) if now == revision => {}
+        Ok(_) => bail!("CONFLICT: {path} changed on disk since it was opened"),
+        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {
+            bail!("CONFLICT: {path} was moved or deleted since it was opened")
+        }
+        Err(e) => return Err(e),
+    }
+    let new = orbis_vault::revision_of(content.as_bytes());
+    if new != revision {
+        // Bytes this app didn't write (an agent's, say) are always kept.
+        let keep = written.get(path).filter(|(t, ours)| *ours == revision && t.elapsed() < SNAPSHOT_EVERY);
+        let since = match keep {
+            Some((t, _)) => *t,
+            None => {
+                v.snapshot(path)?;
+                Instant::now()
+            }
+        };
+        v.write_raw(path, content.as_bytes())?;
+        written.insert(path.to_string(), (since, new.clone()));
+    }
+    Ok(new)
+}
+
+#[derive(Serialize)]
+struct Doc {
+    card: Card,
+    content: String,
+    text: bool,
+    size: u64,
+    revision: String,
+}
+
+#[derive(Serialize)]
+struct Hood {
+    cards: Vec<Card>,
+    edges: Vec<Edge>,
+}
+
+#[derive(Serialize)]
+struct Graph {
+    nodes: Vec<GNode>,
+    edges: Vec<Edge>,
+}
+
+#[tauri::command(async)]
+fn root(app: State<App>) -> String {
+    app.folder().ix.v.root.to_string_lossy().into_owned()
+}
+
+#[tauri::command(async)]
+fn cards(app: State<App>) -> Cmd<Vec<Card>> {
+    text(app.folder().ix.all())
+}
+
+#[tauri::command(async)]
+fn search(app: State<App>, q: String) -> Cmd<Vec<Card>> {
+    text(app.folder().ix.search(&Query { text: q, limit: 50, ..Default::default() }))
+}
+
+fn doc(v: &Vault, path: &str) -> Result<Doc> {
+    let (card, _) = v.read(path)?;
+    let raw = v.read_raw(path)?;
+    let revision = orbis_vault::revision_of(&raw);
+    let size = raw.len() as u64;
+    // Text that isn't UTF-8 stays closed: saving a lossy copy would corrupt it.
+    let content = (orbis_vault::is_text(path) && raw.len() <= MAX_TEXT).then(|| String::from_utf8(raw).ok()).flatten();
+    Ok(Doc { card, text: content.is_some(), content: content.unwrap_or_default(), size, revision })
+}
+
+#[tauri::command(async)]
+fn open_doc(app: State<App>, path: String) -> Cmd<Doc> {
+    text(doc(&app.folder().ix.v, &path))
+}
+
+#[tauri::command(async)]
+fn save_content(app: State<App>, path: String, content: String, revision: String) -> Cmd<String> {
+    let f = app.folder();
+    let new = text(save(&f.ix.v, &f.saves, &path, &content, &revision))?;
+    reindex(&f, &path);
+    Ok(new)
+}
+
+#[tauri::command(async)]
+fn save_card(app: State<App>, card: Card) -> Cmd<String> {
+    let f = app.folder();
+    let mut written = lock(&f.saves);
+    let _files = text(f.ix.v.lock())?;
+    let path = card.path.clone();
+    written.remove(&path);
+    text(f.ix.v.save_card(card))?;
+    reindex(&f, &path);
+    text(f.ix.v.revision(&path))
+}
+
+fn new_file(v: &Vault, kind: &str, title: &str, folder: Option<&str>) -> Result<String> {
+    if orbis_vault::dir_for(kind).is_none() || matches!(kind, "pdf" | "image") {
+        return Err(anyhow!("can't create {kind:?} here; use Import for PDFs and images"));
+    }
+    let ext = orbis_vault::default_ext(kind);
+    let untitled = title.trim().is_empty();
+    let title = if untitled { "Untitled" } else { title.trim() }.to_string();
+    let path = v.new_path(kind, folder, &format!("{}{ext}", orbis_vault::slug(&title)));
+    let body = if ext == ".html" {
+        let t = title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        format!("<!doctype html>\n<html>\n<head><meta charset=\"utf-8\"><title>{t}</title></head>\n<body>\n<h1>{t}</h1>\n</body>\n</html>\n")
+    } else {
+        format!("# {title}\n\n")
+    };
+    // No card yet, so the title follows what the person writes.
+    if untitled {
+        v.write_raw(&path, if ext == ".html" { &body } else { "# " }.as_bytes())?;
+        return Ok(path);
+    }
+    let card = Card { path, title, created_by: "human".into(), ..Default::default() };
+    Ok(v.write(card, body.as_bytes())?.path)
+}
+
+#[tauri::command(async)]
+fn create(handle: AppHandle, app: State<App>, kind: String, title: String, folder: Option<String>) -> Cmd<String> {
+    let f = app.folder();
+    let _guard = (lock(&f.saves), text(f.ix.v.lock())?);
+    let path = text(new_file(&f.ix.v, &kind, &title, folder.as_deref()))?;
+    reindex(&f, &path);
+    changed(&handle, vec![path.clone()]);
+    Ok(path)
+}
+
+#[tauri::command(async)]
+fn trash(handle: AppHandle, window: WebviewWindow, app: State<App>, path: String) -> Cmd<bool> {
+    let f = app.folder();
+    let yes = handle
+        .dialog()
+        .message(format!("Move {path} to the recycle bin?"))
+        .title("Delete file")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("Delete".into(), "Cancel".into()))
+        .parent(&window)
+        .blocking_show();
+    if !yes {
+        return Ok(false);
+    }
+    let _guard = (lock(&f.saves), text(f.ix.v.lock())?);
+    text(f.ix.v.trash(&path))?;
+    reindex(&f, &path);
+    Ok(true)
+}
+
+/// Copies files in. Folders are skipped, and named in the error after the rest are in.
+fn import_all(f: &Folder, sources: &[PathBuf]) -> (Vec<String>, Cmd<()>) {
+    let (mut added, mut skipped) = (Vec::new(), Vec::new());
+    let _saves = lock(&f.saves); // always before the folder's lock, or an autosave and this wait on each other
+    let _files = match f.ix.v.lock() {
+        Ok(l) => l,
+        Err(e) => return (added, Err(format!("{e:#}"))),
+    };
+    for src in sources {
+        if !src.is_absolute() || !src.is_file() {
+            skipped.push(src.display().to_string());
+            continue;
+        }
+        match f.ix.v.import(src, Card::default()) {
+            Ok(card) => {
+                reindex(f, &card.path);
+                added.push(card.path);
+            }
+            Err(e) => return (added, Err(format!("{e:#}"))),
+        }
+    }
+    let status = if skipped.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Only files can be added, not folders. Added {}; skipped: {}", added.len(), skipped.join(", ")))
+    };
+    (added, status)
+}
+
+fn import_and_tell(handle: &AppHandle, f: &Folder, sources: &[PathBuf]) -> Cmd<Vec<String>> {
+    let (added, status) = import_all(f, sources);
+    if !added.is_empty() {
+        changed(handle, added.clone());
+    }
+    status.map(|()| added)
+}
+
+#[tauri::command(async)]
+fn import_files(handle: AppHandle, window: WebviewWindow, app: State<App>) -> Cmd<Vec<String>> {
+    let f = app.folder();
+    let picked = handle.dialog().file().set_title("Add files to Orbis").set_parent(&window).blocking_pick_files();
+    let sources: Cmd<Vec<PathBuf>> =
+        picked.unwrap_or_default().into_iter().map(|p| text(p.into_path().context("not a local file"))).collect();
+    import_and_tell(&handle, &f, &sources?)
+}
+
+#[tauri::command(async)]
+fn import_paths(handle: AppHandle, app: State<App>, paths: Vec<String>) -> Cmd<Vec<String>> {
+    let sources: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    import_and_tell(&handle, &app.folder(), &sources)
+}
+
+#[tauri::command(async)]
+fn neighbors(app: State<App>, path: String, depth: usize) -> Cmd<Hood> {
+    text(app.folder().ix.neighbors(&path, depth).map(|(cards, edges)| Hood { cards, edges }))
+}
+
+#[tauri::command(async)]
+fn graph(app: State<App>) -> Cmd<Graph> {
+    text(app.folder().ix.graph().map(|(nodes, edges)| Graph { nodes, edges }))
+}
+
+#[tauri::command(async)]
+fn history(app: State<App>, path: String) -> Cmd<Vec<String>> {
+    text(app.folder().ix.v.history(&path))
+}
+
+#[tauri::command(async)]
+fn version_content(app: State<App>, path: String, id: String) -> Cmd<String> {
+    text(app.folder().ix.v.version(&path, &id)).map(|raw| String::from_utf8_lossy(&raw).into_owned())
+}
+
+#[tauri::command(async)]
+fn restore(app: State<App>, path: String, id: String) -> Cmd<()> {
+    let f = app.folder();
+    let mut written = lock(&f.saves);
+    let _files = text(f.ix.v.lock())?;
+    written.remove(&path);
+    text(f.ix.v.restore(&path, &id))?;
+    reindex(&f, &path);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn folders(app: State<App>) -> Cmd<Vec<String>> {
+    text(app.folder().ix.v.folders())
+}
+
+#[tauri::command(async)]
+fn create_folder(handle: AppHandle, app: State<App>, path: String) -> Cmd<()> {
+    text(app.folder().ix.v.create_folder(&path))?;
+    changed(&handle, vec![path]);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn rename(handle: AppHandle, app: State<App>, path: String, to: String) -> Cmd<String> {
+    let f = app.folder();
+    let mut written = lock(&f.saves);
+    let _files = text(f.ix.v.lock())?;
+    let new = text(f.ix.v.rename(&path, &to))?;
+    written.remove(&path);
+    written.remove(&new);
+    reindex(&f, &path);
+    reindex(&f, &new);
+    changed(&handle, vec![path, new.clone()]);
+    Ok(new)
+}
+
+#[tauri::command(async)]
+fn set_title(app: State<App>, path: String, title: String) -> Cmd<()> {
+    let f = app.folder();
+    let mut written = lock(&f.saves);
+    let _files = text(f.ix.v.lock())?;
+    written.remove(&path);
+    text(f.ix.v.set_title(&path, &title))?;
+    reindex(&f, &path);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn agent_changes(app: State<App>) -> Vec<AgentChange> {
+    app.folder().ix.v.agent_changes()
+}
+
+#[tauri::command(async)]
+fn keep_change(handle: AppHandle, app: State<App>, path: String) -> Cmd<()> {
+    let f = app.folder();
+    let _guard = (lock(&f.saves), text(f.ix.v.lock())?);
+    text(f.ix.v.keep_change(&path))?;
+    reindex(&f, &path);
+    changed(&handle, vec![path]);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn undo_change(handle: AppHandle, app: State<App>, path: String) -> Cmd<bool> {
+    let f = app.folder();
+    let mut written = lock(&f.saves);
+    let _files = text(f.ix.v.lock())?;
+    written.remove(&path);
+    let kept = text(f.ix.v.undo_change(&path))?;
+    reindex(&f, &path);
+    changed(&handle, vec![path]);
+    Ok(kept)
+}
+
+#[derive(Serialize)]
+struct Place {
+    path: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+struct FolderInfo {
+    root: String,
+    name: String,
+    recent: Vec<Place>,
+}
+
+fn place(dir: &Path) -> Place {
+    let path = dir.to_string_lossy().into_owned();
+    let name = dir.file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+    Place { path, name }
+}
+
+#[tauri::command(async)]
+fn folder_info(app: State<App>) -> FolderInfo {
+    let f = app.folder();
+    let open = place(&f.ix.v.root);
+    let recent = folders::load(&app.recents).iter().filter(|p| **p != f.ix.v.root && p.is_dir()).map(|p| place(p)).collect();
+    FolderInfo { root: open.path, name: open.name, recent }
+}
+
+/// The page may only name a folder it was shown; any other comes from the native picker.
+fn recent(file: &Path, path: &str) -> Cmd<PathBuf> {
+    let known = folders::load(file).into_iter().find(|p| p.to_string_lossy() == path);
+    known.ok_or_else(|| "that folder isn't one of the recent ones".into())
+}
+
+#[tauri::command(async)]
+fn open_folder(handle: AppHandle, window: WebviewWindow, app: State<App>, path: Option<String>) -> Cmd<Option<String>> {
+    let dir = match path {
+        Some(p) => recent(&app.recents, &p)?,
+        None => {
+            let picked = handle.dialog().file().set_title("Open a folder").set_parent(&window).blocking_pick_folder();
+            let Some(picked) = picked else { return Ok(None) };
+            text(picked.into_path().context("not a local folder"))?
+        }
+    };
+    let home = handle.path().home_dir().map_err(|e| e.to_string())?;
+    text(folders::check(&dir, &home))?;
+    let dir = std::path::absolute(&dir).map_err(|e| e.to_string())?;
+    let name = dir.to_string_lossy().into_owned();
+    if dir != app.folder().ix.v.root {
+        let next = Arc::new(text(open(&handle, &dir))?);
+        let old = std::mem::replace(&mut *app.current.write().unwrap_or_else(|e| e.into_inner()), next.clone());
+        old.stop_watching();
+        sync_behind(&handle, next);
+    }
+    if let Err(e) = folders::remember(&app.recents, &dir) {
+        eprintln!("orbis: {e:#}");
+    }
+    Ok(Some(name))
+}
+
+/// Opens the item's folder in the file manager with it selected; the root opens itself.
+fn revealable(v: &Vault, path: &str) -> Result<PathBuf> {
+    let abs = v.resolve(path)?;
+    // A link inside the folder must not lead the file manager outside it.
+    let real = std::fs::canonicalize(&abs).with_context(|| format!("no such item: {path}"))?;
+    if !real.starts_with(std::fs::canonicalize(&v.root)?) {
+        bail!("{path} points outside this folder");
+    }
+    Ok(abs)
+}
+
+#[tauri::command(async)]
+fn reveal(app: State<App>, path: Option<String>) -> Cmd<()> {
+    let f = app.folder();
+    match path {
+        Some(p) => tauri_plugin_opener::reveal_item_in_dir(text(revealable(&f.ix.v, &p))?),
+        None => tauri_plugin_opener::open_path(&f.ix.v.root, None::<&str>),
+    }
+    .map_err(|e| e.to_string())
+}
+
+fn is_web(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+}
+
+#[tauri::command(async)]
+fn open_external(url: String) -> Cmd<()> {
+    if !is_web(&url) {
+        return Err("only http and https links can be opened".into());
+    }
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// The one-liner that connects Claude Code to this Orbis.
+#[tauri::command(async)]
+fn agent_command(app: State<App>) -> String {
+    // Inside an AppImage the running binary lives in a temporary mount.
+    let exe = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_else(|| "orbis".into());
+    let root = app.folder().ix.v.root.clone();
+    format!(r#"claude mcp add orbis --scope user -- "{}" mcp -root "{}""#, exe.display(), root.display())
+}
+
+#[tauri::command(async)]
+fn export_zip(handle: AppHandle, window: WebviewWindow, app: State<App>) -> Cmd<String> {
+    let f = app.folder();
+    let name = format!("orbis-{}.zip", chrono::Local::now().format("%Y-%m-%d"));
+    let picked = handle
+        .dialog()
+        .file()
+        .set_title("Export Orbis")
+        .set_file_name(name)
+        .add_filter("Zip archive", &["zip"])
+        .set_parent(&window)
+        .blocking_save_file();
+    let Some(file) = picked else { return Ok(String::new()) };
+    let mut dest = text(file.into_path().context("not a local file"))?;
+    if !dest.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+        dest.as_mut_os_string().push(".zip");
+    }
+    text(orbis_portable::export(&f.ix.v, &dest))?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+#[tauri::command(async)]
+fn import_zip(handle: AppHandle, window: WebviewWindow, app: State<App>) -> Cmd<Option<orbis_portable::Imported>> {
+    let f = app.folder();
+    let picked = handle
+        .dialog()
+        .file()
+        .set_title("Import an Orbis zip")
+        .add_filter("Zip archive", &["zip"])
+        .set_parent(&window)
+        .blocking_pick_file();
+    let Some(file) = picked else { return Ok(None) };
+    let src = text(file.into_path().context("not a local file"))?;
+    let res = {
+        let _guard = (lock(&f.saves), text(f.ix.v.lock())?);
+        text(orbis_portable::import(&f.ix.v, &src))?
+    };
+    text(f.ix.sync())?;
+    changed(&handle, Vec::new());
+    Ok(Some(res))
+}
+
+#[tauri::command(async)]
+fn memory_mode(app: State<App>) -> &'static str {
+    app.mem.as_ref().map_or("", Memory::mode)
+}
+
+fn memory<'a>(app: &'a State<App>) -> Cmd<&'a Memory> {
+    app.mem.as_ref().ok_or_else(|| "Agentic Memory isn't set up".into())
+}
+
+#[tauri::command(async)]
+fn memory_context(app: State<App>) -> Cmd<String> {
+    text(memory(&app)?.context(""))
+}
+
+#[tauri::command(async)]
+fn recall(app: State<App>, q: String) -> Cmd<String> {
+    text(memory(&app)?.recall(&q, "", 0, false))
+}
+
+#[tauri::command(async)]
+fn set_fullscreen(window: WebviewWindow, on: bool) -> Cmd<()> {
+    window.set_fullscreen(on).map_err(|e| e.to_string())
+}
+
+/// Where the app's own pages live.
+fn app_origin() -> &'static str {
+    if tauri::is_dev() {
+        "http://localhost:5173"
+    } else if cfg!(windows) {
+        "http://tauri.localhost"
+    } else {
+        "tauri://localhost"
+    }
+}
+
+fn is_app_url(url: &Url) -> bool {
+    Url::parse(app_origin()).is_ok_and(|app| {
+        url.scheme() == app.scheme() && url.host_str() == app.host_str() && url.port() == app.port()
+    })
+}
+
+/// What the main window may navigate to. Windows reports only top-level navigations here.
+/// WebKit reports frames too and can't be told apart, so the vault frame has to pass;
+/// if the window itself ever lands on a vault page, `trusted` refuses its commands.
+fn may_navigate(url: &Url) -> bool {
+    is_app_url(url) || (cfg!(not(windows)) && matches!(url.scheme(), "vault" | "about" | "blob"))
+}
+
+/// True if the window is showing the app and the request (when it says) came from it.
+fn trusted<R: tauri::Runtime>(message: &tauri::ipc::InvokeMessage<R>) -> bool {
+    let origin_ok = match message.headers().get("origin") {
+        None => true,
+        Some(o) => o.to_str().ok().and_then(|o| Url::parse(o).ok()).is_some_and(|o| is_app_url(&o)),
+    };
+    origin_ok && message.webview_ref().url().is_ok_and(|u| is_app_url(&u))
+}
+
+/// macOS's stock Quit ends the process without asking the window, losing unsaved text.
+/// This menu's Quit closes the window instead, so the page can flush first.
+fn mac_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let sep = PredefinedMenuItem::separator;
+    Menu::with_items(app, &[
+        &Submenu::with_items(app, "Orbis", true, &[
+            &PredefinedMenuItem::about(app, None, None)?,
+            &sep(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &sep(app)?,
+            &MenuItem::with_id(app, "quit", "Quit Orbis", true, Some("CmdOrCtrl+Q"))?,
+        ])?,
+        &Submenu::with_items(app, "Edit", true, &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &sep(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ])?,
+        &Submenu::with_items(app, "Window", true, &[
+            &PredefinedMenuItem::minimize(app, None)?,
+            &PredefinedMenuItem::fullscreen(app, None)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ])?,
+    ])
+}
+
+fn open(handle: &AppHandle, root: &Path) -> Result<Folder> {
+    let events = handle.clone();
+    Folder::open(root, move |paths| changed(&events, paths))
+}
+
+/// Indexing carries on behind the window.
+fn sync_behind(handle: &AppHandle, f: Arc<Folder>) {
+    let handle = handle.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = f.ix.sync() {
+            eprintln!("orbis: initial sync: {e:#}");
+        }
+        changed(&handle, Vec::new());
+    });
+}
+
+/// Opens the folder, then the window. `flag` is -root.
+fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
+    let recents = handle.path().app_config_dir()?.join("folders.json");
+    let env = std::env::var_os("ORBIS_ROOT").filter(|r| !r.is_empty()).map(PathBuf::from);
+    let asked = flag.is_some() || env.is_some();
+    let default = crate::default_root();
+    let root = folders::start_root(flag, env, folders::load(&recents).into_iter().next(), default.clone());
+    let folder = match open(handle, &root) {
+        Ok(f) => f,
+        // A remembered folder that stopped working must not keep the app from starting.
+        Err(e) if !asked && root != default => {
+            eprintln!("orbis: {}: {e:#}", root.display());
+            open(handle, &default)?
+        }
+        Err(e) => return Err(e),
+    };
+    let folder = Arc::new(folder);
+    if let Err(e) = folders::remember(&recents, &folder.ix.v.root) {
+        eprintln!("orbis: {e:#}");
+    }
+    handle.manage(App { current: RwLock::new(folder.clone()), mem: Memory::from_env(), recents });
+
+    let window = WebviewWindowBuilder::new(handle, "main", WebviewUrl::App("index.html".into()))
+        .title("Orbis")
+        .inner_size(1320.0, 840.0)
+        .min_inner_size(720.0, 480.0)
+        .background_color(tauri::window::Color(23, 18, 43, 255))
+        .on_navigation(may_navigate)
+        .on_new_window(|_, _| NewWindowResponse::Deny);
+    // The page draws its own title bar on Windows and macOS. Dropped files arrive as
+    // Tauri drag-drop events, which give the paths `import_paths` takes.
+    #[cfg(windows)]
+    let window = window.decorations(false).shadow(true);
+    #[cfg(target_os = "macos")]
+    let window = window.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+    window.build()?;
+
+    sync_behind(handle, folder);
+    Ok(())
+}
+
+fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
+    tauri::generate_handler![
+        folder_info, open_folder, reveal, folders, set_title, create_folder, rename, import_paths, version_content, agent_changes,
+        keep_change, undo_change,
+        root, cards, search, open_doc, save_content, save_card, create, trash, import_files, neighbors,
+        graph, history, restore, open_external, agent_command, export_zip, import_zip, memory_mode, memory_context,
+        recall, set_fullscreen
+    ]
+}
+
+pub fn run(root: Option<PathBuf>) -> tauri::Result<()> {
+    let commands = commands();
+    let mut builder = tauri::Builder::default();
+    if cfg!(target_os = "macos") {
+        builder = builder.menu(mac_menu).on_menu_event(|app, event| {
+            if event.id() == "quit" {
+                match app.get_webview_window("main") {
+                    Some(w) => drop(w.close()),
+                    None => app.exit(0),
+                }
+            }
+        });
+    }
+    builder
+        .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol("vault", |ctx, request, responder| {
+            let vault = ctx.app_handle().try_state::<App>().map(|a| a.folder().ix.v.clone());
+            let ours = ctx.webview_label() == "main";
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(match vault.filter(|_| ours) {
+                    Some(v) => crate::files::serve(&v, &request, app_origin()),
+                    None => tauri::http::Response::builder().status(404).body(Vec::new()).unwrap_or_default(),
+                });
+            });
+        })
+        .invoke_handler(move |invoke| {
+            if !trusted(&invoke.message) {
+                eprintln!("orbis: refused {:?} from outside the app", invoke.message.command());
+                invoke.resolver.reject("forbidden");
+                return true;
+            }
+            commands(invoke)
+        })
+        .setup(move |app| {
+            if let Err(e) = start(app.handle(), root) {
+                // No window yet: say why, then quit.
+                let handle = app.handle().clone();
+                app.dialog()
+                    .message(format!("{e:#}"))
+                    .title("Orbis can't open your vault")
+                    .kind(MessageDialogKind::Error)
+                    .show(move |_| handle.exit(1));
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        let saves = Saves::default();
+        std::fs::write(v.root.join("notes/a.md"), "one").unwrap();
+        let first = doc(&v, "notes/a.md").unwrap().revision;
+        let second = save(&v, &saves, "notes/a.md", "two", &first).unwrap();
+        let stale = save(&v, &saves, "notes/a.md", "lost", &first).unwrap_err().to_string();
+        assert!(stale.starts_with("CONFLICT"), "{stale}");
+        assert_eq!(v.read_raw("notes/a.md").unwrap(), b"two");
+        save(&v, &saves, "notes/a.md", "three", &second).unwrap();
+        assert_eq!(v.history("notes/a.md").unwrap().len(), 1, "one snapshot per interval");
+        // "Keep mine" over an agent's edit must leave the agent's version in history.
+        std::fs::write(v.root.join("notes/a.md"), "agent").unwrap();
+        let theirs = doc(&v, "notes/a.md").unwrap().revision;
+        let second = save(&v, &saves, "notes/a.md", "mine", &theirs).unwrap();
+        let history = v.history("notes/a.md").unwrap();
+        assert_eq!(history.len(), 2);
+        v.restore("notes/a.md", &history[0]).unwrap();
+        assert_eq!(v.read_raw("notes/a.md").unwrap(), b"agent");
+        std::fs::write(v.root.join("notes/a.md"), "mine").unwrap();
+        std::fs::remove_file(v.root.join("notes/a.md")).unwrap();
+        let gone = save(&v, &saves, "notes/a.md", "back", &second).unwrap_err().to_string();
+        assert!(gone.starts_with("CONFLICT"), "{gone}");
+    }
+
+    #[test]
+    fn urls() {
+        let url = |s: &str| Url::parse(s).unwrap();
+        assert!(is_app_url(&url(app_origin())));
+        for bad in ["http://vault.localhost/a.html", "vault://localhost/a.html", "https://example.com/", "null:"] {
+            assert!(!is_app_url(&url(bad)), "{bad}");
+        }
+        assert!(is_web("https://x.dev/a"));
+        for bad in ["file:///etc/passwd", "javascript:alert(1)", "HTTPx://a", "calc", "vault://localhost/a"] {
+            assert!(!is_web(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn creates() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        assert_eq!(new_file(&v, "note", "Hello World", None).unwrap(), "notes/hello-world.md");
+        assert_eq!(new_file(&v, "note", " ", None).unwrap(), "notes/untitled.md");
+        assert_eq!(new_file(&v, "note", "", None).unwrap(), "notes/untitled-2.md");
+        assert_eq!(v.read_raw("notes/untitled.md").unwrap(), b"# ");
+        assert!(new_file(&v, "pdf", "x", None).is_err());
+        assert!(new_file(&v, "nope", "x", None).is_err());
+        assert_eq!(new_file(&v, "note", "In", Some("work/q1")).unwrap(), "work/q1/in.md");
+        assert_eq!(new_file(&v, "note", "In", Some("work/q1")).unwrap(), "work/q1/in-2.md");
+        assert_eq!(new_file(&v, "page", "Top", Some("")).unwrap(), "top.html");
+        for bad in ["../out", ".orbis", "a/.b"] {
+            assert!(new_file(&v, "note", "x", Some(bad)).is_err(), "{bad}");
+        }
+        assert!(v.read_raw("work/q1/in.md").unwrap().ends_with(b"# In\n\n"));
+    }
+
+    #[test]
+    fn imports_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("a.md"), "mine").unwrap();
+        let f = Folder::open(dir.path(), |_| {}).unwrap();
+        let src = outside.path().join("a.md");
+        let (added, status) = import_all(&f, &[src.clone(), outside.path().into(), "a.md".into(), src]);
+        assert_eq!(added, ["notes/a.md", "notes/a-2.md"]);
+        assert!(status.unwrap_err().contains("not folders"));
+        assert!(revealable(&f.ix.v, "notes/a.md").is_ok());
+        for bad in ["..", "../x", "notes/none.md", ".orbis"] {
+            assert!(revealable(&f.ix.v, bad).is_err(), "{bad}");
+        }
+        assert!(recent(&dir.path().join("none.json"), "/etc").is_err());
+    }
+}

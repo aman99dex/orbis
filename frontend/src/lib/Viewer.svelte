@@ -1,58 +1,167 @@
-<script lang="ts">
-  import type { main } from '../../wailsjs/go/models'
-  import { render, stripFrontmatter, resolvePath, vaultURL, fixRefs } from './md'
+<script module lang="ts">
+  // Where to scroll once a followed link's note is on screen; outlives this component.
+  let pending: { from: string; path: string | null; hash: string } | null = null
+</script>
 
-  let { doc, onopen, onwiki, onexternal }: {
-    doc: main.Doc; onopen: (p: string) => void; onwiki: (name: string) => void; onexternal: (url: string) => void
+<script lang="ts">
+  import { tick } from 'svelte'
+  import * as api from './api'
+  import { stripFrontmatter, resolvePath } from './md'
+  import { bodyOffset, slug, toggleTask } from './changes'
+  import Changes from './Changes.svelte'
+
+  let { doc, onopen, onwiki, onexternal, onchange }: {
+    doc: api.Doc; onopen: (p: string) => void; onwiki: (name: string) => void; onexternal: (url: string) => void
+    onchange?: (write: () => Promise<unknown>) => Promise<unknown>
   } = $props()
+
+  // Ticking a box rewrites the file before App has reloaded it: show that copy until it does.
+  let local = $state.raw<{ of: api.Doc; rev: string; content: string; revision: string } | null>(null)
+  const shown = $derived(local && local.of === doc && local.rev === doc.revision
+    ? { ...doc, content: local.content, revision: local.revision } : doc)
 
   const path = $derived(doc.card.path)
   const ext = $derived(path.split('.').pop()!.toLowerCase())
   const kind = $derived(
-    ['md', 'markdown'].includes(ext) ? 'md'
-    : ['html', 'htm'].includes(ext) ? 'html'
+    ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif'].includes(ext) ? 'image'
     : ext === 'pdf' ? 'pdf'
-    : ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif'].includes(ext) ? 'image'
-    : doc.text ? 'text' : 'binary')
-  const html = $derived(kind === 'md' ? render(stripFrontmatter(doc.content)) : '')
+    : ['html', 'htm'].includes(ext) ? 'html'
+    : !doc.text ? 'binary'
+    : ['md', 'markdown'].includes(ext) ? 'md' : 'text')
+  const body = $derived(kind === 'md' ? stripFrontmatter(shown.content) : '')
 
-  let prose = $state<HTMLElement>()
-  $effect(() => { void html; if (prose) fixRefs(prose, path) })
+  // WebKitGTK has no PDF viewer of its own.
+  const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)
+  const files = /Win/.test(navigator.userAgent) ? 'File Explorer' : /Mac/.test(navigator.userAgent) ? 'Finder' : 'files'
+
+  let root = $state<HTMLElement>()
+  let error = $state('')
+
+  function jumpTo(hash: string) {
+    const find = (id: string) => root?.querySelector(`[id="h-${CSS.escape(id)}"]`)
+    let h = hash
+    try { h = decodeURIComponent(hash) } catch {}
+    ;(find(h) ?? find(slug(h)))?.scrollIntoView({ block: 'start' })
+  }
+  let last = ''
+  $effect(() => {
+    if (path === last) return
+    const p = path
+    last = p
+    error = ''
+    tick().then(() => {
+      const go = pending && pending.from !== p && (pending.path === null || pending.path === p) ? pending.hash : ''
+      pending = null
+      if (go) jumpTo(go)
+      else root?.scrollIntoView({ block: 'start' })
+    })
+  })
+
+  async function tickBox(box: HTMLInputElement) {
+    const on = box.checked, d = shown, of = doc, rev = doc.revision
+    const next = toggleTask(d.content, bodyOffset(d.content) + Number(box.dataset.line), on)
+    if (next === null) { box.checked = !on; return }
+    error = ''
+    try {
+      const revision = await api.saveContent(path, next, d.revision)
+      local = { of, rev, content: next, revision }
+      // The block is drawn again, so hand the keyboard back to the new box.
+      await tick()
+      if (!box.isConnected) root?.querySelector<HTMLElement>(`input[data-line="${box.dataset.line}"]`)?.focus({ preventScroll: true })
+    } catch (e) {
+      box.checked = !on
+      if (!String(e).startsWith('CONFLICT')) { error = String(e); return }
+      error = 'This note changed on disk, so it was reloaded. Tick the box again.'
+      const fresh = await api.openDoc(path)
+      local = { of, rev, content: fresh.content, revision: fresh.revision }
+    }
+  }
+  let saving: Promise<unknown> = Promise.resolve()
+
+  async function copy(button: HTMLElement) {
+    try {
+      await navigator.clipboard.writeText(button.nextElementSibling!.textContent ?? '')
+      button.textContent = 'Copied'
+    } catch { button.textContent = 'Could not copy' }
+    setTimeout(() => (button.textContent = 'Copy'), 1500)
+  }
 
   function click(e: MouseEvent) {
-    const a = (e.target as HTMLElement).closest('a')
+    const t = e.target as HTMLElement
+    // One write at a time, so a second tick is made against the first one's revision.
+    if (t instanceof HTMLInputElement && t.dataset.line !== undefined) { saving = saving.then(() => tickBox(t)); return }
+    if (t.classList.contains('copy')) { copy(t); return }
+    const a = t.closest('a')
     if (!a) return
     e.preventDefault()
     const href = a.getAttribute('href') || ''
-    if (href.startsWith('orbis-wiki:')) onwiki(decodeURIComponent(href.slice(11)))
-    else if (/^https?:/i.test(href)) onexternal(href)
-    else { const p = resolvePath(path, href); if (p) onopen(p) }
+    const [target, hash = ''] = href.split(/#(.*)/)
+    if (/^https?:/i.test(href)) onexternal(href)
+    else if (href.startsWith('#')) jumpTo(hash)
+    else if (target.startsWith('orbis-wiki:')) {
+      pending = hash ? { from: path, path: null, hash } : null
+      onwiki(decodeURIComponent(target.slice(11)))
+    } else {
+      const p = resolvePath(path, href)
+      if (!p) return
+      if (p === path) { jumpTo(hash); return }
+      pending = hash ? { from: path, path: p, hash } : null
+      onopen(p)
+    }
   }
 </script>
 
 {#if kind === 'md'}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-  <article class="prose" bind:this={prose} onclick={click}>{@html html}</article>
-{:else if kind === 'html'}
-  <iframe class="fill" title={doc.card.title} src={vaultURL(path)} sandbox="allow-scripts allow-popups allow-forms allow-modals"></iframe>
-{:else if kind === 'pdf'}
-  <iframe class="fill" title={doc.card.title} src={vaultURL(path)}></iframe>
-{:else if kind === 'image'}
-  <div class="img"><img src={vaultURL(path)} alt={doc.card.summary || doc.card.title} /></div>
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="reader" bind:this={root} onclick={click}>
+    {#if error}<p class="note" role="alert">{error}</p>{/if}
+    <Changes doc={shown} {body} {onchange} />
+  </div>
 {:else if kind === 'text'}
-  <pre class="text">{doc.content}</pre>
+  <div bind:this={root}>
+    <Changes {doc} {onchange} />
+    <pre class="text">{doc.content}</pre>
+  </div>
 {:else}
-  <div class="bin">
-    <p>Orbis can't show this kind of file yet. It's stored at</p>
-    <pre>{path}</pre>
+  <div class="column" bind:this={root}>
+    <Changes {doc} {onchange} />
+    <div class="frame">
+      <!-- the URL doesn't change with the file, so a new revision has to remount to reload it -->
+      {#key doc.revision}
+        {#if kind === 'html'}
+          <iframe title={doc.card.title} src={api.vaultURL(path)} sandbox="allow-scripts allow-popups allow-forms allow-modals"></iframe>
+        {:else if kind === 'image'}
+          <div class="img"><img src={api.vaultURL(path)} alt={doc.card.summary || doc.card.title} /></div>
+        {:else if kind === 'pdf' && linux}
+          {#await import('./Pdf.svelte') then pdf}<pdf.default url={api.vaultURL(path)} />{/await}
+        {:else if kind === 'pdf'}
+          <iframe title={doc.card.title} src={api.vaultURL(path)}></iframe>
+        {:else}
+          <div class="other">
+            <h2>Orbis can't show this file here</h2>
+            <p>{['md', 'markdown', 'txt'].includes(ext) ? 'It is too large to open in the app.' : 'Open it from your computer with the app you normally use.'}</p>
+            <p class="path">{path}</p>
+            <button class="primary" onclick={() => api.reveal(path).catch((e) => (error = String(e)))}>Show in {files}</button>
+            {#if error}<p role="alert">{error}</p>{/if}
+          </div>
+        {/if}
+      {/key}
+    </div>
   </div>
 {/if}
 
 <style>
-  .fill { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
-  .img { display: grid; place-items: center; min-height: 100%; padding: var(--s5); }
-  .img img { max-width: 100%; max-height: calc(100vh - 120px); object-fit: contain; }
-  .text { margin: 0; padding: var(--s5); font: 13px/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; }
-  .bin { padding: var(--s6); color: var(--ink-2); }
-  .bin pre { font: 12px var(--mono); }
+  .reader { min-height: 100%; }
+  .note { margin: 0; padding: 8px 16px; font-size: 15px; background: var(--agent-soft); }
+  .column { position: absolute; inset: 0; display: flex; flex-direction: column; }
+  .frame { flex: 1; min-height: 0; position: relative; }
+  iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+  .img, .other { position: absolute; inset: 0; overflow: auto; display: flex; padding: 24px; }
+  .img img { margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
+  .other { flex-direction: column; align-items: center; text-align: center; gap: 8px; }
+  .other h2 { margin: auto 0 0; font-size: 24px; font-weight: 800; }
+  .other p { margin: 0; color: var(--ink-2); }
+  .other .path { font: 13px var(--mono); overflow-wrap: anywhere; max-width: 100%; }
+  .other button { margin: 8px 0 auto; padding: 8px 18px; }
+  .text { max-width: 860px; margin: 0 auto; padding: 18px 32px 90px; font: 14px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

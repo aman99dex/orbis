@@ -1,56 +1,70 @@
 import MarkdownIt from 'markdown-it'
+import { cards, vaultURL } from './api'
+import { anchors, findFile, markBlocks, resolvePath, splitSlides, stripFrontmatter, tasks, wikilinks, type Block, type Hunk } from './changes'
+
+export { resolvePath, stripFrontmatter }
 
 // html:false — agent-written Markdown must never run script in the app window.
-const md = new MarkdownIt({ html: false, linkify: true, typographer: true })
+const md = new MarkdownIt({ html: false, linkify: true, typographer: true }).use(tasks).use(anchors).use(wikilinks)
 
-export function stripFrontmatter(s: string): string {
-  const m = s.replace(/^﻿/, '').match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/)
-  return m ? s.slice(m[0].length) : s
-}
-
-// [[name]] / [[name|label]] → links the viewer resolves by filename.
-function wikify(s: string): string {
-  return s.replace(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]/g, (_, name, label) =>
-    `[${(label || name).trim()}](orbis-wiki:${encodeURIComponent(name.trim())})`)
+// Wide tables and code scroll inside themselves; code gets a copy button.
+md.renderer.rules.table_open = () => '<div class="table"><table>'
+md.renderer.rules.table_close = () => '</table></div>'
+for (const name of ['fence', 'code_block']) {
+  const plain = md.renderer.rules[name]!
+  md.renderer.rules[name] = (...args) => `<div class="code"><button class="copy" type="button">Copy</button>${plain(...args)}</div>`
 }
 
 md.validateLink = (url) => !/^(javascript|vbscript|file):/i.test(url.trim())
 
 export function render(body: string): string {
-  return md.render(wikify(body))
+  return md.render(body)
 }
 
-/** Split Markdown into slides on lines that are exactly `---`; a note without
- *  any is split before each `#`/`##` heading instead, so every note presents. */
-export function slides(body: string): string[] {
-  const text = stripFrontmatter(body)
-  let parts = text.split(/\r?\n---[ \t]*\r?\n/)
-  if (parts.length === 1) parts = text.split(/\r?\n(?=#{1,2}\s)/)
-  return parts.map((s) => s.trim()).filter(Boolean).map(render)
-}
+export type Part = { edited: boolean; items: { removed: string; html: string }[] }
 
-/** Resolve a link found in `from` to a vault path, or null if it leaves the vault. */
-export function resolvePath(from: string, href: string): string | null {
-  if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('#')) return null
-  href = decodeURIComponent(href.split('#')[0].split('?')[0])
-  if (!href) return null
-  const parts = href.startsWith('/') ? [] : from.split('/').slice(0, -1)
-  for (const seg of href.split('/')) {
-    if (seg === '' || seg === '.') continue
-    if (seg === '..') { if (!parts.length) return null; parts.pop() } else parts.push(seg)
+/** The body as top-level blocks, with the ones `hunks` touched grouped into edited parts. */
+export function renderMarked(body: string, hunks: Hunk[]): { parts: Part[]; tail: string } {
+  const env = {}
+  const tokens = md.parse(body, env)
+  const groups: (typeof tokens)[] = []
+  let depth = 0
+  for (const t of tokens) {
+    if (!depth) groups.push([])
+    groups[groups.length - 1].push(t)
+    depth += t.nesting
   }
-  return parts.join('/') || null
+  const ranges = groups.map((g): [number, number] => g[0].map ?? [0, 0])
+  const { blocks, tail } = markBlocks(ranges, hunks, body.split(/\r?\n/))
+  const parts: Part[] = []
+  groups.forEach((g, i) => {
+    const b: Block = blocks[i]
+    let part = parts[parts.length - 1]
+    if (!part || part.edited !== b.changed) parts.push((part = { edited: b.changed, items: [] }))
+    part.items.push({ removed: b.removed, html: md.renderer.render(g, md.options, env) })
+  })
+  return { parts, tail }
 }
 
-/** Point relative <img> srcs inside `el` at the vault and mark wikilinks. */
+/** One rendered page per slide; see splitSlides. */
+export function slides(body: string): string[] {
+  return splitSlides(stripFrontmatter(body)).map(render)
+}
+
+/** Point relative and `![[embedded]]` images inside `el` at the vault and mark wikilinks. */
 export function fixRefs(el: HTMLElement, from: string) {
-  for (const img of el.querySelectorAll('img')) {
+  const embeds = [...el.querySelectorAll<HTMLImageElement>('img[data-embed]')]
+  for (const img of el.querySelectorAll<HTMLImageElement>('img:not([data-embed])')) {
     const p = resolvePath(from, img.getAttribute('src') || '')
     if (p) img.src = vaultURL(p)
   }
+  if (embeds.length) cards().then((files) => {
+    for (const img of embeds) {
+      const p = findFile(files, from, img.dataset.embed!)
+      if (p) img.src = vaultURL(p)
+    }
+  })
   for (const a of el.querySelectorAll('a')) {
     if (a.getAttribute('href')?.startsWith('orbis-wiki:')) a.classList.add('wiki')
   }
 }
-
-export const vaultURL =(rel: string) => '/vault/' + rel.split('/').map(encodeURIComponent).join('/')

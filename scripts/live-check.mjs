@@ -1,0 +1,233 @@
+// Drives the real Windows app (WebView2 over DevTools) with real clicks, keys and wheel, next to a
+// real MCP client, and checks the files on disk. Everything happens in temporary folders.
+//
+//   npx tauri build --debug --no-bundle --config '{"identifier":"dev.orbis.test"}'
+//   node scripts/live-check.mjs path/to/orbis.exe [screenshot-prefix]
+//
+// The test identifier keeps the real app's settings out of it.
+import { spawn } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+const [exe, out = join(tmpdir(), 'orbis-live')] = process.argv.slice(2)
+const PORT = 9300 + (process.pid % 600)
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+let fails = 0
+const check = (name, ok, extra = '') => { if (!ok) fails++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${extra !== '' ? `  (${extra})` : ''}`) }
+async function until(f, ms = 5000) {
+  for (const end = Date.now() + ms; ;) {
+    try { const v = await f(); if (v) return v } catch {}
+    if (Date.now() > end) return false
+    await sleep(80)
+  }
+}
+
+// An Obsidian-like folder and a second, standard one.
+const base = mkdtempSync(join(tmpdir(), 'orbis-live-'))
+const A = join(base, 'My Vault'), B = join(base, 'Second')
+for (const d of ['Daily', 'Projects/Deep', '.obsidian']) mkdirSync(join(A, d), { recursive: true })
+mkdirSync(B)
+const long = Array.from({ length: 200 }, (_, i) => `## Part ${i}\n\nSome text for part ${i}.\n`).join('\n')
+const odd = 'नोट #1 100% (é) & más.md'
+writeFileSync(join(A, 'Home.md'), '# Home\n\nSee [[Long]] and [page](Projects/page.html).\n\n- [ ] first task\n- [x] done\n')
+writeFileSync(join(A, 'Daily/Long.md'), `# Long\n\n${long}\nTHE-END\n`)
+writeFileSync(join(A, 'Daily', odd), '# Odd name\r\n\r\nWindows line ends.\r\n')
+writeFileSync(join(A, 'Projects/style.css'), 'h1 { color: rgb(1, 2, 3) }')
+writeFileSync(join(A, 'Projects/page.html'), `<!doctype html><link rel=stylesheet href=style.css><h1>Page</h1><div style="height:4000px">tall</div><p id=end>end</p>`)
+writeFileSync(join(A, 'Projects/Deep/locked.md'), '# Locked\n\nbody\n')
+for (let i = 0; i < 150; i++) writeFileSync(join(A, `Daily/day-${String(i).padStart(3, '0')}.md`), `# Day ${i}\n`)
+const disk = (p, root = A) => readFileSync(join(root, p), 'utf8')
+
+let app, ws, send, errors
+async function start(args) {
+  app = spawn(exe, args, { env: { ...process.env, ORBIS_ROOT: '', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT} --remote-allow-origins=*` }, stdio: ['ignore', 'ignore', 'inherit'] })
+  app.done = new Promise((r) => app.on('exit', (code) => { app.code = code; r(code) }))
+  const page = await until(async () => (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((t) => t.type === 'page' && t.url.includes('tauri.localhost')), 20000)
+  if (!page) throw new Error('the window did not open')
+  ws = new WebSocket(page.webSocketDebuggerUrl)
+  await new Promise((r) => ws.addEventListener('open', r))
+  const pending = new Map(); let id = 0; errors = []
+  ws.addEventListener('message', (m) => {
+    const d = JSON.parse(m.data)
+    if (d.method === 'Runtime.exceptionThrown') errors.push(d.params.exceptionDetails.exception?.description ?? d.params.exceptionDetails.text)
+    if (d.method === 'Runtime.executionContextCreated') contexts.push(d.params.context)
+    pending.get(d.id)?.(d); pending.delete(d.id)
+  })
+  send = (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })) })
+  await send('Runtime.enable'); await send('Page.enable')
+  await until(() => js(`return document.querySelectorAll('[role=treeitem]').length > 0`), 10000)
+}
+const contexts = []
+async function js(body) {
+  const r = await send('Runtime.evaluate', { expression: `(async () => { ${body} })()`, awaitPromise: true, returnByValue: true })
+  if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description)
+  return r.result?.result?.value
+}
+const shot = async (n) => writeFileSync(`${out}-${n}.png`, Buffer.from((await send('Page.captureScreenshot')).result.data, 'base64'))
+const mouse = (type, x, y, o = {}) => send('Input.dispatchMouseEvent', { type, x, y, ...o })
+async function click(expr, o = {}) {
+  const p = await until(() => js(`const e = ${expr}; if (!e) return; e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); return r.width && [r.x + r.width / 2, r.y + r.height / 2]`))
+  if (!p) throw new Error(`nothing to click: ${expr}`)
+  await mouse('mouseMoved', ...p)
+  for (const t of ['mousePressed', 'mouseReleased']) await mouse(t, ...p, { button: 'left', clickCount: 1, ...o })
+}
+const btn = (t, where = 'document') => `[...${where}.querySelectorAll('button,[role=menuitem]')].find(b => b.textContent.trim().startsWith(${JSON.stringify(t)}))`
+const type = (text) => send('Input.insertText', { text })
+async function key(k, code, modifiers = 0, vk = k.toUpperCase().charCodeAt(0)) {
+  for (const t of ['rawKeyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type: t, key: k, code, modifiers, windowsVirtualKeyCode: vk })
+}
+const wheel = async (sel, dy, n) => {
+  const p = await js(`const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`)
+  for (let i = 0; i < n; i++) { await mouse('mouseWheel', ...p, { deltaX: 0, deltaY: dy }); await sleep(20) }
+  await sleep(400)
+}
+async function jump(q) { // Ctrl+K, type, Enter
+  const open = () => js(`return document.activeElement?.tagName === 'INPUT' && !!document.querySelector('dialog[open], [role=dialog]')`)
+  if (await open()) throw new Error('the palette was already open')
+  await key('k', 'KeyK', 2)
+  if (!(await until(open))) throw new Error('Ctrl+K did not open the palette')
+  await type(q); await sleep(500)
+  await key('Enter', 'Enter', 0, 13)
+}
+const crumb = (p) => until(() => js(`return document.querySelector('.crumb')?.dataset.path === ${JSON.stringify(p)}`))
+const text = () => js(`return document.querySelector('.stage').innerText`)
+
+// A real agent: the same program as an MCP server.
+async function agent(root) {
+  const p = spawn(exe, ['mcp', '-root', root], { stdio: ['pipe', 'pipe', 'inherit'] })
+  let buf = '', id = 0; const pending = new Map()
+  p.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); pending.get(m.id)?.(m) } })
+  const rpc = (method, params) => new Promise((r) => { pending.set(++id, r); p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n') })
+  await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '1' } })
+  p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+  return { stop: () => p.stdin.end(), call: async (name, args) => { const r = await rpc('tools/call', { name, arguments: args }); if (r.error || r.result.isError) throw new Error(JSON.stringify(r)); return r.result.content[0].text } }
+}
+
+const dog = setTimeout(() => { console.log('FAIL  timed out'); app?.kill(); process.exit(1) }, 150_000)
+let mcp
+const part = async (name, f) => { try { await f() } catch (e) { check(name, false, e.message); await shot('failed').catch(() => {}) } }
+try {
+  await start(['-root', B]); await key('w', 'KeyW', 2) // first run in an empty folder
+  check('an empty folder gets the standard layout', existsSync(join(B, 'notes')))
+  await shot('empty'); await click(`document.querySelector('[aria-label="Close window"]')`); await Promise.race([app.done, sleep(5000)])
+  check('the close button ends the app', app.code === 0, app.code)
+
+  await start(['-root', A])
+  check('an existing folder is not rearranged', readdirSync(A).sort().join() === '.obsidian,.orbis,Daily,Home.md,Projects', readdirSync(A).join())
+  await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Home')`), 10000)
+  await shot('vault')
+
+  await part('create a note', async () => {
+    await click(btn('New')); await click(btn('Note', `document.querySelector('[role=menu]')`))
+    await until(() => js(`return !!document.querySelector('.cm-content')`)); await sleep(300)
+    await shot('new-note')
+    await type('My first plan'); await key('End', 'End', 2, 35); await key('Enter', 'Enter', 0, 13); await type('Hello from a real keyboard ✓ नमस्ते')
+    const made = await until(() => readdirSync(A, { recursive: true }).find((f) => f.endsWith('.md') && !f.startsWith('.') && disk(f).includes('real keyboard ✓ नमस्ते')))
+    check('a new note is on disk with what was typed', !!made && disk(made).startsWith('# My first plan\n'), made)
+    check('its title follows the heading', await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('My first plan')`)))
+    await key('e', 'KeyE', 2); await jump('Home')
+    check('leaving it names the file after its title', await until(() => existsSync(join(A, 'My first plan.md')) && !existsSync(join(A, made))))
+  })
+
+  await part('read', async () => {
+    check('Ctrl+K opens a file', await crumb('Home.md'))
+    await click(`document.querySelector('.stage input[type=checkbox]')`)
+    check('ticking a task writes that line', await until(() => disk('Home.md').includes('- [x] first task')))
+    await click(`[...document.querySelectorAll('.stage a')].find(a => a.textContent === 'Long')`)
+    check('a [[link]] opens', await crumb('Daily/Long.md'))
+    await until(() => js(`return document.querySelector('.stage').innerText.includes('THE-END')`))
+    await wheel('.stage', 4000, 25)
+    check('the wheel reaches the end of a long note', await js(`const s = window.getSelection(); const w = document.createTreeWalker(document.querySelector('.stage'), 4); let n; while ((n = w.nextNode())) if (n.data.includes('THE-END')) { const r = document.createRange(); r.selectNode(n); const b = r.getBoundingClientRect(); return b.top > 0 && b.bottom < innerHeight }`))
+    await wheel('[role=tree]', 3000, 10)
+    check('the wheel reaches the end of the file tree', await js(`const e = [document.querySelector('[role=tree]'), ...document.querySelectorAll('[role=tree] *'), document.querySelector('[role=tree]').parentElement].find(e => e.scrollHeight > e.clientHeight + 4 && getComputedStyle(e).overflowY !== 'visible'); return e && e.scrollTop + e.clientHeight >= e.scrollHeight - 2`))
+    await jump('Odd name'); check('a file with an awkward name opens', await crumb(`Daily/${odd}`))
+  })
+
+  await part('html', async () => {
+    await jump('page'); await crumb('Projects/page.html'); await sleep(800)
+    const ctx = () => contexts.filter((c) => c.origin === '://' || c.origin.includes('vault') || c.origin === 'null').pop()
+    await wheel('.stage iframe', 3000, 5)
+    await shot('html')
+    const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()
+    const frame = targets.find((t) => t.type === 'iframe' && t.url.includes('vault'))
+    let r
+    const code = `JSON.stringify([getComputedStyle(document.querySelector('h1')).color, scrollY + innerHeight >= document.documentElement.scrollHeight - 2])`
+    if (frame) {
+      const f = new WebSocket(frame.webSocketDebuggerUrl); await new Promise((r) => f.addEventListener('open', r))
+      r = await new Promise((r) => { f.addEventListener('message', (m) => r(JSON.parse(m.data))); f.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: code } })) }); f.close()
+    } else r = await send('Runtime.evaluate', { expression: code, contextId: ctx()?.id })
+    check('an HTML page loads its stylesheet and scrolls to its end', r?.result?.result?.value === '["rgb(1, 2, 3)",true]', JSON.stringify(r?.result?.result?.value ?? r))
+  })
+
+  mcp = await agent(A)
+  await part('agent', async () => {
+    await jump('Home'); await crumb('Home.md')
+    const before = disk('Home.md')
+    await mcp.call('orbis_append', { path: 'Home.md', content: '\nWritten by the agent.\n' })
+    check('an agent edit appears in the open note with its name', await until(async () => /Claude Code (added|changed)/.test(await text()) && (await text()).includes('Written by the agent')))
+    await shot('agent')
+    await click(btn('Undo', `document.querySelector('.stage')`))
+    check('Undo puts the note back exactly', await until(() => disk('Home.md') === before), JSON.stringify(disk('Home.md').slice(-60)))
+    await key('e', 'KeyE', 2); await until(() => js(`return !!document.querySelector('.cm-content')`))
+    await click(`document.querySelector('.cm-content .cm-line:last-child')`); await key('End', 'End', 2, 35)
+    await type('MINE '); await mcp.call('orbis_append', { path: 'Home.md', content: 'THEIRS\n' })
+    await until(() => js(`return !!document.querySelector('.conflict')`), 4000)
+    await sleep(900)
+    const shown = await js(`return !!document.querySelector('.conflict')`)
+    check('typing during an agent edit loses neither side', shown ? disk('Home.md').includes('THEIRS') : /MINE/.test(disk('Home.md')) && /THEIRS/.test(disk('Home.md')), shown ? 'asks which to keep' : 'merged')
+    if (shown) {
+      await shot('conflict'); await click(btn('Keep mine')); await until(() => disk('Home.md').includes('MINE'))
+      const hist = join(A, '.orbis/history/Home.md.versions')
+      check('Keep mine keeps the agent version in history', disk('Home.md').includes('MINE') && readdirSync(hist).some((f) => readFileSync(join(hist, f), 'utf8').includes('THEIRS')))
+    }
+    const made = await mcp.call('orbis_write', { type: 'note', title: 'Agent idea', content: '# Agent idea\n\nhi\n', summary: 'An idea' })
+    check('a note made by an agent shows up by itself', await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Agent idea')`)), made.slice(0, 80))
+  })
+
+  await part('many writers', async () => {
+    writeFileSync(join(A, 'shared.md'), '# Shared\n')
+    const two = await agent(A)
+    await Promise.all([mcp, two].flatMap((a, n) => Array.from({ length: 30 }, (_, i) => a.call('orbis_append', { path: 'shared.md', content: `line-${n}-${i}` }))))
+    two.stop()
+    const lines = new Set(disk('shared.md').match(/line-\d-\d+/g))
+    check('two agents writing one note at once lose nothing', lines.size === 60, `${lines.size} of 60`)
+  })
+
+  await part('locked', async () => {
+    chmodSync(join(A, 'Projects/Deep/locked.md'), 0o444)
+    await jump('Locked'); if (!(await crumb('Projects/Deep/locked.md'))) throw new Error('Locked did not open')
+    if (!(await js(`return !!document.querySelector('.cm-content')`))) await key('e', 'KeyE', 2)
+    await until(() => js(`return !!document.querySelector('.cm-content')`))
+    await click(`document.querySelector('.cm-content .cm-line:last-child')`); await type('TRY'); await sleep(1500)
+    const said = await js(`return document.querySelector('.error')?.innerText`)
+    check('a read-only file says so or saves, never silently fails', !!said || disk('Projects/Deep/locked.md').includes('TRY'), said ?? await js(`return document.activeElement.className + ' | ' + document.querySelector('.stage').innerText.slice(0, 200)`)); await shot('locked')
+    chmodSync(join(A, 'Projects/Deep/locked.md'), 0o666); await type('!'); await sleep(1200)
+    check('and saves once it can', disk('Projects/Deep/locked.md').includes('TRY!'))
+  })
+
+  await part('close', async () => {
+    await jump('Day 3'); await sleep(500)
+    if (!(await js(`return !!document.querySelector('.cm-content')`))) await key('e', 'KeyE', 2)
+    await until(() => js(`return !!document.querySelector('.cm-content')`))
+    const path = await js(`return document.querySelector('.crumb').dataset.path`)
+    await click(`document.querySelector('.cm-content .cm-line:last-child')`); await type('LAST SECOND')
+    await click(`document.querySelector('[aria-label="Close window"]')`); await Promise.race([app.done, sleep(6000)])
+    check('closing right after typing still saves', app.code === 0 && disk(path).includes('LAST SECOND'), `${path}, exit ${app.code}`)
+    check('no errors in the page', errors.length === 0, errors[0] ?? '')
+    await start([])
+    check('it reopens the last folder and document', await crumb(path) && (await js(`return document.body.innerText.includes('My Vault')`)))
+    await click(`[...document.querySelectorAll('button')].find(b => b.textContent.includes('My Vault'))`)
+    await click(btn('Second')); await sleep(2500)
+    check('switching to a recent folder works', await until(() => js(`return document.body.innerText.includes('Second') && !document.querySelector('[role=tree]').innerText.includes('Daily')`)))
+    await shot('switched')
+    await click(btn('New')); await click(btn('Note', `document.querySelector('[role=menu]')`))
+    await until(() => js(`return !!document.querySelector('.cm-content')`)); await sleep(300); await type('SECOND-FOLDER')
+    check('new notes go into the folder now open', await until(() => readdirSync(join(B, 'notes')).some((f) => disk(`notes/${f}`, B).includes('SECOND-FOLDER'))))
+  })
+} catch (e) { check('the run finished', false, e.stack) }
+clearTimeout(dog); mcp?.stop(); app?.kill(); ws?.close()
+await sleep(500)
+try { rmSync(base, { recursive: true, force: true }) } catch {}
+console.log(fails ? `${fails} FAILED` : 'ALL PASS')
+process.exit(fails ? 1 : 0)

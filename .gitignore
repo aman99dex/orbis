@@ -2,9 +2,11 @@ bin/
 *.exe
 *.test
 .orbis/
-frontend/node_modules/
+node_modules/
 frontend/dist/*
 build/bin/
 !frontend/dist/.gitkeep
 frontend/package.json.md5
 claude-docs/
+target/
+target-*/

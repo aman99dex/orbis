@@ -1,0 +1,554 @@
+//! Disposable SQLite cache over the vault: cards, full-text search, and the
+//! edge list behind neighbors/graph. Delete index.db and `sync` rebuilds it.
+
+mod watch;
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use anyhow::{Context as _, Result};
+use orbis_vault::{Card, META_DIR, Vault, is_md, plain_text, split_ext};
+use rusqlite::{Connection, ErrorCode, Row, TransactionBehavior, params, params_from_iter};
+use serde::{Deserialize, Serialize};
+
+pub use watch::WatchGuard;
+
+/// Bump on any schema change: the cache is dropped and rebuilt.
+const SCHEMA_VERSION: i64 = 1;
+
+// edges.raw is what the file says; edges.dst is where it points today. They
+// differ only for wikilinks, which are re-resolved whenever files change.
+// kind: link (dst = path, or "[[name]]" while unresolved) | tag | project | session (dst = hub key)
+const SCHEMA: &str = "
+CREATE TABLE nodes(
+  id INTEGER PRIMARY KEY,
+  path TEXT NOT NULL UNIQUE,
+  stem TEXT NOT NULL,
+  type TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  tags TEXT NOT NULL,
+  project TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  session TEXT NOT NULL,
+  updated INTEGER NOT NULL,
+  mtime INTEGER NOT NULL,
+  size INTEGER NOT NULL
+);
+CREATE INDEX nodes_stem ON nodes(stem);
+CREATE INDEX nodes_updated ON nodes(updated);
+CREATE VIRTUAL TABLE fts USING fts5(title, summary, tags, body, tokenize='porter unicode61');
+CREATE TABLE edges(src TEXT NOT NULL, kind TEXT NOT NULL, raw TEXT NOT NULL, dst TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(src, kind, raw));
+CREATE INDEX edges_dst ON edges(kind, dst);
+CREATE INDEX edges_name ON edges(name);
+";
+
+const CARD_COLS: &str = "n.path, n.type, n.title, n.summary, n.tags, n.project, n.created_by, n.session, n.updated";
+
+/// Hubs bigger than this are skipped when walking neighbors, so a tag on
+/// hundreds of files doesn't make everything a neighbor of everything.
+const MAX_HUB: i64 = 50;
+
+/// Files read per write transaction, so the other process is never locked out for long.
+const BATCH: usize = 500;
+
+pub struct Index {
+    pub v: Vault,
+    // ponytail: one connection per process; WAL + busy_timeout handle the GUI/MCP pair
+    db: Mutex<Connection>,
+}
+
+/// Filters for search/list. Empty means "any".
+#[derive(Debug, Clone, Default)]
+pub struct Query {
+    pub text: String,
+    pub kind: String,
+    pub tag: String,
+    pub project: String,
+    /// 0 or > 100 → 10
+    pub limit: usize,
+}
+
+/// Connects a file to another file (link) or to a hub (tag/project/session).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Edge {
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+}
+
+/// A file or a hub in the graph view.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GNode {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent: bool,
+}
+
+/// What `sync` compares to decide whether a file changed.
+#[derive(Clone, Copy, PartialEq)]
+struct Stamp {
+    mtime: i64,
+    size: i64,
+}
+
+/// A file read and ready to be written to the cache.
+struct Doc {
+    card: Card,
+    text: String,
+    stamp: Stamp,
+}
+
+impl Index {
+    /// Opens (or creates) the cache at <vault>/.orbis/index.db.
+    pub fn open(v: Vault) -> Result<Self> {
+        let db = open_db(&v.root.join(META_DIR).join("index.db"))?;
+        Ok(Self { v, db: Mutex::new(db) })
+    }
+
+    /// Indexes new/changed files, drops deleted ones; returns how many were (re)indexed.
+    pub fn sync(&self) -> Result<usize> {
+        let mut known: HashMap<String, Stamp> = {
+            let db = self.db();
+            let mut st = db.prepare("SELECT path, mtime, size FROM nodes")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, Stamp { mtime: r.get(1)?, size: r.get(2)? })))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut changed = Vec::new();
+        self.v.walk(|rel, meta| {
+            let stamp = self.stamp(&rel, &meta);
+            if known.remove(&rel) != Some(stamp) {
+                changed.push((rel, stamp));
+            }
+            Ok(())
+        })?;
+
+        let mut n = 0;
+        for chunk in changed.chunks(BATCH) {
+            // Read before locking: disk is the slow part.
+            let docs = self.load_all(chunk);
+            n += docs.len();
+            self.write(|db| docs.iter().try_for_each(|d| insert(db, d)))?;
+        }
+        if !changed.is_empty() || !known.is_empty() {
+            self.write(|db| {
+                known.keys().try_for_each(|gone| delete(db, gone))?;
+                resolve_wikilinks(db)
+            })?;
+        }
+        Ok(n)
+    }
+
+    /// (Re)indexes one file now.
+    pub fn put(&self, rel: &str) -> Result<()> {
+        let abs = self.v.resolve(rel)?;
+        let rel = self.v.rel(&abs)?;
+        let meta = fs::metadata(&abs).with_context(|| format!("open {rel}"))?;
+        let doc = self.load(&rel, self.stamp(&rel, &meta))?;
+        self.write(|db| {
+            insert(db, &doc)?;
+            resolve_wikilinks_for(db, &doc.card.path)
+        })
+    }
+
+    pub fn remove(&self, rel: &str) -> Result<()> {
+        self.write(|db| {
+            delete(db, rel)?;
+            resolve_wikilinks_for(db, rel)
+        })
+    }
+
+    /// Drops `rel` and, if it was a folder, everything under it.
+    fn remove_tree(&self, rel: &str) -> Result<Vec<String>> {
+        let mut gone: Vec<String> = Vec::new();
+        self.write(|db| {
+            // '0' is the character after '/'.
+            let mut st = db.prepare_cached("SELECT path FROM nodes WHERE path = ?1 OR (path >= ?1 || '/' AND path < ?1 || '0')")?;
+            gone = st.query_map([rel], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            gone.iter().try_for_each(|p| delete(db, p))?;
+            gone.iter().try_for_each(|p| resolve_wikilinks_for(db, p))
+        })?;
+        Ok(gone)
+    }
+
+    /// Ranks cards by full-text relevance (title > summary > tags > body).
+    /// Empty text falls back to `list` (most recent first).
+    pub fn search(&self, q: &Query) -> Result<Vec<Card>> {
+        let toks = tokens(&q.text);
+        if toks.is_empty() {
+            return self.list(q);
+        }
+        let (filter, args) = filters(q);
+        let sql = format!(
+            "SELECT {CARD_COLS} FROM fts JOIN nodes n ON n.id = fts.rowid
+             WHERE fts MATCH ?{filter} ORDER BY bm25(fts, 10.0, 5.0, 3.0, 1.0) LIMIT {}",
+            limit(q)
+        );
+        let db = self.db();
+        let run = |m: String| cards(&db, &sql, std::iter::once(&m).chain(&args));
+        let out = run(toks.join(" "))?;
+        if !out.is_empty() || toks.len() == 1 {
+            return Ok(out);
+        }
+        run(toks.join(" OR ")) // nothing matched every word: rank by any
+    }
+
+    /// Cards, most recently updated first.
+    pub fn list(&self, q: &Query) -> Result<Vec<Card>> {
+        let (filter, args) = filters(q);
+        let sql = format!("SELECT {CARD_COLS} FROM nodes n WHERE 1=1{filter} ORDER BY n.updated DESC, n.path LIMIT {}", limit(q));
+        cards(&self.db(), &sql, &args)
+    }
+
+    /// Every card, newest first (the sidebar).
+    pub fn all(&self) -> Result<Vec<Card>> {
+        cards(&self.db(), &format!("SELECT {CARD_COLS} FROM nodes n ORDER BY n.updated DESC, n.path"), &[])
+    }
+
+    pub fn card(&self, rel: &str) -> Result<Card> {
+        card(&self.db(), rel)
+    }
+
+    /// Paths of files that link to `rel`.
+    pub fn backlinks(&self, rel: &str) -> Result<Vec<String>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT DISTINCT src FROM edges WHERE kind = 'link' AND dst = ?1 AND src != ?1 ORDER BY src")?;
+        let rows = st.query_map([rel], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Every file, every hub and every edge whose ends exist.
+    pub fn graph(&self) -> Result<(Vec<GNode>, Vec<Edge>)> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT path, title, type, created_by FROM nodes ORDER BY path")?;
+        let rows = st.query_map([], |r| {
+            let by: String = r.get(3)?;
+            Ok(GNode { id: r.get(0)?, label: r.get(1)?, kind: r.get(2)?, agent: !by.is_empty() && by != "human" })
+        })?;
+        let mut nodes = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut st = db.prepare(
+            "SELECT DISTINCT src, CASE kind WHEN 'link' THEN dst ELSE kind || ':' || dst END, kind FROM edges
+             WHERE kind != 'link' OR dst IN (SELECT path FROM nodes)",
+        )?;
+        let edges = st.query_map([], edge)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut hubs = HashSet::new();
+        for e in &edges {
+            if e.kind != "link" && hubs.insert(e.to.as_str()) {
+                let label = e.to.split_once(':').map_or("", |(_, l)| l);
+                nodes.push(GNode { id: e.to.clone(), label: label.into(), kind: e.kind.clone(), agent: false });
+            }
+        }
+        Ok((nodes, edges))
+    }
+
+    /// Walks up to `depth` (1-3) hops from `rel`. A link is one hop in either
+    /// direction, and so is file → shared tag/project/session → file. The
+    /// start card comes first.
+    pub fn neighbors(&self, rel: &str, depth: usize) -> Result<(Vec<Card>, Vec<Edge>)> {
+        let db = self.db();
+        let mut out = vec![card(&db, rel)?];
+        let mut seen = HashSet::from([rel.to_string()]);
+        let mut frontier = vec![rel.to_string()];
+        let (mut edges, mut edge_seen) = (Vec::new(), HashSet::new());
+        for _ in 0..depth.clamp(1, 3) {
+            let mut next = Vec::new();
+            for f in &frontier {
+                for e in adjacent(&db, f)? {
+                    // Hub edges read member → hub, so the other file is `from`.
+                    let other = if e.kind == "link" && e.to != *f { &e.to } else { &e.from };
+                    if seen.insert(other.clone()) {
+                        next.push(other.clone());
+                    }
+                    if edge_seen.insert(e.clone()) {
+                        edges.push(e);
+                    }
+                }
+            }
+            out.extend(next.iter().filter_map(|p| card(&db, p).ok()));
+            frontier = next;
+        }
+        Ok((out, edges))
+    }
+
+    /// Keeps the cache fresh in the background; `on_change` gets each debounced
+    /// batch of paths, or an empty one when a folder changed.
+    pub fn watch(self: &Arc<Self>, on_change: impl Fn(Vec<String>) + Send + 'static) -> Result<WatchGuard> {
+        watch::start(self.clone(), on_change)
+    }
+
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        // A panic elsewhere rolls its transaction back, so the connection is still good.
+        self.db.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Runs `f` in a write transaction.
+    fn write(&self, f: impl FnOnce(&Connection) -> Result<()>) -> Result<()> {
+        let mut db = self.db();
+        // IMMEDIATE: a deferred transaction that upgrades later fails instead of waiting.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        f(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// mtime is the newer of the file and its sidecar card, so editing only the
+    /// card of a PDF still counts as a change.
+    fn stamp(&self, rel: &str, meta: &fs::Metadata) -> Stamp {
+        let nanos = |m: &fs::Metadata| m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i64);
+        let mut mtime = nanos(meta);
+        // Markdown cards live in frontmatter, never a sidecar.
+        if !is_md(rel)
+            && let Ok(side) = fs::metadata(self.v.sidecar_path(rel))
+        {
+            mtime = mtime.max(nanos(&side));
+        }
+        Stamp { mtime, size: meta.len() as i64 }
+    }
+
+    /// Reads files in parallel (first-time opens are slow under antivirus),
+    /// skipping any that fail so one bad file can't stop a sync.
+    fn load_all(&self, files: &[(String, Stamp)]) -> Vec<Doc> {
+        let load = |(rel, stamp): &(String, Stamp)| self.load(rel, *stamp).map_err(|e| eprintln!("orbis: skipped {rel}: {e:#}")).ok();
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        std::thread::scope(|s| {
+            let parts: Vec<_> = files
+                .chunks(files.len().div_ceil(threads).max(1))
+                .map(|part| s.spawn(move || part.iter().filter_map(load).collect::<Vec<_>>()))
+                .collect();
+            // A panic in a reader is a bug; pass it on.
+            parts.into_iter().flat_map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+        })
+    }
+
+    fn load(&self, rel: &str, stamp: Stamp) -> Result<Doc> {
+        let (mut card, body) = self.v.read(rel)?;
+        card.path = rel.to_string();
+        let text = plain_text(rel, &body);
+        Ok(Doc { card, text, stamp })
+    }
+}
+
+fn open_db(path: &Path) -> Result<Connection> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let err = match try_open(path) {
+            Ok(db) => return Ok(db),
+            Err(e) => e,
+        };
+        match err.sqlite_error_code() {
+            // Switching to WAL can report busy without waiting when two processes start at once.
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => std::thread::sleep(Duration::from_millis(25)),
+            // It's only a cache: throw a broken one away. A file the other
+            // process holds open can't be removed on Windows; just try again.
+            _ => {
+                for suffix in ["", "-wal", "-shm"] {
+                    let mut p = path.as_os_str().to_owned();
+                    p.push(suffix);
+                    let _ = fs::remove_file(p);
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        if Instant::now() > deadline {
+            return Err(err).with_context(|| format!("open index {}", path.display()));
+        }
+    }
+}
+
+fn try_open(path: &Path) -> rusqlite::Result<Connection> {
+    let mut db = Connection::open(path)?;
+    db.busy_timeout(Duration::from_secs(10))?;
+    db.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+    db.pragma_update(None, "synchronous", "NORMAL")?;
+    let version = |db: &Connection| db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
+    if version(&db)? != SCHEMA_VERSION {
+        // Checked again under the write lock: the other process may have just rebuilt it.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if version(&tx)? != SCHEMA_VERSION {
+            tx.execute_batch("DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS nodes; DROP TABLE IF EXISTS edges;")?;
+            tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+        tx.commit()?;
+    }
+    let ok: String = db.query_row("PRAGMA quick_check(nodes)", [], |r| r.get(0))?;
+    if ok != "ok" {
+        return Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT), Some(ok)));
+    }
+    Ok(db)
+}
+
+/// Replaces whatever the cache holds for this file.
+fn insert(db: &Connection, d: &Doc) -> Result<()> {
+    let c = &d.card;
+    let rel = c.path.as_str();
+    delete(db, rel)?;
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    db.prepare_cached(
+        "INSERT INTO nodes(path,stem,type,title,summary,tags,project,created_by,session,updated,mtime,size)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+    )?
+    .execute(params![
+        rel,
+        split_ext(name).0.to_lowercase(),
+        c.kind,
+        c.title,
+        c.summary,
+        serde_json::to_string(&c.tags)?,
+        c.project,
+        c.created_by,
+        c.session,
+        c.updated.timestamp(),
+        d.stamp.mtime,
+        d.stamp.size
+    ])?;
+    let id = db.last_insert_rowid();
+    db.prepare_cached("INSERT INTO fts(rowid,title,summary,tags,body) VALUES(?,?,?,?,?)")?.execute(params![
+        id,
+        c.title,
+        c.summary,
+        format!("{} {}", c.tags.join(" "), c.project),
+        d.text
+    ])?;
+    let mut st = db.prepare_cached("INSERT OR IGNORE INTO edges(src,kind,raw,dst,name) VALUES(?1,?2,?3,?3,?4)")?;
+    let mut add = |kind: &str, dst: &str| -> rusqlite::Result<()> {
+        if dst.is_empty() || (kind == "link" && dst == rel) {
+            return Ok(());
+        }
+        let wiki = if kind == "link" { dst.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")) } else { None };
+        st.execute(params![rel, kind, dst, wiki.unwrap_or_default().to_lowercase()])?;
+        Ok(())
+    };
+    for l in &c.links {
+        add("link", l)?;
+    }
+    for t in &c.tags {
+        add("tag", &t.strip_prefix('#').unwrap_or(t).to_lowercase())?;
+    }
+    add("project", &c.project.to_lowercase())?;
+    add("session", &c.session)?;
+    Ok(())
+}
+
+fn delete(db: &Connection, rel: &str) -> Result<()> {
+    db.prepare_cached("DELETE FROM fts WHERE rowid=(SELECT id FROM nodes WHERE path=?)")?.execute([rel])?;
+    db.prepare_cached("DELETE FROM nodes WHERE path=?")?.execute([rel])?;
+    db.prepare_cached("DELETE FROM edges WHERE src=?")?.execute([rel])?;
+    Ok(())
+}
+
+/// Points "[[name]]" links matching `filter` at the file with that stem (or
+/// exact path), or back at themselves when there is none.
+fn resolve(db: &Connection, filter: &str, args: impl rusqlite::Params) -> Result<()> {
+    const TARGET: &str = "coalesce((SELECT n.path FROM nodes n
+        WHERE n.stem = edges.name OR n.path IN (substr(edges.raw, 3, length(edges.raw) - 4), substr(edges.raw, 3, length(edges.raw) - 4) || '.md')
+        ORDER BY (n.type = 'note') DESC, length(n.path), n.path LIMIT 1), raw)";
+    db.prepare_cached(&format!("UPDATE edges SET dst = {TARGET} WHERE {filter} AND name != '' AND dst != {TARGET}"))?.execute(args)?;
+    Ok(())
+}
+
+fn resolve_wikilinks(db: &Connection) -> Result<()> {
+    resolve(db, "1", [])
+}
+
+/// Only the links that adding or removing `rel` can affect: its own, and
+/// those naming it.
+fn resolve_wikilinks_for(db: &Connection, rel: &str) -> Result<()> {
+    let stem = split_ext(rel.rsplit('/').next().unwrap_or(rel)).0.to_lowercase();
+    resolve(db, "(src = ?1 OR name IN (?2, ?3, ?4))", params![rel, stem, rel.to_lowercase(), split_ext(rel).0.to_lowercase()])
+}
+
+/// SQL conditions and their arguments, in order.
+fn filters(q: &Query) -> (String, Vec<String>) {
+    let mut sql = String::new();
+    let mut args = Vec::new();
+    let mut add = |cond: &str, arg: String| {
+        sql.push_str(cond);
+        args.push(arg);
+    };
+    let hub = |kind: &str| format!(" AND EXISTS(SELECT 1 FROM edges e WHERE e.src = n.path AND e.kind = '{kind}' AND e.dst = ?)");
+    if !q.kind.is_empty() {
+        add(" AND n.type = ?", q.kind.clone());
+    }
+    if !q.project.is_empty() {
+        add(&hub("project"), q.project.to_lowercase());
+    }
+    if !q.tag.is_empty() {
+        add(&hub("tag"), q.tag.strip_prefix('#').unwrap_or(&q.tag).to_lowercase());
+    }
+    (sql, args)
+}
+
+fn limit(q: &Query) -> usize {
+    if q.limit == 0 || q.limit > 100 { 10 } else { q.limit }
+}
+
+/// Free text as safe FTS5 terms: each word quoted, the last one a prefix.
+fn tokens(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = s
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .take(12)
+        .map(|w| format!("\"{w}\""))
+        .collect();
+    if let Some(last) = out.last_mut() {
+        last.push('*');
+    }
+    out
+}
+
+fn cards<'a>(db: &Connection, sql: &str, args: impl IntoIterator<Item = &'a String>) -> Result<Vec<Card>> {
+    let mut st = db.prepare_cached(sql)?;
+    let rows = st.query_map(params_from_iter(args), to_card)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn card(db: &Connection, rel: &str) -> Result<Card> {
+    let mut st = db.prepare_cached(&format!("SELECT {CARD_COLS} FROM nodes n WHERE n.path = ?"))?;
+    let mut rows = st.query_map([rel], to_card)?;
+    Ok(rows.next().with_context(|| format!("{rel}: not found"))??)
+}
+
+fn to_card(r: &Row) -> rusqlite::Result<Card> {
+    Ok(Card {
+        path: r.get(0)?,
+        kind: r.get(1)?,
+        title: r.get(2)?,
+        summary: r.get(3)?,
+        tags: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
+        project: r.get(5)?,
+        created_by: r.get(6)?,
+        session: r.get(7)?,
+        updated: chrono::DateTime::from_timestamp(r.get(8)?, 0).unwrap_or_default(),
+        links: vec![],
+    })
+}
+
+fn edge(r: &Row) -> rusqlite::Result<Edge> {
+    Ok(Edge { from: r.get(0)?, to: r.get(1)?, kind: r.get(2)? })
+}
+
+fn adjacent(db: &Connection, f: &str) -> Result<Vec<Edge>> {
+    let mut st = db.prepare_cached(
+        "SELECT e.src, e.dst, 'link' FROM edges e JOIN nodes n ON n.path = e.dst WHERE e.kind = 'link' AND e.src = ?1
+         UNION
+         SELECT src, dst, 'link' FROM edges WHERE kind = 'link' AND dst = ?1
+         UNION
+         SELECT src, kind || ':' || dst, kind FROM edges WHERE src = ?1 AND kind IN ('tag','project','session')
+         UNION
+         SELECT m.src, m.kind || ':' || m.dst, m.kind FROM edges h
+           JOIN edges m ON m.kind = h.kind AND m.dst = h.dst AND m.src != h.src
+           WHERE h.src = ?1 AND h.kind IN ('tag','project','session')
+             AND (SELECT count(*) FROM (SELECT 1 FROM edges c WHERE c.kind = h.kind AND c.dst = h.dst LIMIT ?2 + 1)) <= ?2",
+    )?;
+    let rows = st.query_map(params![f, MAX_HUB], edge)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod tests;

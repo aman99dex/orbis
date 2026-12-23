@@ -1,0 +1,179 @@
+// Development only: a small in-memory vault so the UI runs in a plain browser
+// (scripts/ui-check.mjs). `window.__mock.write(path, content)` plays the outside agent.
+import type { Card, Edge } from './api'
+
+const files = new Map<string, string>()
+const versions = new Map<string, { id: string; content: string }[]>()
+const changes = new Map<string, { path: string; by: string; at: string; base: string | null; revision: string }>()
+const dirs = new Set(['notes', 'notes/ideas', 'pages', 'pdfs'])
+const listeners = new Set<(paths: string[]) => void>()
+let stamp = 0
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const emit = (paths: string[]) => setTimeout(() => listeners.forEach((f) => f(paths)), 30)
+function rev(s: string): string {
+  let h = 2166136261
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619)
+  return (h >>> 0).toString(16) + '-' + s.length
+}
+function read(path: string): string {
+  const c = files.get(path)
+  if (c === undefined) throw `open ${path}: not found`
+  return c
+}
+function write(path: string, content: string, silent = false) {
+  const old = files.get(path)
+  if (old !== undefined) {
+    const v = versions.get(path) ?? []
+    const id = new Date().toISOString().replace(/[-:.]/g, '').replace('Z', `${String(++stamp).padStart(3, '0')}Z`)
+    versions.set(path, [{ id, content: old }, ...v].slice(0, 20))
+  }
+  files.set(path, content)
+  if (!silent) emit([path])
+}
+
+/** An agent edits (or creates) a file, as over MCP. */
+function agent(path: string, content: string, by = 'claude-code') {
+  const had = files.has(path)
+  write(path, content)
+  changes.set(path, { path, by, at: new Date().toISOString(), base: had ? versions.get(path)![0].id : null, revision: rev(content) })
+}
+
+for (let i = 1; i <= 300; i++) files.set(`notes/note-${i}.md`, `---\ntitle: Note ${i}\nsummary: Filler note ${i}.\n---\n# Note ${i}\n`)
+files.set('notes/auth-decision.md', '---\ntitle: Validate tokens at the edge\nsummary: Gateway validates JWTs.\ntags: auth\n---\n# Validate tokens at the edge\n')
+files.set('pages/architecture.html', '<!doctype html><title>Collections architecture</title><h1>Architecture</h1>')
+let long = '---\ntitle: Long handbook\nsummary: A long note to test scrolling, links and slides.\ntags: auth\n---\n# Long handbook\n\nJump to [the architecture page](../pages/architecture.html) or [[auth-decision]].\n\n'
+for (let i = 1; i <= 40; i++) long += `## Section ${i}\n\nParagraph ${i}. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.\n\n`
+files.set('notes/long-handbook.md', long + 'THE-END-MARKER\n')
+let page = '<!doctype html><title>Long report</title><body style="font-family:system-ui;padding:24px">'
+for (let i = 1; i <= 80; i++) page += `<h2>Block ${i}</h2><p>Report row ${i} with enough text to fill the line.</p>`
+files.set('pages/long-report.html', page)
+
+// A three-page PDF, built here so the Linux (pdf.js) viewer can be checked.
+function pdf(): string {
+  const objs = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3>>',
+    ...[1, 2, 3].map(() => '<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>')]
+  let s = '%PDF-1.4\n'
+  const at = objs.map((o, i) => { const off = s.length; s += `${i + 1} 0 obj${o}endobj\n`; return off })
+  const xref = s.length
+  s += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + at.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')
+  return s + `trailer<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`
+}
+files.set('pdfs/blank.pdf', pdf())
+
+function card(path: string): Card {
+  const c = read(path)
+  const fm = c.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? ''
+  const get = (k: string) => fm.match(new RegExp(`^${k}: *(.*)$`, 'm'))?.[1] ?? ''
+  const type = /\.(md|markdown|txt)$/i.test(path) ? 'note' : /\.pdf$/i.test(path) ? 'pdf' : /\.(png|jpe?g|gif|webp|svg)$/i.test(path) ? 'image' : /\.html?$/i.test(path) ? 'page' : 'file'
+  return {
+    path, type, title: get('title') || c.match(/<title>(.*?)<\/title>/)?.[1] || c.match(/^# +(.+)$/m)?.[1] || path.split('/').pop()!.replace(/\.md$/, ''),
+    summary: get('summary'), tags: get('tags') ? get('tags').split(', ') : undefined,
+    created_by: 'human', updated: '2026-01-01T00:00:00Z',
+  }
+}
+const all = () => [...files.keys()].map(card)
+const linked: Edge[] = []
+const edges = (): Edge[] => [
+  ...linked,
+  { from: 'notes/long-handbook.md', to: 'pages/architecture.html', kind: 'link' },
+  { from: 'notes/long-handbook.md', to: 'notes/auth-decision.md', kind: 'link' },
+]
+
+export async function invoke(cmd: string, a: Record<string, any>): Promise<unknown> {
+  switch (cmd) {
+    case 'root': return 'mock'
+    case 'cards': return all()
+    case 'search': {
+      const words = String(a.q).toLowerCase().split(/\s+/)
+      return all().filter((c) => words.every((w) => `${c.title} ${c.summary}`.toLowerCase().includes(w))).slice(0, 50)
+    }
+    case 'open_doc': {
+      const content = read(a.path)
+      return { card: card(a.path), content, text: !a.path.endsWith('.pdf'), size: content.length, revision: rev(content) }
+    }
+    case 'save_content': {
+      await sleep(150)
+      if (rev(read(a.path)) !== a.revision) throw `CONFLICT: ${a.path} changed since you read it`
+      write(a.path, a.content)
+      return rev(a.content)
+    }
+    case 'save_card': {
+      const c = a.card as Card
+      const body = read(c.path).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '')
+      write(c.path, `---\ntitle: ${c.title}\nsummary: ${c.summary}\ntags: ${(c.tags ?? []).join(', ')}\n---\n${body}`)
+      return rev(read(c.path))
+    }
+    case 'set_title': {
+      const c = read(a.path), line = `title: ${a.title}`
+      if (/\.html?$/i.test(a.path)) write(a.path, c.replace(/<title>.*?<\/title>/, `<title>${a.title}</title>`))
+      else if (/^---\r?\n/.test(c)) write(a.path, /^title:.*$/m.test(c) ? c.replace(/^title:.*$/m, line) : c.replace(/^---\r?\n/, `---\n${line}\n`))
+      else write(a.path, `---\n${line}\n---\n${c}`)
+      return null
+    }
+    case 'create': {
+      const dir = a.folder ?? (a.kind === 'note' ? 'notes' : 'pages'), ext = a.kind === 'note' ? 'md' : 'html'
+      const title = a.title || 'Untitled'
+      let path = `${dir ? dir + '/' : ''}untitled.${ext}`
+      for (let i = 2; files.has(path); i++) path = `${dir ? dir + '/' : ''}untitled-${i}.${ext}`
+      write(path, a.kind === 'note' ? `# ${title}\n\n` : `<!doctype html>\n<title>${title}</title>\n<h1>${title}</h1>\n`)
+      return path
+    }
+    case 'trash': {
+      if (!confirm(`Move ${a.path} to the recycle bin?`)) return false
+      files.delete(a.path); emit([a.path])
+      return true
+    }
+    case 'neighbors': {
+      const es = edges().filter((e) => e.from === a.path || e.to === a.path)
+      const paths = [a.path, ...es.map((e) => (e.from === a.path ? e.to : e.from))]
+      return { cards: paths.filter((p) => files.has(p)).map(card), edges: es }
+    }
+    case 'graph': return { nodes: all().map((c) => ({ id: c.path, label: c.title, kind: c.type })), edges: edges() }
+    case 'history': return (versions.get(a.path) ?? []).map((v) => v.id)
+    case 'restore': write(a.path, versions.get(a.path)!.find((v) => v.id === a.id)!.content); return null
+    case 'folder_info': return { root: 'C:\\Users\\you\\Orbis', name: 'Orbis', recent: [{ path: 'D:\\Obsidian', name: 'Obsidian' }] }
+    case 'open_folder': return a.path
+    case 'reveal': return null
+    case 'folders': return [...dirs].sort()
+    case 'create_folder': if (dirs.has(a.path)) throw `${a.path} already exists`; dirs.add(a.path); return null
+    case 'rename': {
+      if (files.has(a.to)) throw `${a.to} already exists`
+      files.set(a.to, read(a.path)); files.delete(a.path)
+      const v = versions.get(a.path), m = changes.get(a.path)
+      if (v) { versions.set(a.to, v); versions.delete(a.path) }
+      if (m) { changes.set(a.to, { ...m, path: a.to }); changes.delete(a.path) }
+      emit([a.path, a.to])
+      return a.to
+    }
+    case 'import_paths': return []
+    case 'version_content': return versions.get(a.path)!.find((v) => v.id === a.id)!.content
+    case 'agent_changes': return [...changes.values()].filter((c) => files.has(c.path) && rev(read(c.path)) === c.revision).sort((x, y) => y.at.localeCompare(x.at))
+    case 'keep_change': changes.delete(a.path); return null
+    case 'undo_change': {
+      const c = changes.get(a.path)!
+      changes.delete(a.path)
+      if (c.base === null) { files.delete(a.path); emit([a.path]); return false }
+      write(a.path, versions.get(a.path)!.find((v) => v.id === c.base)!.content)
+      return true
+    }
+    case 'agent_command': return 'claude mcp add orbis --scope user -- "C:\\Program Files\\Orbis\\orbis.exe" mcp -root "C:\\Users\\you\\Orbis"'
+    case 'import_files': return []
+    case 'export_zip': return ''
+    case 'import_zip': case 'open_external': case 'set_fullscreen': return null
+    case 'memory_mode': return ''
+    default: throw `unknown command ${cmd}`
+  }
+}
+
+export const vaultURL = (path: string) => {
+  const type = path.endsWith('.pdf') ? 'application/pdf' : 'text/html'
+  return `data:${type};charset=utf-8,${encodeURIComponent(files.get(path) ?? '')}`
+}
+
+export function onVaultChanged(cb: (paths: string[]) => void) {
+  listeners.add(cb)
+  return () => void listeners.delete(cb)
+}
+
+;(window as any).__mock = { link: (from: string, to: string) => { linked.push({ from, to, kind: 'link' }) }, write, agent, read: (p: string) => files.get(p), remove: (p: string) => { files.delete(p); emit([p]) } }

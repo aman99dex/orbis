@@ -1,84 +1,164 @@
 name: release
 
-# Tests on every push to main. On a v* tag (or a manual run) it also builds
-# Windows (installer + portable exe) and macOS, and a tag publishes them as a
-# GitHub Release with fixed file names, so /releases/latest/download/<name> always works.
-# Unsigned for v1 (SPEC decision 4): SmartScreen / Gatekeeper warn on first launch.
+# Tests and a from-source build on every push to main and every pull request.
+# On a v* tag (or a manual run) it builds Windows, macOS and Linux, and a tag
+# publishes them as a GitHub Release with fixed file names, so
+# /releases/latest/download/<name> always works.
+# The builds aren't code-signed: SmartScreen / Gatekeeper warn on first launch.
 on:
   push:
-    branches: [main]
+    branches: [main, rust-tauri]
     tags: ["v*"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  APPIMAGE_EXTRACT_AND_RUN: "1"
+  # Tauri 2's Linux prerequisites, plus AppImage tooling and a virtual display.
+  APT_PACKAGES: >-
+    libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev
+    libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils xvfb
 
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-22.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: { go-version-file: go.mod }
-      - run: go test -short ./internal/...
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && echo "$APT_PACKAGES" | xargs sudo apt-get install -y
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      # The app crate embeds frontend/dist, so it has to exist before cargo.
+      - run: npm run build:ui
+      - run: npm run check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  # What the README tells people to do, with no cache.
+  source:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && echo "$APT_PACKAGES" | xargs sudo apt-get install -y
+      - run: npm ci
+      - run: npm run tauri build
+      - if: runner.os != 'Linux'
+        run: node scripts/build-smoke.mjs target/release/orbis
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a node scripts/build-smoke.mjs target/release/orbis --gui
 
   build:
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: test
     strategy:
+      fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [ubuntu-22.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: { go-version-file: go.mod }
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
-      - name: Version
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && echo "$APT_PACKAGES" | xargs sudo apt-get install -y
+      - uses: Swatinem/rust-cache@v2
+      - name: Version from the tag
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           v="${GITHUB_REF_NAME#v}"
-          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || v="0.0.0"
-          echo "VERSION=$v" >> "$GITHUB_ENV"
-          # installer metadata reads productVersion from wails.json
-          sed -i.bak "s/\"productVersion\": \"[^\"]*\"/\"productVersion\": \"$v\"/" wails.json
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag must look like v1.2.3, got $GITHUB_REF_NAME"; exit 1; }
+          # shellcheck disable=SC2016 # the script is JavaScript
+          V="$v" node -e '
+            const fs = require("fs"), v = process.env.V;
+            const edit = (f, fn) => fs.writeFileSync(f, fn(fs.readFileSync(f, "utf8")));
+            edit("Cargo.toml", (s) => s.replace(/^version = ".*"/m, `version = "${v}"`));
+            edit("src-tauri/tauri.conf.json", (s) => JSON.stringify({ ...JSON.parse(s), version: v }, null, 2) + "\n");
+          '
+      - run: npm ci
+
       - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          choco install nsis -y --no-progress
-          export PATH="$PATH:/c/Program Files (x86)/NSIS"
-          wails build -clean -trimpath -nsis -platform windows/amd64 -ldflags "-s -w -X main.version=$VERSION"
+          npm run tauri build -- --bundles nsis
           mkdir -p dist
-          cp build/bin/orbis.exe dist/orbis-windows-x64.exe
-          cp build/bin/*-installer.exe dist/Orbis-Setup-windows-x64.exe
+          cp target/release/bundle/nsis/*-setup.exe dist/Orbis-Setup-windows-x64.exe
+          cp target/release/orbis.exe dist/orbis-windows-x64.exe
+          node scripts/build-smoke.mjs dist/orbis-windows-x64.exe
+
       - name: Build (macOS)
         if: runner.os == 'macOS'
         run: |
-          wails build -clean -trimpath -platform darwin/universal -ldflags "-s -w -X main.version=$VERSION"
+          npm run tauri build -- --target universal-apple-darwin --bundles app,dmg
+          out=target/universal-apple-darwin/release/bundle
           mkdir -p dist
-          ditto -c -k --keepParent build/bin/Orbis.app dist/Orbis-macos-universal.zip
-      - uses: actions/upload-artifact@v4
+          codesign --verify --deep --strict "$out/macos/Orbis.app"
+          ditto -c -k --keepParent "$out/macos/Orbis.app" dist/Orbis-macos-universal.zip
+          cp "$out"/dmg/*.dmg dist/Orbis-macos-universal.dmg
+          node scripts/build-smoke.mjs "$out/macos/Orbis.app/Contents/MacOS/orbis"
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          npm run tauri build -- --bundles appimage,deb
+          mkdir -p dist
+          cp target/release/bundle/appimage/*.AppImage dist/Orbis-linux-x86_64.AppImage
+          cp target/release/bundle/deb/*.deb dist/orbis-linux-amd64.deb
+          chmod +x dist/Orbis-linux-x86_64.AppImage
+          xvfb-run -a node scripts/build-smoke.mjs dist/Orbis-linux-x86_64.AppImage --gui
+
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ runner.os }}
           path: dist/*
+          if-no-files-found: error
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { pattern: dist-*, merge-multiple: true, path: dist }
-      - run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - uses: softprops/action-gh-release@v2
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum \
+            Orbis-Setup-windows-x64.exe orbis-windows-x64.exe \
+            Orbis-macos-universal.zip Orbis-macos-universal.dmg \
+            Orbis-linux-x86_64.AppImage orbis-linux-amd64.deb > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
+          fail_on_unmatched_files: true
           make_latest: true
           generate_release_notes: true
           body: |
@@ -86,13 +166,15 @@ jobs:
 
             | Your computer | File |
             |---|---|
-            | Windows 10/11 (installer, recommended) | **Orbis-Setup-windows-x64.exe**: per-user install, no admin needed, adds Start menu + desktop shortcuts and an uninstaller |
-            | Windows (portable, no install) | **orbis-windows-x64.exe**: run it from anywhere |
-            | macOS 11+ (Apple Silicon and Intel) | **Orbis-macos-universal.zip**: unzip, drag Orbis.app to Applications |
+            | Windows 10/11 (installer, recommended) | **Orbis-Setup-windows-x64.exe**: per-user install, no admin needed |
+            | Windows (portable, no install) | **orbis-windows-x64.exe** |
+            | macOS 11+ (Apple Silicon and Intel) | **Orbis-macos-universal.dmg** or **Orbis-macos-universal.zip** |
+            | Linux x86_64 | **Orbis-linux-x86_64.AppImage** |
+            | Debian / Ubuntu (amd64) | **orbis-linux-amd64.deb** |
 
-            These builds aren't code-signed yet, so the first launch shows a warning:
+            These builds aren't code-signed, so the first launch shows a warning:
             - **Windows SmartScreen**: click *More info* → *Run anyway*.
-            - **macOS**: right-click Orbis.app → *Open* → *Open*. Or run `xattr -dr com.apple.quarantine /Applications/Orbis.app`.
+            - **macOS**: run `xattr -dr com.apple.quarantine /Applications/Orbis.app`, or open it once and then allow it under *System Settings* → *Privacy & Security* → *Open Anyway*.
+            - **Linux AppImage**: `chmod +x Orbis-linux-x86_64.AppImage` first.
 
-            Connect Claude Code after installing: the app's start screen shows the exact `claude mcp add` command.
             Checksums are in `SHA256SUMS.txt`.

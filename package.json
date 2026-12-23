@@ -1,0 +1,16 @@
+{
+  "name": "orbis",
+  "private": true,
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "tauri": "tauri",
+    "dev:ui": "npm run dev -w frontend",
+    "build:ui": "npm run build -w frontend",
+    "check": "npm run check -w frontend"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

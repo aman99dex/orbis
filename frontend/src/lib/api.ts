@@ -1,0 +1,89 @@
+// Every call into the Rust shell (docs/rust-port-contract.md). In a plain browser
+// during development the same calls go to the in-memory mock instead.
+import { invoke, convertFileSrc, isTauri } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+
+export type Card = {
+  path: string; type: string; title: string; summary: string
+  tags?: string[]; project?: string; links?: string[]; created_by?: string; session?: string
+  updated: string
+}
+export type Doc = { card: Card; content: string; text: boolean; size: number; revision: string }
+export type Edge = { from: string; to: string; kind: string }
+export type GNode = { id: string; label: string; kind: string; agent?: boolean }
+export type Hood = { cards: Card[]; edges: Edge[] }
+export type GraphData = { nodes: GNode[]; edges: Edge[] }
+export type ImportResult = { added: number; unchanged: number; renamed: string[]; skipped?: string[] }
+
+export type FolderInfo = { root: string; name: string; recent: { path: string; name: string }[] }
+/** An agent's change nobody has accepted yet; base is null when the agent created the file. */
+export type AgentChange = { path: string; by: string; at: string; base: string | null; revision: string }
+
+let mock: typeof import('./mock') | null = null
+/** Await once before mounting the app. */
+export const ready: Promise<unknown> = import.meta.env.DEV && !isTauri()
+  ? import('./mock').then((m) => (mock = m))
+  : Promise.resolve()
+
+function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+  return (mock ? mock.invoke(cmd, args) : invoke(cmd, args)) as Promise<T>
+}
+
+export const root = () => call<string>('root')
+export const cards = () => call<Card[]>('cards')
+export const search = (q: string) => call<Card[]>('search', { q })
+export const openDoc = (path: string) => call<Doc>('open_doc', { path })
+export const saveContent = (path: string, content: string, revision: string) => call<string>('save_content', { path, content, revision })
+export const saveCard = (card: Card) => call<string>('save_card', { card })
+/** Changes only the title, so the rest of the card stays as it is on disk. */
+export const setTitle = (path: string, title: string) => call<null>('set_title', { path, title })
+export const create = (kind: string, title: string, folder: string | null = null) => call<string>('create', { kind, title, folder })
+export const folderInfo = () => call<FolderInfo>('folder_info')
+/** null path shows the native picker. Resolves to null if cancelled; otherwise reload the UI. */
+export const openFolder = (path: string | null) => call<string | null>('open_folder', { path })
+export const reveal = (path: string | null) => call<null>('reveal', { path })
+export const folders = () => call<string[]>('folders')
+export const createFolder = (path: string) => call<null>('create_folder', { path })
+export const rename = (path: string, to: string) => call<string>('rename', { path, to })
+export const importPaths = (paths: string[]) => call<string[]>('import_paths', { paths })
+export const versionContent = (path: string, id: string) => call<string>('version_content', { path, id })
+export const agentChanges = () => call<AgentChange[]>('agent_changes')
+export const keepChange = (path: string) => call<null>('keep_change', { path })
+export const undoChange = (path: string) => call<boolean>('undo_change', { path })
+export const trash = (path: string) => call<boolean>('trash', { path })
+export const importFiles = () => call<string[]>('import_files')
+export const neighbors = (path: string, depth: number) => call<Hood>('neighbors', { path, depth })
+export const graph = () => call<GraphData>('graph')
+export const history = (path: string) => call<string[]>('history', { path })
+export const restore = (path: string, id: string) => call<null>('restore', { path, id })
+export const openExternal = (url: string) => call<null>('open_external', { url })
+export const agentCommand = () => call<string>('agent_command')
+export const exportZip = () => call<string>('export_zip')
+export const importZip = () => call<ImportResult | null>('import_zip')
+export const memoryMode = () => call<'local' | 'server' | ''>('memory_mode')
+export const memoryContext = () => call<string>('memory_context')
+export const recall = (q: string) => call<string>('recall', { q })
+export const setFullscreen = (on: boolean) => call<null>('set_fullscreen', { on })
+
+/** URL of a vault file, served by the `vault` scheme. Slashes stay, so relative links inside HTML pages work. */
+export const vaultURL = (path: string): string =>
+  mock ? mock.vaultURL(path) : convertFileSrc('', 'vault') + path.split('/').map(encodeURIComponent).join('/')
+
+/** `cb` gets the changed paths; [] means everything may have changed. */
+export function onVaultChanged(cb: (paths: string[]) => void): () => void {
+  if (mock) return mock.onVaultChanged(cb)
+  const off = listen<string[]>('vault-changed', (e) => cb(e.payload ?? []))
+  return () => void off.then((f) => f())
+}
+
+/** `canClose` runs before the window closes; resolving false keeps it open. */
+export function onClose(canClose: () => Promise<boolean>, dirty: () => boolean): () => void {
+  if (mock) {
+    const h = (e: BeforeUnloadEvent) => { if (dirty()) { canClose(); e.preventDefault() } }
+    window.addEventListener('beforeunload', h)
+    return () => window.removeEventListener('beforeunload', h)
+  }
+  const off = getCurrentWindow().onCloseRequested(async (e) => { if (!(await canClose())) e.preventDefault() })
+  return () => void off.then((f) => f())
+}

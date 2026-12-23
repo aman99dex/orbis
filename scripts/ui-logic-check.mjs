@@ -1,0 +1,109 @@
+// Asserts for the reader's pure logic (frontend/src/lib/changes.ts).  node scripts/ui-logic-check.mjs
+import assert from 'node:assert/strict'
+import MarkdownIt from 'markdown-it'
+import { agentName, anchors, bodyOffset, diffLines, findFile, frontmatterLength, keepEdits, markBlocks, splitSlides, stripFrontmatter, tasks, toggleTask, wikilinks } from '../frontend/src/lib/changes.ts'
+import { isMod } from '../frontend/src/lib/platform.ts'
+
+// Diff: applying the hunks to the old lines must give the new ones, for random edits.
+const apply = (a, b, hunks) => {
+  let ai = 0, bi = 0
+  const out = []
+  for (const h of hunks) {
+    while (bi < h.start) { assert.equal(a[ai], b[bi]); out.push(a[ai++]); bi++ }
+    assert.deepEqual(a.slice(ai, ai + h.removed.length), h.removed)
+    ai += h.removed.length
+    while (bi < h.end) out.push(b[bi++])
+  }
+  return out.concat(a.slice(ai))
+}
+let seed = 1
+const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n
+for (let t = 0; t < 3000; t++) {
+  const gen = () => Array.from({ length: rnd(14) }, () => 'abcd'[rnd(4)])
+  const a = gen(), b = gen()
+  assert.deepEqual(apply(a, b, diffLines(a, b)), b, `${a} -> ${b}`)
+}
+assert.deepEqual(diffLines(['a', 'b'], ['a', 'b']), [])
+assert.deepEqual(diffLines(['a', 'c'], ['a', 'b', 'c']), [{ start: 1, end: 2, removed: [] }])
+assert.deepEqual(diffLines(['a', 'b', 'c'], ['a', 'c']), [{ start: 1, end: 1, removed: ['b'] }])
+// Too different: give up rather than hang; far-apart edits in a long file stay cheap.
+assert.equal(diffLines(Array.from({ length: 2000 }, (_, i) => `a${i}`), Array.from({ length: 2000 }, (_, i) => `b${i}`)), null)
+const long = Array.from({ length: 50000 }, (_, i) => `line ${i}`)
+const edited = long.slice(); edited[1] = 'x'; edited[49998] = 'y'
+assert.equal(diffLines(long, edited).length, 2)
+
+// Block marking.
+const before = ['# T', '', 'one', '', 'two', '', 'three']
+const after = ['# T', '', 'one', '', 'new', '', 'three!']
+const ranges = [[0, 1], [2, 3], [4, 5], [6, 7]]
+let m = markBlocks(ranges, diffLines(before, after), after)
+assert.deepEqual(m.blocks.map((b) => b.changed), [false, false, true, true])
+assert.match(m.blocks[2].removed, /two/)
+m = markBlocks([[0, 1]], diffLines(before, ['# T']), ['# T'])
+assert.equal(m.blocks[0].changed, false)
+assert.match(m.tail, /one[\s\S]*three/)
+
+// Checkboxes.
+const doc = '\uFEFF---\r\ntitle: x\r\n---\r\n- [ ] a\r\n\r\n```\r\n- [ ] in code\r\n```\r\n> 1. [x] quoted\r\n'
+const md = new MarkdownIt().use(tasks).use(anchors)
+const body = stripFrontmatter(doc)
+const lines = [...md.render(body).matchAll(/data-line="(\d+)"/g)].map((x) => bodyOffset(doc) + +x[1])
+assert.deepEqual(lines, [3, 8], 'only real task items, never the fenced one')
+assert.equal(toggleTask(doc, 3, true), doc.replace('- [ ] a', '- [x] a'))
+assert.equal(toggleTask(doc, 8, false), doc.replace('[x] quoted', '[ ] quoted'))
+assert.equal(toggleTask(doc, 4, true), null)
+assert.equal(toggleTask('- - [ ] x', 0, true), '- - [x] x')
+
+// Heading ids.
+assert.deepEqual([...md.render('## Who does what?\n\n## Who does what\n').matchAll(/id="([^"]+)"/g)].map((x) => x[1]), ['h-who-does-what', 'h-who-does-what-1'])
+
+// Slides.
+assert.deepEqual(splitSlides('# a\ntext\n## b\nmore\n### c'), ['# a\ntext', '## b\nmore\n### c'])
+assert.deepEqual(splitSlides('a\n\n---\n\n# b\n---\n'), ['a', '# b'])
+assert.deepEqual(splitSlides('# a\n```sh\n# comment\n---\n```\n## b'), ['# a\n```sh\n# comment\n---\n```', '## b'])
+
+assert.equal(agentName('claude-code'), 'Claude Code')
+assert.equal(agentName('my-bot'), 'my-bot')
+// Wikilinks: never inside code; tables, headings and image embeds work.
+const w = new MarkdownIt().use(wikilinks).use(anchors)
+for (const code of ['```bash\n[[ -f "$x" ]]\n```', '```toml\n[[package]]\n```', '`[[a]]`', '    [[a]]']) assert.doesNotMatch(w.render(code), /orbis-wiki/, code)
+assert.match(w.render('[[work/Plan#Next steps|the plan]]'), /<a href="orbis-wiki:work%2FPlan#Next%20steps">the plan<\/a>/)
+assert.match(w.render('| a |\n|---|\n| [[note\\|alias]] |'), /<a href="orbis-wiki:note">alias<\/a>/)
+assert.match(w.render('[[note\\|alias]]'), /href="orbis-wiki:note">alias</)
+assert.match(w.render('[[#Here]]'), /<a href="#Here">Here<\/a>/)
+assert.match(w.render('![[pics/cat.png|200]]'), /<img data-embed="pics\/cat.png" alt="pics\/cat.png" width="200">/)
+assert.match(w.render('![[other note]]'), /<a href="orbis-wiki:other%20note">/)
+assert.match(w.render('![[x" onerror="y.png]]'), /data-embed="x&quot; onerror=&quot;y.png"/)
+
+// Finding the file a link means.
+const files = ['work/Plan.md', 'Plan.md', 'work/today.md', 'art/cat.png', 'deep/er/Idea.md'].map((path) => ({ path, title: path === 'Plan.md' ? 'Top plan' : path }))
+assert.equal(findFile(files, 'home.md', 'work/Plan'), 'work/Plan.md')
+assert.equal(findFile(files, 'work/today.md', 'plan'), 'work/Plan.md', 'the one beside the note wins')
+assert.equal(findFile(files, 'home.md', 'plan'), 'Plan.md')
+assert.equal(findFile(files, 'work/today.md', '../art/cat.png'), 'art/cat.png')
+assert.equal(findFile(files, 'home.md', 'cat.png'), 'art/cat.png')
+assert.equal(findFile(files, 'home.md', 'er/Idea'), 'deep/er/Idea.md')
+assert.equal(findFile(files, 'home.md', 'top plan'), 'Plan.md')
+assert.equal(findFile(files, 'home.md', 'nope'), null)
+
+// Frontmatter against horizontal rules.
+for (const fm of ['---\n---\n', '---\r\n---\r\n', '\uFEFF---\r\ntitle: a\r\ntags:\r\n- x\r\n  - y\r\n# note\r\n\r\nsummary: |\r\n  long\r\n---\r\n', '---\ntitle: a\n---']) {
+  assert.equal(frontmatterLength(fm + (fm.endsWith('\n') ? 'body' : '')), fm.length, JSON.stringify(fm))
+}
+assert.equal(frontmatterLength('---\n# Day one\n\n---\nrest\n'), 0)
+
+for (const rule of ['---\n\nIntro text.\n\n---\n\nMore.\n', '---\nJust a sentence\n---\n', '---\n# Heading\n\ntext\n---\n', '---\n- a list\n---\n', '---\nno closing']) {
+  assert.equal(stripFrontmatter(rule), rule, JSON.stringify(rule))
+}
+assert.equal(stripFrontmatter('\uFEFF# x'), '# x')
+
+// The info panel keeps unsaved typing when its file reloads.
+const loaded = { title: 'A', summary: '', tags: ['x'] }, fresh = { title: 'B', summary: 'new', tags: ['y'] }
+assert.deepEqual(keepEdits({ title: 'typed', summary: '', tags: ['x'] }, loaded, fresh), { title: 'typed', summary: 'new', tags: ['y'] })
+assert.deepEqual(keepEdits({ title: 'A', summary: '', tags: ['x', 'mine'] }, loaded, fresh).tags, ['x', 'mine'])
+assert.deepEqual(keepEdits({ title: 'typed' }, null, fresh), fresh)
+
+// Ctrl is the editor's own on a Mac.
+const ctrl = { ctrlKey: true, metaKey: false }, meta = { ctrlKey: false, metaKey: true }
+assert.deepEqual([isMod(ctrl, 'mac'), isMod(meta, 'mac'), isMod(ctrl, 'windows'), isMod(ctrl, 'linux')], [false, true, true, true])
+console.log('ui logic: all passed')

@@ -1,0 +1,372 @@
+use super::*;
+
+fn open() -> (tempfile::TempDir, Vault) {
+    let d = tempfile::tempdir().unwrap();
+    let v = Vault::open(d.path()).unwrap();
+    (d, v)
+}
+
+fn card(path: &str) -> Card {
+    Card { path: path.into(), ..Default::default() }
+}
+
+#[test]
+fn resolve_rejects_escapes_and_private_files() {
+    let (_d, v) = open();
+    for bad in [
+        "", ".", "/", "../x", "notes/../../x", r"..\x", "/etc/passwd", ".orbis", ".orbis/index.db",
+        ".ORBIS/index.db", ".orbis./x", "notes/../.orbis/meta/a", "ORBIS~1/index.db", "notes/a.md.", "notes/a.md ",
+        "notes/a\0.md", r"\\server\share",
+    ] {
+        assert!(v.resolve(bad).is_err(), "{bad:?} should be rejected");
+    }
+    // A colon is an ordinary character except on Windows.
+    assert_eq!(v.resolve("notes/10:30.md").is_err(), cfg!(windows));
+    assert!(v.resolve(r"C:\x").is_err());
+    assert_eq!(v.resolve("notes/a/b.md").unwrap(), v.root.join("notes/a/b.md"));
+    assert_eq!(v.read("notes/none.md").unwrap_err().to_string(), "open notes/none.md");
+}
+
+#[test]
+fn markdown_card_round_trip() {
+    let (_d, v) = open();
+    let c = Card {
+        title: "Gateway".into(),
+        summary: "Order of work".into(),
+        tags: vec!["col-131".into()],
+        project: "col".into(),
+        session: "s1".into(),
+        ..card("notes/gw.md")
+    };
+    let body = "---\ntitle: stale\n---\n# Gateway\nSee [[arch]] and [plan](../pages/my%20plan.html) and https://x.com.\n";
+    v.write(c, body.as_bytes()).unwrap();
+    let (c, text) = v.read("notes/gw.md").unwrap();
+    assert_eq!((c.title.as_str(), c.summary.as_str(), c.kind.as_str()), ("Gateway", "Order of work", "note"));
+    assert!(text.starts_with("# Gateway") && !text.contains("stale"));
+    assert_eq!(c.links, ["[[arch]]", "pages/my plan.html"]);
+    // Links that are already in the body don't get copied into frontmatter.
+    v.save_card(c).unwrap();
+    assert!(!String::from_utf8(v.read_raw("notes/gw.md").unwrap()).unwrap().contains("links:"));
+}
+
+#[test]
+fn unknown_frontmatter_survives_card_and_agent_writes() {
+    let (_d, v) = open();
+    v.write_raw("notes/o.md", b"---\naliases: [x, y]\ntags: a, b\ndue: 2026-01-02\n---\nbody\n").unwrap();
+    let (mut c, _) = v.read("notes/o.md").unwrap();
+    assert_eq!(c.tags, ["a", "b"]);
+    c.title = "New".into();
+    v.save_card(c.clone()).unwrap();
+    v.write(c, b"new body").unwrap();
+    let raw = String::from_utf8(v.read_raw("notes/o.md").unwrap()).unwrap();
+    assert!(raw.contains("aliases:") && raw.contains("due: 2026-01-02") && raw.contains("title: New"), "{raw}");
+    assert!(raw.ends_with("new body"));
+}
+
+#[test]
+fn broken_frontmatter_is_never_overwritten_by_a_card_save() {
+    let (_d, v) = open();
+    let raw = b"---\ntitle: [oops\n---\nbody";
+    v.write_raw("notes/b.md", raw).unwrap();
+    assert!(v.read("notes/b.md").is_ok());
+    assert!(v.save_card(Card { title: "x".into(), ..card("notes/b.md") }).is_err());
+    assert_eq!(v.read_raw("notes/b.md").unwrap(), raw);
+}
+
+#[test]
+fn sidecar_for_other_files() {
+    let (_d, v) = open();
+    let html = br#"<html><title>Report</title><body><a href="/notes/gw.md">gw</a></body></html>"#;
+    v.write(Card { summary: "Q3".into(), ..card("pages/r.html") }, html).unwrap();
+    let (c, _) = v.read("pages/r.html").unwrap();
+    assert_eq!((c.title.as_str(), c.summary.as_str(), c.kind.as_str()), ("Report", "Q3", "page"));
+    assert_eq!(c.links, ["notes/gw.md"]);
+    assert_eq!(v.read_raw("pages/r.html").unwrap(), html);
+    assert_eq!(v.rename("pages/r.html", "pages/sub/s.html").unwrap(), "pages/sub/s.html");
+    assert_eq!(v.read("pages/sub/s.html").unwrap().0.summary, "Q3");
+}
+
+#[test]
+fn history_restores_and_is_capped() {
+    let (_d, v) = open();
+    for i in 0..25 {
+        v.write(card("notes/h.md"), format!("v{i}").as_bytes()).unwrap();
+    }
+    let ids = v.history("notes/h.md").unwrap();
+    assert_eq!(ids.len(), MAX_HISTORY);
+    v.restore("notes/h.md", &ids[0]).unwrap();
+    assert_eq!(v.read("notes/h.md").unwrap().1, "v23");
+    assert!(v.restore("notes/h.md", "../../x").is_err());
+    v.rename("notes/h.md", "notes/moved/i.md").unwrap();
+    assert_eq!(v.history("notes/moved/i.md").unwrap().len(), MAX_HISTORY);
+    assert!(v.history("notes/h.md").unwrap().is_empty());
+}
+
+#[test]
+fn stale_revision_is_refused() {
+    let (_d, v) = open();
+    v.write_raw("notes/r.md", b"one").unwrap();
+    let r = v.revision("notes/r.md").unwrap();
+    v.check_revision("notes/r.md", &r).unwrap();
+    v.write_raw("notes/r.md", b"two").unwrap();
+    assert!(v.check_revision("notes/r.md", &r).is_err());
+}
+
+#[test]
+fn rename_never_overwrites() {
+    let (_d, v) = open();
+    v.write_raw("notes/a.md", b"a").unwrap();
+    v.write_raw("notes/b.md", b"b").unwrap();
+    assert!(v.rename("notes/a.md", "notes/b.md").is_err());
+    assert!(v.rename("notes/a.md", "../a.md").is_err());
+    assert_eq!(v.read_raw("notes/b.md").unwrap(), b"b");
+}
+
+#[test]
+fn import_picks_folder_and_free_name() {
+    let (_d, v) = open();
+    let out = tempfile::tempdir().unwrap();
+    let pdf = out.path().join("Scan.PDF");
+    fs::write(&pdf, b"%PDF-1.4").unwrap();
+    let a = v.import(&pdf, Card { summary: "scan".into(), ..Default::default() }).unwrap();
+    let b = v.import(&pdf, Card::default()).unwrap();
+    assert_eq!((a.path.as_str(), b.path.as_str()), ("pdfs/Scan.PDF", "pdfs/Scan-2.PDF"));
+    assert_eq!((a.kind.as_str(), a.summary.as_str(), a.title.as_str()), ("pdf", "scan", "Scan"));
+    let md = out.path().join("n.md");
+    fs::write(&md, "---\ntitle: Mine\n---\nhi").unwrap();
+    assert_eq!(v.import(&md, Card::default()).unwrap().title, "Mine");
+}
+
+#[test]
+fn walk_skips_hidden() {
+    let (_d, v) = open();
+    v.write_raw("notes/a.md", b"a").unwrap();
+    fs::write(v.root.join("notes/.hidden"), "x").unwrap();
+    let mut seen = vec![];
+    v.walk(|r, _| {
+        seen.push(r);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(seen, ["notes/a.md"]);
+}
+
+#[test]
+fn text_helpers() {
+    assert_eq!(slug("COL-131: Gateway Plan!"), "col-131-gateway-plan");
+    assert_eq!(slug("  "), "untitled");
+    assert!(!slug("हिन्दी नोट").is_empty());
+    assert_eq!(split_frontmatter("---\nno end"), ("", "---\nno end"));
+    assert_eq!(split_frontmatter("---\r\na: 1\r\n---\r\nb"), ("a: 1\r\n", "b"));
+    assert_eq!(plain_text("a.html", "<style>x{}</style><b>hi</b>\n there"), "hi there");
+    let d = r#"{"elements":[{"text":"Load balancer"},{"text":"gone","isDeleted":true},{"type":"arrow"}]}"#;
+    assert_eq!(plain_text("files/a.excalidraw", d), "Load balancer");
+}
+
+#[test]
+fn existing_folder_is_left_as_it_is() {
+    let d = tempfile::tempdir().unwrap();
+    fs::create_dir(d.path().join("Daily")).unwrap();
+    fs::write(d.path().join("Home.md"), "# Home").unwrap();
+    let v = Vault::open(d.path()).unwrap();
+    assert_eq!(v.folders().unwrap(), ["Daily"]);
+    assert_eq!(v.read("Home.md").unwrap().0.kind, "note");
+    assert_eq!(v.new_path("note", None, "Home.md"), "Home-2.md");
+    assert_eq!(v.new_path("note", Some("Daily"), "x.md"), "Daily/x.md");
+    v.create_folder("Daily/2027").unwrap();
+    assert!(v.create_folder("Daily").is_err() && v.create_folder("../x").is_err());
+    let (_d, v) = open();
+    assert_eq!(v.new_path("note", None, "x.md"), "notes/x.md");
+}
+
+#[test]
+fn agent_changes_keep_undo_and_expire() {
+    let (_d, v) = open();
+    let edit = |text: &str| {
+        v.snapshot("notes/a.md").unwrap();
+        v.write_raw("notes/a.md", text.as_bytes()).unwrap();
+        v.mark_agent("notes/a.md", "claude-code", false).unwrap();
+    };
+    let text = |p: &str| String::from_utf8(v.read_raw(p).unwrap()).unwrap();
+    v.write_raw("notes/a.md", b"mine").unwrap();
+    // Two edits in a row, then more than the history cap: undo goes back to the person's text.
+    for i in 0..30 {
+        edit(&format!("agent {i}"));
+    }
+    assert_eq!(v.agent_changes().len(), 1);
+    v.rename("notes/a.md", "notes/b.md").unwrap();
+    assert_eq!(v.agent_changes()[0].path, "notes/b.md");
+    v.rename("notes/b.md", "notes/a.md").unwrap();
+    assert!(v.undo_change("notes/a.md").unwrap());
+    assert_eq!(text("notes/a.md"), "mine");
+    assert!(v.agent_changes().is_empty());
+    // Editing after the agent accepts its change, and the next one starts from there.
+    edit("agent");
+    v.write_raw("notes/a.md", b"mine 2").unwrap();
+    assert!(v.agent_changes().is_empty() && v.undo_change("notes/a.md").is_err());
+    edit("agent again");
+    v.undo_change("notes/a.md").unwrap();
+    assert_eq!(text("notes/a.md"), "mine 2");
+    edit("fine");
+    v.keep_change("notes/a.md").unwrap();
+    assert!(v.agent_change("notes/a.md").is_none());
+    v.write_raw("notes/new.md", b"x").unwrap();
+    v.mark_agent("notes/new.md", "cursor", true).unwrap();
+    assert_eq!(v.agent_change("notes/new.md").unwrap().base, None);
+}
+
+#[test]
+fn saving_waits_for_a_reader() {
+    let (_d, v) = open();
+    v.write_raw("notes/a.md", b"old").unwrap();
+    let reader = fs::File::open(v.root.join("notes/a.md")).unwrap();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(reader);
+    });
+    v.write_raw("notes/a.md", b"new").unwrap();
+    t.join().unwrap();
+    assert_eq!(v.read_raw("notes/a.md").unwrap(), b"new");
+}
+
+#[test]
+fn titles_and_summaries_from_the_text() {
+    let (_d, v) = open();
+    let card = |p: &str, s: &str| {
+        v.write_raw(p, s.as_bytes()).unwrap();
+        v.read(p).unwrap().0
+    };
+    let c = card("notes/a.md", "# Plan\n\nSee [[Long|the long one]] and [page](x.html).\n\n---\n\n## Next\n- [ ] **first** `task`\n");
+    assert_eq!((c.title.as_str(), c.summary.as_str()), ("Plan", "See the long one and page. Next first task"));
+    assert_eq!(card("notes/untitled.md", "# ").title, "untitled");
+    assert_eq!(card("files/style.css", "a{}").title, "style.css");
+}
+
+#[test]
+fn a_leading_rule_or_broken_yaml_is_never_dropped() {
+    let (_d, v) = open();
+    let save = |p: &str, s: &[u8]| {
+        v.write(Card { path: p.into(), created_by: "agent".into(), ..Default::default() }, s).unwrap();
+        v.read_raw(p).unwrap()
+    };
+    let rule = "---\n\nIntro that matters.\n\n---\n\nSecond part.\n";
+    let out = String::from_utf8(save("notes/a.md", rule.as_bytes())).unwrap();
+    assert!(out.starts_with("---\ncreated_by: agent\n---\n") && out.ends_with(rule), "{out}");
+    assert!(v.read("notes/a.md").unwrap().1.contains("Intro that matters."));
+    // Meant as frontmatter, but not YAML: kept byte for byte, and card saves refuse.
+    let broken = "---\ntitle: Plan: phase 2\nstatus: active\n---\nx\n";
+    assert_eq!(save("notes/b.md", broken.as_bytes()), broken.as_bytes());
+    assert!(v.set_title("notes/b.md", "New").unwrap_err().to_string().contains("YAML"));
+    // Not UTF-8.
+    assert_eq!(save("notes/c.md", b"Caf\xe9"), b"Caf\xe9");
+}
+
+#[test]
+fn card_changes_touch_only_their_own_lines() {
+    let (_d, v) = open();
+    let note = "---\r\n# mine\r\nversion: 1.10\r\ntags:\r\n  - a\r\n  - b\r\nlinks:\r\n- notes/x.md\r\naliases: [q]\r\n---\r\n\r\nText [y](y.md)\r\n";
+    v.write_raw("notes/a.md", note.as_bytes()).unwrap();
+    let text = || String::from_utf8(v.read_raw("notes/a.md").unwrap()).unwrap();
+    v.save_card(v.read("notes/a.md").unwrap().0).unwrap();
+    assert_eq!(text(), note, "nothing changed, nothing written");
+    v.set_title("notes/a.md", "Yes: a title").unwrap();
+    assert_eq!(text(), note.replace("aliases: [q]\r\n", "aliases: [q]\r\ntitle: 'Yes: a title'\r\n"));
+    assert_eq!(v.history("notes/a.md").unwrap().len(), 1);
+    let c = v.read("notes/a.md").unwrap().0;
+    v.save_card(Card { tags: vec!["z".into()], title: String::new(), ..c }).unwrap();
+    assert_eq!(text(), note.replace("tags:\r\n  - a\r\n  - b\r\n", "tags:\r\n- z\r\n"));
+    let retitle = |s: &str| {
+        v.write_raw("notes/f.md", s.as_bytes()).unwrap();
+        let res = v.set_title("notes/f.md", "New").map(|()| String::from_utf8(v.read_raw("notes/f.md").unwrap()).unwrap());
+        res.inspect_err(|_| assert_eq!(v.read_raw("notes/f.md").unwrap(), s.as_bytes()))
+    };
+    for (from, to) in [
+        ("---\n# c\nversion: 1.10\n\"title\": Old\nid: 007\n---\nb\n", "---\n# c\nversion: 1.10\ntitle: New\nid: 007\n---\n\nb\n"),
+        ("---\ntitle : Old\n  # keep me\nt: 1\n---\nb", "---\ntitle: New\n  # keep me\nt: 1\n---\n\nb"),
+        ("---\ntitle: |\n  Old\n\n  more\ntitled: 1.0\n---\n", "---\ntitle: New\ntitled: 1.0\n---\n"),
+        ("---\ntitle: Old\n--- \nbody\n", "---\ntitle: New\n---\n\nbody\n"),
+        ("\u{FEFF}---\njust text\n---\n# H", "\u{FEFF}---\ntitle: New\n---\n\n---\njust text\n---\n# H"),
+        ("---\n# Day one\n\n---\nrest\n", "---\ntitle: New\n---\n\n---\n# Day one\n\n---\nrest\n"),
+    ] {
+        assert_eq!(retitle(from).unwrap(), to);
+    }
+    // What line edits can't do safely is refused, not rewritten.
+    for odd in ["---\n{title: Old, v: 1.10} # c\n---\nb\n", "---\ntitle: &t Old\nalias: *t\n---\nb\n", "---\n# c\ntitle: a: b\n---\n"] {
+        assert!(retitle(odd).is_err(), "{odd}");
+    }
+    // Replacing a note keeps the properties it left out, as they were written.
+    v.write_raw("notes/g.md", b"---\nrating: 1.50 # good\n---\nold\n").unwrap();
+    v.write(Card { path: "notes/g.md".into(), ..Default::default() }, b"new\n").unwrap();
+    assert_eq!(v.read_raw("notes/g.md").unwrap(), b"---\nrating: 1.50 # good\n---\n\nnew\n");
+}
+
+#[test]
+fn renaming_only_the_case_never_overwrites() {
+    let (_d, v) = open();
+    v.write_raw("notes/Todo.md", b"one").unwrap();
+    let one_file = v.root.join("notes/todo.md").exists();
+    if !one_file {
+        v.write_raw("notes/todo.md", b"two").unwrap();
+        assert!(v.rename("notes/Todo.md", "notes/todo.md").is_err());
+        assert_eq!(v.read_raw("notes/todo.md").unwrap(), b"two");
+    } else {
+        v.rename("notes/Todo.md", "notes/todo.md").unwrap();
+        assert_eq!(fs::read_dir(v.root.join("notes")).unwrap().next().unwrap().unwrap().file_name(), "todo.md");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn renaming_a_link_onto_its_target_is_refused() {
+    let (_d, v) = open();
+    v.write_raw("notes/todo.md", b"precious").unwrap();
+    for name in ["notes/link.md", "notes/TODO.md"] {
+        if std::os::unix::fs::symlink("todo.md", v.root.join(name)).is_ok() {
+            assert!(v.rename(name, "notes/todo.md").is_err());
+        }
+    }
+    assert_eq!(v.read_raw("notes/todo.md").unwrap(), b"precious");
+}
+
+#[test]
+fn links_cannot_lead_outside_or_into_hidden_folders() {
+    let (_d, v) = open();
+    let out = tempfile::tempdir().unwrap();
+    fs::write(out.path().join("secret.md"), "s").unwrap();
+    fs::create_dir(v.root.join(".git")).unwrap();
+    let link = |to: &std::path::Path, name: &str| {
+        let at = name.split('/').fold(v.root.clone(), |p, n| p.join(n)); // mklink takes "/" for an option
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap().status.success());
+    };
+    link(out.path(), "notes/out");
+    link(&v.root.join(".git"), "notes/git");
+    for bad in ["notes/out/secret.md", "notes/out/new.md", "notes/out/a/b.md", "notes/git/config"] {
+        assert!(v.read_raw(bad).is_err() && v.write_raw(bad, b"x").is_err(), "{bad}");
+        assert!(v.read(bad).is_err() && v.write(Card { path: bad.into(), ..Default::default() }, b"x").is_err(), "{bad}");
+    }
+    assert!(!out.path().join("new.md").exists());
+}
+
+#[test]
+fn the_lock_serialises_separate_openers() {
+    let (_d, v) = open();
+    v.write_raw("notes/a.md", b"").unwrap();
+    let ts: Vec<_> = (0..4)
+        .map(|_| {
+            let v = Vault::open(&v.root).unwrap(); // its own file handle, as another process has
+            std::thread::spawn(move || {
+                for _ in 0..15 {
+                    let _l = v.lock().unwrap();
+                    let mut t = v.read_raw("notes/a.md").unwrap();
+                    t.push(b'x');
+                    v.write_raw("notes/a.md", &t).unwrap();
+                }
+            })
+        })
+        .collect();
+    ts.into_iter().for_each(|t| t.join().unwrap());
+    assert_eq!(v.read_raw("notes/a.md").unwrap().len(), 60);
+}

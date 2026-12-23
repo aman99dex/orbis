@@ -1,94 +1,322 @@
 <script lang="ts">
-  import * as api from '../../wailsjs/go/main/App'
-  import type { vault } from '../../wailsjs/go/models'
+  import { tick, untrack } from 'svelte'
+  import type { Card, FolderInfo } from './api'
+  import Icon from './Icon.svelte'
+  import { menu } from './menu'
+  import { buildTree, flatten, parentOf, type Row } from './tree'
+  import { fileManager, modKey } from './platform'
 
-  let { cards, current, searchEl = $bindable(), onopen, oncreate, onimport, onexport, onimportzip }: {
-    cards: vault.Card[]; current: string | null; searchEl?: HTMLInputElement
-    onopen: (p: string) => void; oncreate: (t: string) => void; onimport: () => void; onexport: () => void; onimportzip: () => void
+  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onimport, onrename, ontrash, onreveal, onpalette, onfolder, ontheme, onexport, onimportzip, onmemory, onconnect }: {
+    cards: Card[]; folders: string[]; changed: Set<string>; current: string | null
+    info: FolderInfo | null; theme: string; memory: boolean
+    onopen: (path: string, newTab?: boolean) => void
+    onnew: (kind: string, folder: string | null) => void
+    onnewfolder: (path: string) => void
+    onimport: () => void
+    onrename: (path: string, name: string) => void
+    ontrash: (path: string) => void
+    onreveal: (path: string | null) => void
+    onpalette: () => void
+    onfolder: (path: string | null) => void
+    ontheme: (t: string) => void
+    onexport: () => void; onimportzip: () => void; onmemory: () => void; onconnect: () => void
   } = $props()
 
-  const groups: [string, string][] = [['note', 'Notes'], ['page', 'Pages'], ['artifact', 'Artifacts'], ['pdf', 'PDFs'], ['image', 'Images'], ['file', 'Other files']]
-  let q = $state('')
-  let results = $state<vault.Card[] | null>(null)
-  let timer: ReturnType<typeof setTimeout>
+  const ROW = 32
+  const uid = (key: string) => 'row-' + key.replace(/\s/g, '_')
 
+  // Which folders are closed, remembered per vault.
+  let closed = $state(new Set<string>())
+  let loadedFor = ''
   $effect(() => {
-    const text = q.trim()
-    clearTimeout(timer)
-    if (!text) { results = null; return }
-    timer = setTimeout(async () => { results = (await api.Search(text)) ?? [] }, 120)
+    const r = info?.root
+    if (!r || r === loadedFor) return
+    loadedFor = r
+    try { closed = new Set(JSON.parse(localStorage.getItem(`orbis-closed:${r}`) || '[]')) } catch { closed = new Set() }
+  })
+  function toggle(path: string, open = closed.has(path)) {
+    const next = new Set(closed)
+    if (open) next.delete(path)
+    else next.add(path)
+    closed = next
+    try { localStorage.setItem(`orbis-closed:${loadedFor}`, JSON.stringify([...next])) } catch {}
+  }
+
+  const nodes = $derived(buildTree(cards, folders))
+  const rows = $derived(flatten(nodes, closed))
+
+  let sel = $state('')
+  let renaming = $state('')
+  let adding = $state<string | null>(null) // parent folder of the folder being named
+  let draft = $state('')
+
+  // The inline "new folder" box is one more row, right under its parent.
+  const shown = $derived.by(() => {
+    if (adding === null) return rows
+    const at = adding ? rows.findIndex((r) => r.key === 'd:' + adding) : -1
+    const depth = at < 0 ? 0 : rows[at].depth + 1
+    const row: Row = { key: 'new', path: '', name: '', depth, folder: true, open: false }
+    return [...rows.slice(0, at + 1), row, ...rows.slice(at + 1)]
   })
 
-  const byType = $derived(Object.fromEntries(groups.map(([t]) => [t, cards.filter((c) => c.type === t)])))
-  const isAgent = (c: vault.Card) => !!c.created_by && c.created_by !== 'human'
+  let tree = $state<HTMLDivElement>()
+  let top = $state(0)
+  let height = $state(600)
+  const first = $derived(Math.max(0, Math.min(Math.floor(top / ROW), shown.length - 1) - 10))
+  const windowed = $derived(shown.slice(first, first + Math.ceil(height / ROW) + 20))
 
-  function keyNav(e: KeyboardEvent) {
-    if (e.key === 'Enter' && results?.length) onopen(results[0].path)
-    if (e.key === 'Escape') q = ''
+  function reveal(key: string) {
+    const i = shown.findIndex((r) => r.key === key)
+    if (!tree || i < 0) return
+    if (i * ROW < tree.scrollTop) tree.scrollTop = i * ROW
+    else if ((i + 1) * ROW > tree.scrollTop + tree.clientHeight) tree.scrollTop = (i + 1) * ROW - tree.clientHeight
+  }
+
+  // Follow the open document: open its folders and bring it into view. Only when it changes,
+  // so a refresh never moves the list.
+  let followed: string | null = null
+  $effect(() => {
+    const p = current
+    if (!p || p === followed || !cards.some((c) => c.path === p)) return
+    followed = p
+    untrack(() => {
+      for (let d = parentOf(p); d; d = parentOf(d)) if (closed.has(d)) toggle(d, true)
+      sel = 'f:' + p
+      tick().then(() => reveal('f:' + p))
+    })
+  })
+  $effect(() => { if (!current) followed = null })
+
+  /** Where a new item goes: the folder selected in the tree, else the default place. */
+  export function folderForNew(): string | null {
+    return sel.startsWith('d:') && nodes.has(sel.slice(2)) ? sel.slice(2) : null
+  }
+
+  export function newFolder(parent: string | null = folderForNew()) {
+    if (parent) toggle(parent, true)
+    draft = ''
+    adding = parent ?? ''
+    tick().then(() => reveal('new'))
+  }
+
+  function startRename(r: Row) {
+    if (r.folder) return // the vault renames files only
+    sel = r.key
+    draft = r.name
+    renaming = r.path
+  }
+
+  let cancelled = false
+  function commit() {
+    const name = draft.trim(), from = renaming, parent = adding
+    renaming = ''
+    adding = null
+    if (cancelled || !name) { cancelled = false; return }
+    if (from) onrename(from, name)
+    else if (parent !== null) {
+      const clean = name.replace(/[\\/:*?"<>|]/g, ' ').trim().replace(/^\.+/, '')
+      if (!clean) return
+      const path = parent ? `${parent}/${clean}` : clean
+      sel = 'd:' + path
+      onnewfolder(path)
+    }
+  }
+  function inputKeys(e: KeyboardEvent) {
+    e.stopPropagation()
+    if (e.key !== 'Enter' && e.key !== 'Escape') return
+    e.preventDefault()
+    cancelled = e.key === 'Escape'
+    commit()
+    tree?.focus()
+  }
+  // After a tick: the bound value isn't in the box yet when the action runs, so there'd be nothing to select.
+  const focusInput = (el: HTMLInputElement) => { tick().then(() => { el.focus(); el.select() }) }
+
+  type Menu = 'new' | 'dir' | 'settings' | 'row' | ''
+  let open = $state<Menu>('')
+  let target = $state<Row | null>(null)
+  let at = $state({ x: 0, y: 0 })
+  const show = (m: Menu) => (open = open === m ? '' : m)
+  const close = () => (open = '')
+  const pick = (fn: () => void) => () => { open = ''; fn() }
+
+  function rowMenu(r: Row, x: number, y: number) {
+    sel = r.key
+    target = r
+    at = { x: Math.min(x, innerWidth - 232), y: Math.min(y, innerHeight - (r.folder ? 120 : 196)) }
+    tree?.focus()
+    open = 'row'
+  }
+
+  function click(e: MouseEvent, r: Row) {
+    sel = r.key
+    tree?.focus()
+    if (r.folder) toggle(r.path)
+    else onopen(r.path, e.ctrlKey || e.metaKey)
+  }
+
+  function keys(e: KeyboardEvent) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return
+    const i = rows.findIndex((r) => r.key === sel), r = rows[i]
+    const go = (n: number) => {
+      const next = rows[Math.max(0, Math.min(n, rows.length - 1))]
+      if (next) { sel = next.key; reveal(sel) }
+    }
+    const page = Math.max(1, Math.floor(height / ROW) - 1)
+    if (e.key === 'ArrowDown') go(i + 1)
+    else if (e.key === 'ArrowUp') go(i < 0 ? 0 : i - 1)
+    else if (e.key === 'Home') go(0)
+    else if (e.key === 'End') go(rows.length - 1)
+    else if (e.key === 'PageDown') go(i + page)
+    else if (e.key === 'PageUp') go(i - page)
+    else if (!r) return
+    else if (e.key === 'ArrowRight') { if (r.folder && !r.open) toggle(r.path); else if (r.folder) go(i + 1) }
+    else if (e.key === 'ArrowLeft') {
+      if (r.folder && r.open) toggle(r.path)
+      else { const p = parentOf(r.path); if (p) go(rows.findIndex((x) => x.key === 'd:' + p)) }
+    }
+    else if (e.key === 'Enter' || e.key === ' ') { if (r.folder) toggle(r.path); else onopen(r.path) }
+    else if (e.key === 'F2') startRename(r)
+    else if (e.key === 'Delete') { if (!r.folder) ontrash(r.path) }
+    else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+      const box = document.getElementById(uid(r.key))?.getBoundingClientRect()
+      if (box) rowMenu(r, box.left + 24, box.bottom)
+    }
+    else return
+    e.preventDefault()
   }
 </script>
 
-<aside>
-  <div class="search">
-    <input bind:this={searchEl} bind:value={q} onkeydown={keyNav} placeholder="Search everything" aria-label="Search" spellcheck="false" />
-  </div>
-  <div class="actions">
-    <button onclick={() => oncreate('note')} title="Ctrl+N">New note</button>
-    <button onclick={() => oncreate('page')}>New page</button>
-    <button onclick={onimport}>Add files</button>
+<aside class="side" aria-label="Files">
+  <button class="new" aria-haspopup="menu" aria-expanded={open === 'new'} onclick={() => show('new')}><Icon name="plus" /><span>New</span></button>
+  {#if open === 'new'}
+    <div class="menu" role="menu" aria-label="New" style="top:46px" use:menu={close}>
+      <button role="menuitem" onclick={pick(() => onnew('note', folderForNew()))}><Icon name="note" />Note</button>
+      <button role="menuitem" onclick={pick(() => onnew('page', folderForNew()))}><Icon name="page" />HTML page</button>
+      <button role="menuitem" onclick={pick(() => newFolder())}><Icon name="folder" />Folder</button>
+      <hr />
+      <button role="menuitem" onclick={pick(onimport)}><Icon name="upload" />Add files from this computer</button>
+    </div>
+  {/if}
+  <button class="find" onclick={onpalette}><Icon name="search" /><span>Search or jump to</span><kbd>{modKey} K</kbd></button>
+
+  <div class="tree" role="tree" tabindex="0" aria-label="Files and folders" aria-activedescendant={sel ? uid(sel) : undefined}
+    bind:this={tree} bind:clientHeight={height} onscroll={() => (top = tree!.scrollTop)} onkeydown={keys}>
+    <div role="none" style="height:{shown.length * ROW}px; position:relative">
+      <div role="none" style="position:absolute; left:0; right:0; top:{first * ROW}px">
+        {#each windowed as r (r.key)}
+          {@const section = r.folder && r.depth === 0}
+          <!-- svelte-ignore a11y_click_events_have_key_events -->
+          <div class="row" class:sec={section} class:on={!r.folder && r.path === current} class:sel={r.key === sel}
+            id={uid(r.key)} role="treeitem" tabindex="-1" aria-level={r.depth + 1} aria-selected={r.key === sel}
+            aria-expanded={r.folder ? r.open : undefined} title={r.card?.summary || r.path}
+            style="padding-left:{8 + Math.max(0, r.depth - 1) * 22 + (r.folder && r.depth ? 0 : r.depth > 1 ? 4 : 0)}px"
+            onclick={(e) => r.key !== 'new' && click(e, r)}
+            onauxclick={(e) => { if (e.button === 1 && !r.folder) { e.preventDefault(); onopen(r.path, true) } }}
+            onmousedown={(e) => { if (e.button === 1) e.preventDefault() }}
+            oncontextmenu={(e) => { e.preventDefault(); if (r.key !== 'new') rowMenu(r, e.clientX, e.clientY) }}>
+            {#if !section}<Icon name={r.folder ? 'folder' : ((r.card?.type as any) || 'file')} />{/if}
+            {#if r.key === 'new' || (!r.folder && r.path === renaming)}
+              <input use:focusInput bind:value={draft} aria-label={r.key === 'new' ? 'Folder name' : 'New name'}
+                onkeydown={inputKeys} onblur={() => (renaming || adding !== null) && commit()} onclick={(e) => e.stopPropagation()} />
+            {:else}
+              <span class="name">{r.name}</span>
+              {#if r.folder}<span class="chev" class:open={r.open}><Icon name="chevron" /></span>{/if}
+              <span class="end">
+                {#if changed.has(r.path)}<i class="a" title="Changed by an agent"></i><span class="sr">Changed by an agent</span>{/if}
+                <button class="more" tabindex="-1" aria-label="More actions for {r.name}"
+                  onclick={(e) => { e.stopPropagation(); const b = e.currentTarget.getBoundingClientRect(); rowMenu(r, b.left, b.bottom) }}><Icon name="more" /></button>
+              </span>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    </div>
   </div>
 
-  <div class="list">
-    {#if results}
-      {#if results.length === 0}
-        <p class="muted pad">No matches for “{q}”.</p>
-      {/if}
-      {#each results as c (c.path)}
-        <button class="item hit" class:on={c.path === current} onclick={() => onopen(c.path)}>
-          <span class="t"><span class="dot {isAgent(c) ? 'agent' : 'human'}"></span>{c.title}</span>
-          <span class="s">{c.summary}</span>
-        </button>
-      {/each}
-    {:else}
-      {#each groups as [t, label] (t)}
-        {#if byType[t].length}
-          <details open>
-            <summary><span class="kind" style="background: var(--k-{t})"></span>{label}<span class="n">{byType[t].length}</span></summary>
-            {#each byType[t] as c (c.path)}
-              <button class="item" class:on={c.path === current} onclick={() => onopen(c.path)} title={c.summary}>
-                <span class="t"><span class="dot {isAgent(c) ? 'agent' : 'human'}" title={isAgent(c) ? `Written by ${c.created_by}` : 'Written by a person'}></span>{c.title}</span>
-              </button>
-            {/each}
-          </details>
-        {/if}
-      {/each}
-    {/if}
+  <div class="foot">
+    <button class="folder" aria-haspopup="menu" aria-expanded={open === 'dir'} onclick={() => show('dir')} title={info?.root}>
+      <Icon name="folder" /><span>{info?.name ?? 'Orbis'}<small>{info?.root ?? ''}</small></span><Icon name="updown" />
+    </button>
+    <button class="gear" aria-label="Settings" aria-haspopup="menu" aria-expanded={open === 'settings'} title="Settings" onclick={() => show('settings')}><Icon name="settings" /></button>
   </div>
-  <footer class="muted">
-    <span class="dot agent"></span> agent <span class="dot human"></span> person
-    <span class="zip"><button class="quiet" onclick={onexport} title="Save everything as one zip">Export</button><button class="quiet" onclick={onimportzip} title="Merge a zip from another computer">Import</button></span>
-  </footer>
+  {#if open === 'dir'}
+    <div class="menu" role="menu" aria-label="Folders" style="bottom:62px" use:menu={close}>
+      <button role="menuitemradio" aria-checked="true" class="cur" onclick={close}><Icon name="folder" /><span class="name">{info?.name}</span><Icon name="check" /></button>
+      {#each info?.recent ?? [] as f (f.path)}
+        <button role="menuitemradio" aria-checked="false" title={f.path} onclick={pick(() => onfolder(f.path))}><Icon name="folder" /><span class="name">{f.name}</span></button>
+      {/each}
+      <hr />
+      <button role="menuitem" onclick={pick(() => onfolder(null))}><Icon name="plus" />Open another folder</button>
+      <button role="menuitem" onclick={pick(() => onreveal(null))}><Icon name="upload" />Show in {fileManager}</button>
+    </div>
+  {/if}
+  {#if open === 'settings'}
+    <div class="menu" role="menu" aria-label="Settings" style="bottom:62px" use:menu={close}>
+      <p>Theme</p>
+      {#each [['', 'System'], ['light', 'Light'], ['dark', 'Dark']] as [v, label] (v)}
+        <button role="menuitemradio" aria-checked={theme === v} onclick={pick(() => ontheme(v))}><span class="tick">{#if theme === v}<Icon name="check" />{/if}</span>{label}</button>
+      {/each}
+      <hr />
+      <button role="menuitem" onclick={pick(onconnect)}><span class="tick"></span>Connect an agent</button>
+      {#if memory}<button role="menuitem" onclick={pick(onmemory)}><span class="tick"></span>Memory</button>{/if}
+      <button role="menuitem" onclick={pick(onexport)}><span class="tick"></span>Export everything as a zip</button>
+      <button role="menuitem" onclick={pick(onimportzip)}><span class="tick"></span>Import a zip</button>
+    </div>
+  {/if}
+  {#if open === 'row' && target}
+    {@const t = target}
+    <div class="menu float" role="menu" aria-label="Actions for {t.name}" style="left:{at.x}px; top:{at.y}px" use:menu={close}>
+      {#if !t.folder}<button role="menuitem" onclick={pick(() => startRename(t))}><Icon name="edit" />Rename</button>{/if}
+      <button role="menuitem" onclick={pick(() => onnew('note', t.folder ? t.path : parentOf(t.path)))}><Icon name="note" />New note here</button>
+      <button role="menuitem" onclick={pick(() => newFolder(t.folder ? t.path : parentOf(t.path)))}><Icon name="folder" />New folder here</button>
+      <button role="menuitem" onclick={pick(() => onreveal(t.path))}><Icon name="upload" />Show in {fileManager}</button>
+      {#if !t.folder}<hr /><button role="menuitem" onclick={pick(() => ontrash(t.path))}><Icon name="close" />Move to recycle bin</button>{/if}
+    </div>
+  {/if}
 </aside>
 
 <style>
-  aside { display: flex; flex-direction: column; min-height: 0; background: var(--paper-2); }
-  .search { padding: var(--s3) var(--s3) var(--s2); }
-  .actions { display: flex; gap: var(--s1); padding: 0 var(--s3) var(--s3); border-bottom: 1px solid var(--rule); }
-  .actions button { flex: 1; padding: 3px 4px; font-size: 12px; }
-  .list { flex: 1; overflow-y: auto; padding: var(--s2) 0; }
-  .pad { padding: 0 var(--s3); }
-  details { margin-bottom: var(--s2); }
-  summary { display: flex; align-items: center; gap: var(--s2); padding: 3px var(--s3); color: var(--ink-2); font-weight: 600; cursor: pointer; list-style: none; user-select: none; }
-  summary::-webkit-details-marker { display: none; }
-  .kind { width: 8px; height: 8px; border-radius: 2px; }
-  .n { margin-left: auto; font-weight: 400; color: var(--ink-3); font-variant-numeric: tabular-nums; }
-  .item { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; padding: 3px var(--s3) 3px 28px; }
-  .item.hit { padding-left: var(--s3); padding-block: 6px; }
-  .item:hover { background: var(--paper); }
-  .item.on { background: var(--paper); box-shadow: inset 2px 0 var(--brass); }
-  .t { display: flex; align-items: center; gap: 7px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .s { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--ink-3); font-size: 12px; margin-left: 14px; }
-  .zip { margin-left: auto; display: flex; }
-  .zip button { font-size: 11px; padding: 1px 6px; }
-  footer { display: flex; align-items: center; gap: 6px; padding: var(--s2) var(--s3); border-top: 1px solid var(--rule); font-size: 11px; }
+  .side { display: flex; flex-direction: column; min-height: 0; padding: 4px 10px 10px; position: relative; }
+  .new { display: flex; flex: none; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 40px; border-radius: 10px; background: var(--btn); color: var(--btn-ink); font-weight: 700; }
+  .new:hover { background: var(--btn); }
+  .find { display: flex; flex: none; align-items: center; gap: 8px; width: 100%; height: 36px; margin: 8px 0 8px; padding: 0 11px; border-radius: 10px; background: var(--chrome-3); color: var(--ink-2); font-size: 15px; font-weight: 500; text-align: left; }
+  .find:hover { background: var(--chrome-3); color: var(--ink); }
+  .find span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tree { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; scrollbar-width: thin; scrollbar-color: var(--chrome-2) transparent; overflow-anchor: none; }
+  .tree:focus-visible { outline-offset: -2px; border-radius: 8px; }
+  .row { display: flex; align-items: center; gap: 9px; width: 100%; height: 32px; padding-right: 4px; border-radius: 8px; font-size: 15.5px; cursor: pointer; user-select: none; }
+  .row:hover { background: var(--chrome-3); }
+  .row.on { background: var(--sheet); font-weight: 700; }
+  .tree:focus-visible .row.sel { box-shadow: inset 0 0 0 2px var(--agent); }
+  .row.sel:not(.on) { background: var(--chrome-3); }
+  .row.sec { font-size: 14px; font-weight: 700; color: var(--ink-2); align-items: flex-end; padding-bottom: 4px; gap: 4px; height: 32px; }
+  .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .chev { display: flex; opacity: .6; }
+  .chev :global(.i) { width: 13px; height: 13px; }
+  .chev.open { transform: rotate(90deg); }
+  .sec .chev { margin-bottom: 3px; }
+  .end { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+  .a { width: 8px; height: 8px; border-radius: 50%; background: var(--agent); flex: none; margin-right: 4px; }
+  .more { display: none; padding: 2px 4px; border-radius: 6px; color: var(--ink-2); }
+  .row:hover .more, .row.sel .more { display: flex; }
+  .more:hover { background: var(--sheet-2); }
+  .row input { height: 26px; padding: 2px 6px; font-weight: 500; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .foot { display: flex; flex: none; gap: 4px; margin-top: 8px; }
+  .folder { display: flex; flex: 1; min-width: 0; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 10px; background: var(--chrome-3); text-align: left; font-size: 15px; line-height: 1.2; }
+  .folder:hover, .gear:hover { background: var(--sheet); }
+  .folder span { flex: 1; min-width: 0; }
+  .folder small { display: block; font-size: 13px; font-weight: 500; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gear { flex: none; display: grid; place-items: center; width: 38px; padding: 0; border-radius: 10px; background: var(--chrome-3); }
+  .menu { position: absolute; z-index: 20; left: 10px; right: 10px; background: var(--sheet); border-radius: 12px; padding: 6px; box-shadow: 0 10px 32px #17122b4d; max-height: calc(100vh - 120px); overflow-y: auto; }
+  .menu.float { position: fixed; right: auto; width: 224px; }
+  .menu button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; padding: 2px 8px; border-radius: 8px; text-align: left; font-size: 15.5px; font-weight: 500; line-height: 1.2; }
+  .menu button:hover, .menu button:focus-visible { background: var(--sheet-2); }
+  .menu button:focus-visible { outline-offset: -2px; }
+  .menu .cur { font-weight: 700; }
+  .menu .cur :global(.i:last-child) { margin-left: auto; }
+  .menu p { margin: 4px 8px; font-size: 14px; font-weight: 700; color: var(--ink-2); }
+  .menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 4px; }
+  .tick { display: flex; width: 17px; }
 </style>

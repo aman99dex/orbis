@@ -1,0 +1,39 @@
+/* Reading surface for rendered Markdown (docs/design/mockup.src.html). */
+.prose { font: 500 17px/1.65 var(--read); font-weight: 400; max-width: 700px; margin: 0 auto; padding: 14px 32px 90px; overflow-wrap: break-word; }
+.prose h1, .prose h2, .prose h3, .prose h4, .prose h5, .prose h6 { font-family: var(--ui); line-height: 1.2; font-weight: 750; margin: 30px 0 8px; scroll-margin-top: 56px; }
+.prose h1 { font-size: 38px; font-weight: 800; line-height: 1.08; margin: 10px 0 14px; }
+.prose h2 { font-size: 27px; font-weight: 800; }
+.prose h3 { font-size: 23px; }
+.prose h4 { font-size: 19px; }
+.prose h5, .prose h6 { font-size: 17px; }
+.prose p, .prose ul, .prose ol, .prose blockquote { margin: 0 0 14px; }
+.prose ul, .prose ol { padding-left: 24px; }
+.prose li > ul, .prose li > ol { margin: 0; }
+.prose li.task { list-style: none; margin: 6px 0 6px -24px; }
+.prose li.task > label, .prose li.task > p > label { display: flex; gap: 11px; align-items: baseline; }
+.prose li.task > ul, .prose li.task > ol { margin-left: 29px; }
+.prose li.task input { width: 17px; height: 17px; margin: 0; flex: none; position: relative; top: 2px; accent-color: var(--agent); cursor: pointer; }
+.prose a { color: var(--agent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.prose a.wiki { text-decoration-style: dotted; }
+.prose code { font: .86em var(--mono); background: var(--sheet-2); padding: 1px 5px; border-radius: 5px; }
+.prose .code { position: relative; margin: 0 0 16px; }
+.prose pre { margin: 0; background: var(--sheet-2); padding: 14px 16px; border-radius: 10px; overflow-x: auto; line-height: 1.55; }
+.prose pre code { background: none; padding: 0; }
+.prose .copy { position: absolute; top: 6px; right: 6px; padding: 2px 10px; font: 600 13.5px/1.5 var(--ui); color: var(--ink-2); background: var(--sheet); border: 1px solid var(--line); border-radius: 7px; opacity: 0; }
+.prose .code:hover .copy, .prose .copy:focus-visible { opacity: 1; }
+@media (hover: none) { .prose .copy { opacity: 1; } }
+.prose blockquote { border-left: 3px solid var(--chrome-2); padding-left: 16px; color: var(--ink-2); margin-left: 0; }
+.prose img { max-width: 100%; max-height: 420px; border-radius: 8px; }
+.prose .table { overflow-x: auto; margin: 6px 0 16px; }
+.prose table { border-collapse: collapse; width: 100%; font: 500 15.5px/1.4 var(--ui); }
+.prose th, .prose td { border-bottom: 1px solid var(--line); padding: 8px 12px; text-align: left; vertical-align: top; overflow-wrap: normal; }
+.prose th { background: var(--sheet-2); font-weight: 700; }
+.prose hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
+/* The one loud idea: you can always see what an agent touched. */
+.prose .edited { position: relative; background: var(--agent-soft); margin: 0 -18px 16px; padding: 12px 18px 1px; border-radius: 0 10px 10px 0; box-shadow: inset 5px 0 0 var(--agent); }
+.prose .edited :is(code, pre, th) { background: var(--sheet); }
+.prose .edited > :first-child > :is(h1, h2, h3):first-child, .prose .edited > :is(h1, h2, h3):first-child { margin-top: 0; }
+@media (max-width: 900px) {
+  .prose { padding-inline: 20px; }
+  .prose .edited { margin-inline: -10px; padding-inline: 12px; }
+}

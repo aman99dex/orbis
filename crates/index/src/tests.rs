@@ -1,0 +1,314 @@
+use std::sync::mpsc;
+
+use super::*;
+
+struct T {
+    ix: Arc<Index>,
+    _dir: tempfile::TempDir,
+}
+
+impl std::ops::Deref for T {
+    type Target = Index;
+    fn deref(&self) -> &Index {
+        &self.ix
+    }
+}
+
+fn setup() -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::open(dir.path()).unwrap();
+    T { ix: Arc::new(Index::open(v).unwrap()), _dir: dir }
+}
+
+impl T {
+    fn add(&self, c: Card, body: &str) {
+        self.v.write(c, body.as_bytes()).unwrap();
+    }
+    fn raw(&self, rel: &str, body: &str) {
+        fs::write(self.v.root.join(rel), body).unwrap();
+    }
+    fn find(&self, text: &str) -> Vec<String> {
+        paths(&self.search(&query(text)).unwrap())
+    }
+}
+
+fn c(path: &str) -> Card {
+    Card { path: path.into(), ..Default::default() }
+}
+
+fn query(text: &str) -> Query {
+    Query { text: text.into(), ..Default::default() }
+}
+
+fn paths(cs: &[Card]) -> Vec<String> {
+    cs.iter().map(|c| c.path.clone()).collect()
+}
+
+#[test]
+fn sync_search_and_filters() {
+    let t = setup();
+    let gw = Card { title: "Gateway rollout".into(), summary: "COL-131 order of work".into(), tags: vec!["gateway".into()], project: "col".into(), ..c("notes/gw.md") };
+    t.add(gw, "body mentions kafka");
+    t.add(Card { summary: "Kafka topics map".into(), tags: vec!["infra".into()], ..c("pages/kafka.html") }, "<h1>Kafka</h1>");
+    t.add(Card { title: "Lunch".into(), ..c("notes/misc.md") }, "nothing relevant");
+    assert_eq!(t.sync().unwrap(), 3);
+    assert_eq!(t.sync().unwrap(), 0, "second sync reindexed");
+
+    assert_eq!(t.find("kafka"), ["pages/kafka.html", "notes/gw.md"], "summary hit outranks body hit");
+    assert_eq!(t.find("COL-131 gatew"), ["notes/gw.md"], "hyphen + prefix");
+    let by = |q: Query| paths(&t.search(&q).unwrap());
+    assert_eq!(by(Query { kind: "note".into(), ..query("kafka") }), ["notes/gw.md"]);
+    assert_eq!(by(Query { tag: "#INFRA".into(), ..query("kafka") }), ["pages/kafka.html"]);
+    assert_eq!(by(Query { project: "COL".into(), ..query("kafka") }), ["notes/gw.md"]);
+    assert_eq!(t.find("kafka lunch").len(), 3, "OR fallback");
+    assert_eq!(t.find("").len(), 3, "empty text lists");
+    assert_eq!(t.all().unwrap().len(), 3);
+    assert_eq!(t.card("notes/gw.md").unwrap().tags, ["gateway"]);
+}
+
+#[test]
+fn any_text_is_a_safe_query() {
+    let t = setup();
+    t.add(c("notes/a.md"), "hello");
+    t.sync().unwrap();
+    let nasty = ["\"); DROP TABLE nodes; --", "\"", "*", "a\0b", "AND", "OR NOT NEAR(", "_", "__ hello", "title:x", "^-+", "(((", "\u{301}\u{345}", "हिन्दी 🚀 \u{e000}"];
+    for q in nasty {
+        t.search(&query(q)).unwrap_or_else(|e| panic!("{q:?}: {e}"));
+    }
+    for n in (0..0x3_0000u32).step_by(64) {
+        let q: String = (n..n + 64).filter_map(char::from_u32).flat_map(|ch| [ch, ' ']).collect();
+        t.search(&query(&q)).unwrap_or_else(|e| panic!("block {n:x}: {e}"));
+    }
+    assert_eq!(t.all().unwrap().len(), 1);
+}
+
+#[test]
+fn sync_picks_up_edits_deletes_and_sidecars() {
+    let t = setup();
+    t.add(Card { summary: "first".into(), ..c("notes/a.md") }, "x");
+    t.add(Card { summary: "old card".into(), ..c("pdfs/s.pdf") }, "%PDF");
+    t.sync().unwrap();
+
+    t.add(Card { summary: "new card".into(), ..c("pdfs/s.pdf") }, "%PDF"); // same size; sidecar newer
+    let later = std::time::SystemTime::now() + Duration::from_secs(2);
+    fs::File::options().write(true).open(t.v.sidecar_path("pdfs/s.pdf")).unwrap().set_modified(later).unwrap();
+    fs::remove_file(t.v.root.join("notes/a.md")).unwrap();
+    t.sync().unwrap();
+
+    assert!(t.card("notes/a.md").is_err(), "deleted file still indexed");
+    assert_eq!(t.card("pdfs/s.pdf").unwrap().summary, "new card");
+}
+
+#[test]
+fn neighbors_links_wikilinks_hubs_and_backlinks() {
+    let t = setup();
+    t.add(Card { session: "s1".into(), ..c("notes/a.md") }, "see [[b]] and [c](../pages/c.html)");
+    t.add(c("notes/b.md"), "back to nothing");
+    t.add(Card { tags: vec!["x".into()], ..c("pages/c.html") }, "<p>c</p>");
+    t.add(Card { tags: vec!["x".into()], ..c("notes/d.md") }, "shares tag with c");
+    t.add(Card { session: "s1".into(), ..c("artifacts/e.html") }, "same session as a");
+    t.add(c("notes/far.md"), "links [[d]]");
+    t.sync().unwrap();
+
+    let (cs, edges) = t.neighbors("notes/a.md", 1).unwrap();
+    let mut got = paths(&cs);
+    assert_eq!(got[0], "notes/a.md", "start card first");
+    got[1..].sort();
+    assert_eq!(got, ["notes/a.md", "artifacts/e.html", "notes/b.md", "pages/c.html"], "edges {edges:?}");
+    let two = paths(&t.neighbors("notes/a.md", 2).unwrap().0);
+    assert!(two.contains(&"notes/d.md".to_string()) && !two.contains(&"notes/far.md".to_string()), "{two:?}");
+    assert!(paths(&t.neighbors("notes/a.md", 3).unwrap().0).contains(&"notes/far.md".to_string()));
+
+    assert_eq!(t.backlinks("notes/b.md").unwrap(), ["notes/a.md"]);
+    assert_eq!(t.backlinks("pages/c.html").unwrap(), ["notes/a.md"]);
+    let (nodes, edges) = t.graph().unwrap();
+    assert!(nodes.iter().any(|n| n.id == "tag:x" && n.label == "x" && n.kind == "tag"));
+    assert!(edges.iter().any(|e| e.from == "notes/a.md" && e.to == "notes/b.md" && e.kind == "link"));
+}
+
+#[test]
+fn big_hub_is_skipped() {
+    let t = setup();
+    for i in 0..=MAX_HUB {
+        t.add(Card { tags: vec!["common".into()], ..c(&format!("notes/n{i}.md")) }, "x");
+    }
+    t.sync().unwrap();
+    assert_eq!(t.neighbors("notes/n0.md", 1).unwrap().0.len(), 1);
+}
+
+#[test]
+fn wikilink_survives_delete_and_rename_of_target() {
+    let t = setup();
+    t.add(c("notes/a.md"), "see [[Über Plan]]");
+    t.sync().unwrap();
+    assert!(t.graph().unwrap().1.is_empty(), "unresolved link shown");
+
+    t.raw("notes/über plan.md", "x");
+    t.sync().unwrap();
+    assert_eq!(t.backlinks("notes/über plan.md").unwrap(), ["notes/a.md"]);
+
+    // Renamed away, then a new target elsewhere: a.md is never reindexed.
+    fs::rename(t.v.root.join("notes/über plan.md"), t.v.root.join("notes/other.md")).unwrap();
+    t.sync().unwrap();
+    assert!(t.graph().unwrap().1.is_empty());
+    t.raw("pages/Über Plan.html", "y");
+    t.put("pages/Über Plan.html").unwrap();
+    assert_eq!(t.backlinks("pages/Über Plan.html").unwrap(), ["notes/a.md"]);
+    t.remove("pages/Über Plan.html").unwrap();
+    assert!(t.graph().unwrap().1.is_empty());
+}
+
+#[test]
+fn unreadable_file_is_skipped_and_keeps_its_row() {
+    let t = setup();
+    t.raw("notes/a.md", "old words");
+    t.sync().unwrap();
+    t.raw("notes/a.md", "brand new words");
+    t.raw("notes/b.md", "fine");
+    let lock = lock_file(&t.v.root.join("notes/a.md"));
+    assert_eq!(t.sync().unwrap(), 1);
+    assert_eq!(t.find("old"), ["notes/a.md"]);
+    drop(lock);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(t.v.root.join("notes/a.md"), fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert_eq!(t.sync().unwrap(), 1);
+    assert_eq!(t.find("brand"), ["notes/a.md"]);
+}
+
+/// Makes a file fail to open while the returned value lives.
+#[cfg(windows)]
+fn lock_file(p: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::File::options().read(true).share_mode(0).open(p).unwrap()
+}
+
+// Does nothing when the tests run as root.
+#[cfg(unix)]
+fn lock_file(p: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(p, fs::Permissions::from_mode(0o000)).unwrap();
+    p.to_path_buf()
+}
+
+#[test]
+fn old_or_corrupt_db_is_rebuilt_even_when_opened_twice_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::open(dir.path()).unwrap();
+    let db = v.root.join(".orbis/index.db");
+    fs::write(v.root.join("notes/a.md"), "hello").unwrap();
+    let old = |_| {
+        let c = Connection::open(&db).unwrap();
+        c.execute_batch("CREATE TABLE nodes(id INTEGER); CREATE TABLE edges(src, kind, dst); CREATE VIRTUAL TABLE fts USING fts5(title)").unwrap();
+    };
+    let garbage = |_| fs::write(&db, "not a database ".repeat(500)).unwrap();
+    for (i, prepare) in [&old as &dyn Fn(i32), &garbage].iter().cycle().take(10).enumerate() {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{suffix}", db.display()));
+        }
+        prepare(0);
+        std::thread::scope(|s| {
+            let both: Vec<_> = (0..2)
+                .map(|_| {
+                    s.spawn(|| {
+                        let ix = Index::open(v.clone()).unwrap();
+                        ix.sync().unwrap();
+                        assert_eq!(ix.all().unwrap().len(), 1);
+                    })
+                })
+                .collect();
+            both.into_iter().for_each(|h| h.join().unwrap_or_else(|_| panic!("round {i}")));
+        });
+    }
+}
+
+#[test]
+fn watch_follows_outside_edits() {
+    let t = setup();
+    t.sync().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let guard = t.ix.watch(move |p| drop(tx.send(p))).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+
+    let until = |what: &str, ok: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ok() {
+            assert!(Instant::now() < deadline, "watcher: {what}");
+            let _ = rx.recv_timeout(Duration::from_millis(50));
+        }
+    };
+    let root = &t.v.root;
+    fs::create_dir_all(root.join("notes/sub")).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    t.raw("notes/sub/x.md", "---\nsummary: zebra facts\n---\nhi");
+    until("new file in new folder", &|| t.find("zebra") == ["notes/sub/x.md"]);
+
+    fs::rename(root.join("notes/sub"), root.join("notes/moved")).unwrap();
+    until("renamed folder", &|| t.find("zebra") == ["notes/moved/x.md"]);
+
+    fs::rename(root.join("notes/moved/x.md"), root.join("notes/moved/X.md")).unwrap();
+    until("case-only rename", &|| t.find("zebra") == ["notes/moved/X.md"]);
+
+    // A folder moved in from outside brings files that raise no events of their own.
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir(outside.path().join("in")).unwrap();
+    fs::write(outside.path().join("in/y.md"), "walrus").unwrap();
+    if fs::rename(outside.path().join("in"), root.join("notes/in")).is_ok() {
+        until("folder moved in", &|| t.find("walrus") == ["notes/in/y.md"]);
+    }
+
+    fs::remove_dir_all(root.join("notes/moved")).unwrap();
+    until("deleted folder", &|| t.find("zebra").is_empty());
+
+    t.raw("pdfs/s.pdf", "%PDF");
+    until("binary", &|| t.card("pdfs/s.pdf").is_ok());
+    fs::create_dir_all(t.v.sidecar_path("pdfs/s.pdf").parent().unwrap()).unwrap();
+    fs::write(t.v.sidecar_path("pdfs/s.pdf"), r#"{"summary":"giraffe"}"#).unwrap();
+    until("sidecar", &|| t.find("giraffe") == ["pdfs/s.pdf"]);
+
+    // Our own cache and history writes must not echo back.
+    std::thread::sleep(Duration::from_millis(600));
+    while rx.try_recv().is_ok() {}
+    t.put("pdfs/s.pdf").unwrap();
+    t.v.snapshot("pdfs/s.pdf").unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_millis(800)), Err(mpsc::RecvTimeoutError::Timeout), "loop");
+
+    drop(guard);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Err(mpsc::RecvTimeoutError::Disconnected), "thread still running");
+}
+
+#[test]
+#[ignore = "scale: run with --release -- --ignored"]
+fn scale_10k() {
+    let t = setup();
+    for i in 0..10_000 {
+        let body = format!("---\ntitle: Note {i}\nsummary: about topic{} and shared words\ntags: [t{}]\n---\nbody text {i} lorem ipsum dolor [[f{:05}]]", i % 97, i % 13, (i + 1) % 10_000);
+        t.raw(&format!("notes/f{i:05}.md"), &body);
+    }
+    let start = Instant::now();
+    assert_eq!(t.sync().unwrap(), 10_000);
+    let first = start.elapsed();
+    let mut lat: Vec<Duration> = (0..200)
+        .map(|i| {
+            let s = Instant::now();
+            assert!(!t.search(&query(&format!("topic{} shared", i % 97))).unwrap().is_empty());
+            s.elapsed()
+        })
+        .collect();
+    lat.sort();
+    let p95 = lat[lat.len() * 95 / 100];
+    let time = |f: &dyn Fn()| {
+        let s = Instant::now();
+        f();
+        s.elapsed()
+    };
+    println!("sync 10k: {first:?}, search p95: {p95:?}");
+    println!("no-op sync: {:?}", time(&|| assert_eq!(t.sync().unwrap(), 0)));
+    println!("put: {:?}", time(&|| t.put("notes/f00001.md").unwrap()));
+    println!("open: {:?}", time(&|| drop(Index::open(t.v.clone()).unwrap())));
+    println!("neighbors: {:?}", time(&|| drop(t.neighbors("notes/f00001.md", 3).unwrap())));
+    println!("graph: {:?}", time(&|| drop(t.graph().unwrap())));
+    assert!(first <= Duration::from_secs(10) && p95 <= Duration::from_millis(50), "over budget");
+}
