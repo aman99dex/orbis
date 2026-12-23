@@ -85,6 +85,20 @@ export type Brought = { folder: string; pages: number; databases: number; files:
 /** Shows the native picker; null if cancelled. Nothing is written until `bringImport`. */
 export const bringPreview = (kind: 'notion' | 'folder') => call<Brought | null>('bring_preview', { kind })
 export const bringImport = () => call<Brought>('bring_import')
+export type Query = { text: string; case: boolean; word: boolean; regex: boolean }
+export type Hit = { line: number; pieces: { pre: string; hit: string; new: string }[]; tail: string }
+export type Found = { files: { path: string; revision: string; hits: Hit[] }[]; capped: boolean; unreadable: string[] }
+export type Changed = { path: string; id: string; revision: string }
+export type Outcome = { count: number; changed: Changed[]; skipped: { path: string; reason: string }[] }
+export type Task = { path: string; line: number; raw: string; text: string; done: boolean; due: string }
+export const find = (query: Query, withText: string) => call<Found>('find', { query, with: withText })
+export const replace = (query: Query, withText: string, picks: { path: string; revision: string; lines: number[] }[]) =>
+  call<Outcome>('replace', { query, with: withText, picks })
+export const undoRewrite = (files: Changed[]) => call<Outcome>('undo_rewrite', { files })
+export const tags = () => call<{ tag: string; paths: string[] }[]>('tags')
+export const retag = (from: string, to: string | null) => call<Outcome>('retag', { from, to })
+export const tasks = () => call<Task[]>('tasks')
+export const setTask = (t: Task, done: boolean) => call<null>('set_task', { path: t.path, line: t.line, expected: t.raw, done })
 export const memoryMode = () => call<'local' | 'server' | ''>('memory_mode')
 export const memoryContext = () => call<string>('memory_context')
 export const recall = (q: string) => call<string>('recall', { q })

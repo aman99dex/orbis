@@ -10,6 +10,7 @@ anyhow.workspace = true
 chrono.workspace = true
 notify = "9"
 orbis-vault.workspace = true
+pdf-extract = "0.12"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true

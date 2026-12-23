@@ -1,6 +1,7 @@
 //! Disposable SQLite cache over the vault: cards, full-text search, and the
 //! edge list behind neighbors/graph. Delete index.db and `sync` rebuilds it.
 
+mod pdf;
 mod tags;
 mod watch;
 
@@ -15,10 +16,11 @@ use orbis_vault::{Card, META_DIR, Properties, Reference, Vault, is_md, plain_tex
 use rusqlite::{Connection, ErrorCode, Row, TransactionBehavior, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
+pub use pdf::{print_pdf_text, set_pdf_helper};
 pub use watch::WatchGuard;
 
 /// Bump on any schema change: the cache is dropped and rebuilt.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 // edges.raw is what the file says; edges.dst is where it points today. They
 // differ only for wikilinks, which are re-resolved whenever files change.
@@ -385,7 +387,8 @@ impl Index {
     fn load(&self, rel: &str, stamp: Stamp) -> Result<Doc> {
         let (mut card, body, props) = self.v.read_all(rel)?;
         card.path = rel.to_string();
-        let text = plain_text(rel, &body);
+        // The stamp keeps this from running again until the file changes.
+        let text = if card.kind == "pdf" || rel.to_ascii_lowercase().ends_with(".pdf") { pdf::text(&self.v.resolve(rel)?) } else { plain_text(rel, &body) };
         let inline = if is_md(rel) { tags::inline(&body) } else { Vec::new() };
         Ok(Doc { card, text, props, inline, stamp })
     }

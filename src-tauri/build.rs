@@ -8,6 +8,7 @@ const COMMANDS: &[&str] = &[
     "bring_preview", "bring_import",
     "presenter", "export_html",
     "set_capture_shortcut", "capture_append", "capture_close",
+    "find", "replace", "undo_rewrite", "tags", "retag", "tasks", "set_task",
 ];
 
 fn main() {

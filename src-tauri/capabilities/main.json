@@ -59,6 +59,13 @@
     "allow-bring-import",
     "allow-presenter",
     "allow-export-html",
-    "allow-set-capture-shortcut"
+    "allow-set-capture-shortcut",
+    "allow-find",
+    "allow-replace",
+    "allow-undo-rewrite",
+    "allow-tags",
+    "allow-retag",
+    "allow-tasks",
+    "allow-set-task"
   ]
 }

@@ -1,0 +1,13 @@
+/* Shared by the Find, Tags and Tasks views. */
+.pane { max-width: 760px; margin: 0 auto; padding: 16px 24px 80px; }
+.pane .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.pane .controls input:not([type="checkbox"]) { flex: 1; min-width: 180px; }
+.pane .controls button, .pane .do { border: 1.5px solid var(--line); }
+.pane .controls button[aria-pressed="true"] { border-color: var(--agent); }
+.pane .status { color: var(--ink-2); margin: 8px 0; overflow-wrap: anywhere; }
+.pane .bad { color: var(--danger); }
+.pane h3 { display: flex; gap: 8px; margin: 16px 0 4px; font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
+.pane h3 small { font-weight: 500; font-size: 14px; color: var(--ink-2); }
+.pane ul { list-style: none; margin: 0; padding: 0; }
+.pane li { display: flex; align-items: baseline; gap: 6px; }
+.pane li .go { flex: 1; min-width: 0; padding: 3px 8px; text-align: left; font-weight: 500; white-space: pre-wrap; overflow-wrap: anywhere; }

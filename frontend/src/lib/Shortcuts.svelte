@@ -10,7 +10,7 @@
   // Each row is checked against App.svelte, Editor.svelte, Sidebar.svelte, Slides.svelte and CodeMirror's basicSetup.
   const groups = $derived<[string, [string, string][]][]>([
     ['Anywhere', [
-      [`${m} K`, 'Search files and commands'], [`${m} N`, 'New note'], [`${m} E`, 'Edit or read'], [`${m} W`, 'Close the tab'],
+      [`${m} K`, 'Search files and commands'], [`${m} N`, 'New note'], [`${m} Shift F`, 'Find and replace in all notes'], [`${m} E`, 'Edit or read'], [`${m} W`, 'Close the tab'],
       ['Ctrl Tab', 'Next tab (with Shift: previous)'], [`${m} D`, 'Today’s note (outside the editor)'], [`${m} G`, 'Connections (outside the editor)'],
       ['F5', 'Present'], [`${m} .`, 'Focus mode'], [`${m} =  /  ${m} -`, 'Larger or smaller note text'], [`${m} 0`, 'Normal text size'], [`${m} /`, 'This list'],
       ...(capture === 'off' ? [] : [[capture.replace('CommandOrControl', m).replace(/\+/g, ' '), 'Quick capture, from any app'] as [string, string]]),
@@ -21,7 +21,7 @@
       ['Alt ↑ ↓', 'Move the line'], ['Tab', 'Next table cell'], ['/', 'Insert menu'], ['[[', 'Link a note'], [`${m} click`, 'Follow a link'],
     ]],
     ['File list', [['↑ ↓ ← →', 'Move and open folders'], ['Enter', 'Open'], ['F2', 'Rename'], ['Delete', 'Move to recycle bin'], ['Shift F10', 'More actions']]],
-    ['Slides', [['← →', 'Previous or next slide'], ['Home  End', 'First or last slide'], ['Esc', 'Stop presenting']]],
+    ['Slides', [['← →', 'Previous or next slide'], ['Home  End', 'First or last slide'], ['Shift S', 'Presenter view'], ['?', 'All presenting keys'], ['Esc', 'Stop presenting']]],
   ])
 </script>
 

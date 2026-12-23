@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use orbis_index::{Edge, GNode, PropRow, Query};
 use orbis_mcp::memory::Memory;
-use orbis_vault::{AgentChange, Card, Properties, Reference, Renamed, Vault};
+use orbis_vault::{AgentChange, Card, Changed, Find, Found, Outcome, Pick, Properties, Reference, Renamed, Tag, Task, Vault};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::NewWindowResponse;
@@ -410,6 +410,70 @@ struct References {
 #[tauri::command(async)]
 fn references(app: State<App>, path: String) -> Cmd<References> {
     text(app.folder().ix.references(&path).map(|(linked, mentions)| References { linked, mentions }))
+}
+
+#[tauri::command(async)]
+fn find(app: State<App>, query: Find, with: String) -> Cmd<Found> {
+    text(app.folder().ix.v.find(&query, &with))
+}
+
+/// One write across many files, under the locks; what changed is reindexed and announced.
+fn across(handle: &AppHandle, app: &App, write: impl FnOnce(&Vault) -> Result<Outcome>) -> Cmd<Outcome> {
+    let f = app.folder();
+    let mut written = lock(&f.saves);
+    let _files = text(f.ix.v.lock())?;
+    let out = text(write(&f.ix.v))?;
+    let paths: Vec<String> = out.changed.iter().map(|c| c.path.clone()).collect();
+    for p in &paths {
+        written.remove(p);
+        reindex(&f, p);
+    }
+    if !paths.is_empty() {
+        changed(handle, paths);
+    }
+    Ok(out)
+}
+
+#[tauri::command(async)]
+fn replace(handle: AppHandle, app: State<App>, query: Find, with: String, picks: Vec<Pick>) -> Cmd<Outcome> {
+    across(&handle, &app, |v| v.replace(&query, &with, &picks))
+}
+
+#[tauri::command(async)]
+fn undo_rewrite(handle: AppHandle, app: State<App>, files: Vec<Changed>) -> Cmd<Outcome> {
+    across(&handle, &app, |v| Ok(v.undo_rewrite(&files)))
+}
+
+#[tauri::command(async)]
+fn tags(app: State<App>) -> Cmd<Vec<Tag>> {
+    text(app.folder().ix.v.tags())
+}
+
+#[tauri::command(async)]
+fn retag(handle: AppHandle, app: State<App>, from: String, to: Option<String>) -> Cmd<Outcome> {
+    across(&handle, &app, |v| v.retag(&from, to.as_deref()))
+}
+
+#[tauri::command(async)]
+fn tasks(app: State<App>) -> Cmd<Vec<Task>> {
+    text(app.folder().ix.v.tasks())
+}
+
+fn tick_task(v: &Vault, saves: &Saves, path: &str, line: usize, expected: &str, done: bool) -> Result<()> {
+    let raw = v.read_raw(path)?;
+    let old = std::str::from_utf8(&raw).context("not UTF-8 text")?;
+    let new = orbis_vault::toggle_task(old, line, expected, done).context("CONFLICT: that line changed; the list has been refreshed")?;
+    save(v, saves, path, &new, &orbis_vault::revision_of(&raw))?;
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn set_task(handle: AppHandle, app: State<App>, path: String, line: usize, expected: String, done: bool) -> Cmd<()> {
+    let f = app.folder();
+    text(tick_task(&f.ix.v, &f.saves, &path, line, &expected, done))?;
+    reindex(&f, &path);
+    changed(&handle, vec![path]);
+    Ok(())
 }
 
 /// A new note or view file with this content; one that is already there is left alone.
@@ -896,7 +960,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
         keep_change, undo_change,
         root, cards, search, open_doc, save_content, save_image, save_card, create, trash, import_files, neighbors,
         graph, history, restore, open_external, agent_command, export_zip, import_zip, memory_mode, memory_context,
-        recall, set_fullscreen, rows, set_property, references, create_text, set_block_external, bring_preview, bring_import, presenter, export_html, capture::set_capture_shortcut, capture::capture_append, capture::capture_close
+        recall, set_fullscreen, rows, set_property, references, create_text, set_block_external, bring_preview, bring_import, presenter, export_html, capture::set_capture_shortcut, capture::capture_append, capture::capture_close, find, replace, undo_rewrite, tags, retag, tasks, set_task
     ]
 }
 
