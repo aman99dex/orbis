@@ -93,12 +93,16 @@ export async function print(doc: api.Doc, slides: boolean) {
   for (const frame of box.querySelectorAll<HTMLElement>('.frame')) fit(frame, frame.querySelector<HTMLElement>('.slide')!)
 
   document.title = doc.card.title // the dialog offers this as the file name
-  window.addEventListener('afterprint', () => {
+  // On a Mac the print sheet doesn't report back; the first touch after it does.
+  const over = ['afterprint', 'pointerdown', 'keydown']
+  const done = () => {
+    for (const e of over) window.removeEventListener(e, done, true)
     box.remove()
     document.title = title
     if (theme) root.dataset.theme = theme
     else delete root.dataset.theme
-  }, { once: true })
+  }
+  for (const e of over) window.addEventListener(e, done, true)
   window.print()
 }
 

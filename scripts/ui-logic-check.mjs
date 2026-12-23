@@ -111,6 +111,7 @@ assert.deepEqual([isMod(ctrl, 'mac'), isMod(meta, 'mac'), isMod(ctrl, 'windows')
 // Obsidian habits.
 assert.equal(hideComments('a %%x%% b\n%%\ny\n%%\nc'), 'a  b\n\n\n\nc')
 assert.equal(hideComments('`%%a%%`\n```\n%%b%%\n```\n50% and %% alone'), '`%%a%%`\n```\n%%b%%\n```\n50% and %% alone')
+assert.equal(hideComments('a\n<!-- step -->\nb\n|||\n|a|b|\n`<!--x-->`'), 'a\n\nb\n\n|a|b|\n`<!--x-->`')
 const low = (s) => s.toLowerCase()
 assert.equal(section('# A\n## B\nb\n### C\nc\n## D\nd', 'B', low), '## B\nb\n### C\nc')
 assert.equal(section('one\n\ntwo\nlines ^x\n\nthree', '^x', low), 'two\nlines ^x')
