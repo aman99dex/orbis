@@ -2,11 +2,13 @@ import MarkdownIt from 'markdown-it'
 import { cards, openDoc, vaultURL } from './api'
 import { embedNotes, obsidian } from './obsidian'
 import { anchors, findFile, markBlocks, resolvePath, splitSlides, slug, stripFrontmatter, tasks, wikilinks, type Block, type Hunk } from './changes'
+import { extras } from './mdext'
+import { enhance } from './enhance'
 
-export { resolvePath, stripFrontmatter }
+export { resolvePath, stripFrontmatter, enhance }
 
 // html:false — agent-written Markdown must never run script in the app window.
-const md = new MarkdownIt({ html: false, linkify: true, typographer: true }).use(tasks).use(anchors).use(wikilinks).use(obsidian)
+const md = new MarkdownIt({ html: false, linkify: true, typographer: true }).use(tasks).use(anchors).use(wikilinks).use(extras).use(obsidian)
 
 // Wide tables and code scroll inside themselves; code gets a copy button.
 md.renderer.rules.table_open = () => '<div class="table"><table>'
@@ -18,8 +20,23 @@ for (const name of ['fence', 'code_block']) {
 
 md.validateLink = (url) => !/^(javascript|vbscript|file):/i.test(url.trim())
 
-export function render(body: string): string {
-  return md.render(body)
+/** With `lines`, blocks carry the source line they start on (`data-src`), for scrolling along. */
+export function render(body: string, lines = false): string {
+  if (!lines) return md.render(body)
+  const env = {}
+  const tokens = md.parse(body, env)
+  for (const t of tokens) if (t.map && t.nesting >= 0 && t.type !== 'inline') t.attrSet('data-src', String(t.map[0]))
+  return md.renderer.render(tokens, md.options, env)
+}
+
+export type Heading = { level: number; text: string; line: number; id: string }
+
+export function headings(body: string): Heading[] {
+  const t = md.parse(body, {})
+  return t.flatMap((h, i) => h.type !== 'heading_open' ? [] : [{
+    level: Number(h.tag[1]), line: h.map![0], id: String(h.attrGet('id')),
+    text: (t[i + 1].children ?? []).filter((c) => c.type === 'text' || c.type === 'code_inline').map((c) => c.content).join(''),
+  }])
 }
 
 export type Part = { edited: boolean; items: { removed: string; html: string }[] }
@@ -49,11 +66,12 @@ export function renderMarked(body: string, hunks: Hunk[]): { parts: Part[]; tail
 
 /** One rendered page per slide; see splitSlides. */
 export function slides(body: string): string[] {
-  return splitSlides(stripFrontmatter(body)).map(render)
+  return splitSlides(stripFrontmatter(body)).map((s) => render(s))
 }
 
 /** Point relative and `![[embedded]]` images inside `el` at the vault and mark wikilinks. */
 export function fixRefs(el: HTMLElement, from: string, seen?: string[]) {
+  enhance(el)
   embedNotes(el, from, { cards, openDoc, find: findFile, resolve: resolvePath, body: stripFrontmatter, slug, render, fix: fixRefs }, seen)
   const embeds = [...el.querySelectorAll<HTMLImageElement>('img[data-embed]')]
   for (const img of el.querySelectorAll<HTMLImageElement>('img:not([data-embed])')) {

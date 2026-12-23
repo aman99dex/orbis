@@ -1,6 +1,6 @@
 /// Every app command. An app ACL manifest makes Tauri deny whatever a capability doesn't name.
 const COMMANDS: &[&str] = &[
-    "root", "cards", "search", "open_doc", "save_content", "save_card", "create", "trash", "import_files",
+    "root", "cards", "search", "open_doc", "save_content", "save_image", "save_card", "create", "trash", "import_files",
     "neighbors", "graph", "history", "restore", "open_external", "agent_command", "export_zip", "import_zip",
     "memory_mode", "memory_context", "recall", "set_fullscreen", "folder_info", "open_folder", "reveal", "folders",
     "create_folder", "set_title", "rename", "import_paths", "version_content", "agent_changes", "keep_change", "undo_change",

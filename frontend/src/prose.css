@@ -41,3 +41,19 @@
   .prose { padding-inline: 20px; }
   .prose .edited { margin-inline: -10px; padding-inline: 12px; }
 }
+.prose mark { background: var(--chrome-3); color: inherit; padding: 0 2px; border-radius: 3px; }
+.prose .callout { border-left-color: var(--chrome-2); background: var(--sheet-2); color: var(--ink); padding: 10px 16px; border-radius: 0 10px 10px 0; }
+.prose .callout > :last-child { margin-bottom: 0; }
+.prose .callout-title { font: 750 15.5px/1.4 var(--ui); margin-bottom: 4px; }
+.prose .callout-warning, .prose .callout-danger, .prose .callout-caution, .prose .callout-error, .prose .callout-bug { border-left-color: var(--danger); }
+.prose .callout :is(code, pre) { background: var(--sheet); }
+.prose .math.block { display: block; margin: 0 0 14px; overflow-x: auto; overflow-y: hidden; }
+.prose .diagram { overflow-x: auto; margin: 0 0 8px; text-align: center; }
+.prose .diagram svg { height: auto; }
+.prose .diagram.failed { text-align: left; font: 600 14.5px/1.4 var(--ui); color: var(--danger); white-space: pre-wrap; }
+.prose .fnref { line-height: 0; scroll-margin-top: 56px; }
+.prose .footnote { font-size: 14.5px; color: var(--ink-2); margin: 0 0 6px; scroll-margin-top: 56px; }
+.prose .tok-keyword, .prose .tok-typeName, .prose .tok-className, .prose .tok-namespace { color: var(--agent); font-weight: 700; }
+.prose .tok-string, .prose .tok-number, .prose .tok-literal, .prose .tok-atom, .prose .tok-bool { color: var(--agent); }
+.prose .tok-comment { color: var(--ink-3); font-style: italic; }
+.prose .tok-meta, .prose .tok-operator, .prose .tok-punctuation, .prose .tok-propertyName { color: var(--ink-2); }
