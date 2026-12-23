@@ -67,6 +67,11 @@ Range requests are supported. A page served from here must never be able to call
 - Smallest code that works; match the style of `crates/vault`. No abstractions for later.
 - Never touch the real `~/Orbis`; tests use temp folders.
 
+## PDF text
+
+The index runs `orbis pdf-text FILE` as a child (killed after 10 s, files over 20 MB skipped), so a broken PDF
+can't take the app down. No OCR. Cached by size and date like every other file.
+
 ## Find, tags and tasks
 
 `find(query, with)`, `tags()` and `tasks()` scan notes (and `.txt` for find) on disk, capped by size, count and time.

@@ -71,5 +71,5 @@
 
 <style>
   .controls span { display: flex; gap: 4px; margin-right: 12px; }
-  small { color: var(--ink-2); font-size: 14px; }
+  small { margin-left: 8px; color: var(--ink-2); font-size: 14px; }
 </style>
