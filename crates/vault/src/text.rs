@@ -67,7 +67,7 @@ pub fn plain_text(rel: &str, body: &str) -> String {
 /// The words written in an Excalidraw drawing; its JSON would only pollute search.
 fn drawing_text(body: &str) -> String {
     let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
-    fn words<'a>(e: &'a serde_json::Value) -> Option<&'a str> {
+    fn words(e: &serde_json::Value) -> Option<&str> {
         // "originalText" is the text before wrapping split its words; "label" is the short form agents write.
         e["originalText"].as_str().or(e["text"].as_str()).or(e["label"]["text"].as_str()).or(e["name"].as_str())
     }
