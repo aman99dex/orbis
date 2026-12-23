@@ -82,6 +82,7 @@ fn markdown_and_csv_export() {
     assert_eq!(v.read("Notion/Home/Tasks/Ship it.md").unwrap().0.tags, ["a", "b"]);
     assert_eq!(text(&v, "Notion/Home/Tasks/Loose.md"), loose);
     assert!(v.root.join("Notion/Home/Tasks.csv").is_file() && v.root.join("Notion/Home/Tasks_all.csv").is_file());
+    assert_eq!(fs::read_to_string(v.root.join("Notion/Home/Tasks/Table.view.json")).unwrap(), "{\"view\": \"table\"}\n");
     assert!(text(&v, "Notion/Untitled.md").contains("one"));
     assert!(text(&v, "Notion/Untitled 2.md").contains("two"));
     assert!(v.root.join("Notion/_CON.md").is_file());

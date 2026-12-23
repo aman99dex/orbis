@@ -67,6 +67,12 @@ pub(crate) fn lock(saves: &Saves) -> std::sync::MutexGuard<'_, std::collections:
     saves.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A file's content if it can be edited as text. Text that isn't UTF-8 stays closed:
+/// saving a lossy copy would corrupt it.
+fn as_text(path: &str, raw: Vec<u8>) -> Option<String> {
+    (orbis_vault::is_text(path) && raw.len() <= MAX_TEXT).then(|| String::from_utf8(raw).ok()).flatten()
+}
+
 /// Saves the editor buffer if the file is still what the editor started from.
 fn save(v: &Vault, saves: &Saves, path: &str, content: &str, revision: &str) -> Result<String> {
     let mut written = lock(saves);
@@ -81,6 +87,10 @@ fn save(v: &Vault, saves: &Saves, path: &str, content: &str, revision: &str) -> 
     }
     let new = orbis_vault::revision_of(content.as_bytes());
     if new != revision {
+        // `open_doc` gave no text for these, so whatever this is, it isn't an edit of the file.
+        if as_text(path, v.read_raw(path)?).is_none() {
+            bail!("{path} isn't a text file that can be edited here");
+        }
         // Bytes this app didn't write (an agent's, say) are always kept.
         let keep = written.get(path).filter(|(t, ours)| *ours == revision && t.elapsed() < SNAPSHOT_EVERY);
         let since = match keep {
@@ -138,8 +148,7 @@ fn doc(v: &Vault, path: &str) -> Result<Doc> {
     let raw = v.read_raw(path)?;
     let revision = orbis_vault::revision_of(&raw);
     let size = raw.len() as u64;
-    // Text that isn't UTF-8 stays closed: saving a lossy copy would corrupt it.
-    let content = (orbis_vault::is_text(path) && raw.len() <= MAX_TEXT).then(|| String::from_utf8(raw).ok()).flatten();
+    let content = as_text(path, raw);
     Ok(Doc { card, text: content.is_some(), content: content.unwrap_or_default(), size, revision, props })
 }
 
@@ -1061,6 +1070,11 @@ mod tests {
         assert_eq!(v.read_raw("notes/a.md").unwrap(), b"agent");
         std::fs::write(v.root.join("notes/a.md"), "mine").unwrap();
         std::fs::remove_file(v.root.join("notes/a.md")).unwrap();
+        for (path, raw) in [("pdfs/x.pdf", &b"%PDF-1.4"[..]), ("notes/latin.md", b"caf\xe9")] {
+            v.write_raw(path, raw).unwrap();
+            assert!(save(&v, &saves, path, "---\ntheme: dark\n---\n", &v.revision(path).unwrap()).is_err(), "{path}");
+            assert_eq!(v.read_raw(path).unwrap(), raw);
+        }
         let gone = save(&v, &saves, "notes/a.md", "back", &second).unwrap_err().to_string();
         assert!(gone.starts_with("CONFLICT"), "{gone}");
     }

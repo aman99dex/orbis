@@ -145,7 +145,7 @@
       if (left !== path) nameNew(left)
     } catch (e) { fail(e) }
   }
-  const openFile = (path: string, newTab = false) => open(path, { m: path === current || (mode === 'edit' && /\.(md|markdown|txt)$/i.test(path)) ? mode : 'view', newTab })
+  const openFile = (path: string, newTab = false) => open(path, { m: mode === 'edit' && (path === current || /\.(md|markdown|txt)$/i.test(path)) ? mode : 'view', newTab })
 
   async function goHome() {
     const n = ++nav
@@ -184,7 +184,7 @@
   }
 
   async function present() {
-    if (!current) return
+    if (!current || !canPresent) return
     await open(current, { m: mode })
     if (editor?.unsaved()) return
     ;(document.activeElement as HTMLElement | null)?.blur() // keys must drive the slides, not the editor
@@ -357,10 +357,11 @@
   const openView = (kind: View['view'], folder = sidebar?.folderForNew() ?? '') => openMade(() => makeView(kind, folder), 'view')
   const openDaily = () => openMade(() => daily(cards), 'edit')
 
+  let policy = $state(0) // counts changes of the setting, so an open page is loaded again under it
   let blockExternal = $state(read('orbis-block-external') === 'on')
   $effect(() => {
     store('orbis-block-external', blockExternal ? 'on' : 'off')
-    api.setBlockExternal(blockExternal).then(reload, fail)
+    api.setBlockExternal(blockExternal).then(() => policy++, fail)
   })
 
   // A link to a note that isn't there yet offers to write it, next to the note that asked.
@@ -390,7 +391,7 @@
   }
 
   const drawing = $derived(!!doc?.text && /\.excalidraw$/i.test(doc.card.path))
-  const canPresent = $derived(!!doc && (doc.card.type === 'note' || /\.html?$/i.test(doc.card.path)))
+  const canPresent = $derived(!!doc?.text && /\.(md|markdown|html?)$/i.test(doc.card.path))
 
   const commands = $derived<Command[]>([
     { label: 'New note', icon: 'note', hint: `${modKey} N`, run: () => create('note') },
@@ -498,6 +499,7 @@
       const k = e.key.toLowerCase()
       if (k === '/') shortcuts?.show()
       else if (document.querySelector('dialog[open]')) return
+      else if (k !== '.' && (e.target as HTMLElement).closest?.('.excalidraw')) return // the canvas has its own zoom
       else if (k === '=' || k === '+') resize(0.1)
       else if (k === '-' || k === '_') resize(-0.1)
       else if (k === '0') resize(0)
@@ -576,14 +578,14 @@
           {:else if doc && isView(doc.card.path)}
             {#key doc.card.path}<ViewPane {doc} onopen={(p) => open(p, { m: 'view' })} onerror={fail} />{/key}
           {:else if doc}
-            <Viewer {doc} onchange={change} onopen={(p) => open(p, { m: 'view' })} onwiki={openWiki} onexternal={(u) => api.openExternal(u).catch(fail)} />
+            <Viewer {doc} epoch={policy} onchange={change} onopen={(p) => open(p, { m: 'view' })} onwiki={openWiki} onexternal={(u) => api.openExternal(u).catch(fail)} />
           {:else if !current}
             <Home {cards} {changes} onopen={openFile} onnew={() => create('note')} onfolder={() => openFolder(null)} onconnect={() => connect?.showModal()} onimport={importFiles} onbring={() => bringIn?.show()} />
           {/if}
         </div>
       </div>
 
-      {#if panel && !focusMode && doc && (mode === 'view' || mode === 'edit') && !isView(doc.card.path)}
+      {#if panel && doc && (mode === 'view' || mode === 'edit') && !isView(doc.card.path)}
         <CardPanel {doc} onopen={(p) => open(p, { m: 'view' })} onsave={(card) => change(() => api.saveCard(card))} onprop={(key, value) => change(() => api.setProperty(current!, key, value))}
           onrestore={(id) => change(() => api.restore(current!, id))} ondelete={remove} />
       {/if}
@@ -660,7 +662,7 @@
 
   /* Focus mode: the page and nothing else. */
   .app.focus { grid-template-columns: minmax(0, 1fr); }
-  .app.focus > :global(aside) { display: none; }
+  .app.focus > :global(aside), .app.focus .panel { display: none; }
   .app.focus .sheet { border-radius: 0; }
 
   @media (max-width: 900px) { .app { --side: 208px; } .panel { display: none; } }

@@ -709,6 +709,8 @@ fn apply_front(c: &mut Card, m: &Mapping) {
     c.summary = s("summary");
     c.tags = list("tags");
     c.aliases = list("aliases");
+    dedupe(&mut c.tags);
+    dedupe(&mut c.aliases);
     c.project = s("project");
     c.links = list("links");
     c.created_by = s("created_by");

@@ -96,7 +96,8 @@
       <button aria-label="Smaller text" onclick={() => resize(-2)}>A−</button>
       <button aria-label="Larger text" onclick={() => resize(2)}>A+</button>
     </header>
-    <div class="text" style="font-size: {size}px">
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="text" style="font-size: {size}px" onclick={(e) => { if ((e.target as Element).closest('a')) e.preventDefault() }}>
       {#if page?.notes}{@html page.notes}{:else}<p class="muted">No notes on this slide.</p>{/if}
     </div>
   </section>

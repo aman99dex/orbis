@@ -111,6 +111,13 @@ assert.deepEqual([isMod(ctrl, 'mac'), isMod(meta, 'mac'), isMod(ctrl, 'windows')
 // Obsidian habits.
 assert.equal(hideComments('a %%x%% b\n%%\ny\n%%\nc'), 'a  b\n\n\n\nc')
 assert.equal(hideComments('`%%a%%`\n```\n%%b%%\n```\n50% and %% alone'), '`%%a%%`\n```\n%%b%%\n```\n50% and %% alone')
+{
+  const from = Date.now(), open = '<!-- '.repeat(100_000)
+  assert.equal(hideComments(open), open)
+  const { parseSlide } = await import('../frontend/src/lib/deck.ts')
+  parseSlide('<!-- x\n'.repeat(50_000))
+  assert.ok(Date.now() - from < 2000, `unclosed comments take too long: ${Date.now() - from} ms`)
+}
 assert.equal(hideComments('a\n<!-- step -->\nb\n|||\n|a|b|\n`<!--x-->`'), 'a\n\nb\n\n|a|b|\n`<!--x-->`')
 const low = (s) => s.toLowerCase()
 assert.equal(section('# A\n## B\nb\n### C\nc\n## D\nd', 'B', low), '## B\nb\n### C\nc')

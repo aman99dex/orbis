@@ -11,8 +11,8 @@
   import { bodyOffset, slug, toggleTask } from './changes'
   import Changes from './Changes.svelte'
 
-  let { doc, onopen, onwiki, onexternal, onchange }: {
-    doc: api.Doc; onopen: (p: string) => void; onwiki: (name: string) => void; onexternal: (url: string) => void
+  let { doc, epoch = 0, onopen, onwiki, onexternal, onchange }: {
+    doc: api.Doc; epoch?: number; onopen: (p: string) => void; onwiki: (name: string) => void; onexternal: (url: string) => void
     onchange?: (write: () => Promise<unknown>) => Promise<unknown>
   } = $props()
 
@@ -128,8 +128,8 @@
   <div class="column" bind:this={root}>
     <Changes {doc} {onchange} />
     <div class="frame">
-      <!-- the URL doesn't change with the file, so a new revision has to remount to reload it -->
-      {#key doc.revision}
+      <!-- the URL doesn't change with the file or the block-external setting, so either has to remount it -->
+      {#key `${doc.revision} ${epoch}`}
         {#if kind === 'html'}
           <iframe title={doc.card.title} src={api.vaultURL(path)} sandbox="allow-scripts allow-popups allow-forms allow-modals"></iframe>
         {:else if kind === 'image'}

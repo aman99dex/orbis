@@ -39,10 +39,12 @@ td.addRule('table', {
   filter: 'table',
   replacement: (content, node) => {
     const table = node as HTMLTableElement
+    // Tables that only lay a page out are read straight through. First, because `content` is
+    // already converted: doing the cells again at every level doubles the work each time.
+    if (table.querySelector('table')) return `\n\n${content.trim()}\n\n`
     const rows = [...table.rows].map((r) => [...r.cells].map((c) => td.turndown(c.innerHTML).replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|')))
     const width = Math.max(0, ...rows.map((r) => r.length))
-    // Tables that only lay a page out are read straight through.
-    if (width < 2 || table.querySelector('table')) return `\n\n${content.trim()}\n\n`
+    if (width < 2) return `\n\n${content.trim()}\n\n`
     const line = (cells: string[]) => `| ${Array.from({ length: width }, (_, i) => cells[i] ?? '').join(' | ')} |`
     return `\n\n${[line(rows[0]), line(Array(width).fill('---')), ...rows.slice(1).map(line)].join('\n')}\n\n`
   },

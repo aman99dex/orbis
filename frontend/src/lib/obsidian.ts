@@ -5,12 +5,27 @@ type Md = InstanceType<typeof MarkdownIt>
 
 // Whichever starts first wins: a code fence, inline code, a comment (%% or HTML, which slides
 // use for steps and notes) or the ||| between slide columns.
-const PARTS = /(^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:^ {0,3}\2[`~]*[ \t]*$|(?![\s\S])))?)|(`+)(?:(?!\3)[^\n])+?\3|%%[\s\S]*?%%|<!--[\s\S]*?-->|^\|\|\|[ \t]*$/gm
+const PARTS = /(^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:^ {0,3}\2[`~]*[ \t]*$|(?![\s\S])))?)|(`+)(?:(?!\3)[^\n])+?\3|%%[\s\S]*?%%|<!--|^\|\|\|[ \t]*$/gm
 
 /** Comments leave only their line breaks, so line numbers (checkboxes, edit marks) still hold.
  *  A `%%` with no partner is text. */
-export const hideComments = (s: string) =>
-  /%%|<!--|\|\|\|/.test(s) ? s.replace(PARTS, (m) => (/^(%%|<!--|\|\|\|)/.test(m) ? m.replace(/[^\n]/g, '') : m)) : s
+export function hideComments(s: string): string {
+  if (!/%%|<!--|\|\|\|/.test(s)) return s
+  let out = '', at = 0, closed = true
+  PARTS.lastIndex = 0
+  for (let m; (m = PARTS.exec(s)); ) {
+    let end = PARTS.lastIndex
+    if (m[0] === '<!--') {
+      // By hand: a pattern would look for the missing end again from every opening.
+      const i = closed ? s.indexOf('-->', end) : -1
+      if (i < 0) { closed = false; continue }
+      end = PARTS.lastIndex = i + 3
+    } else if (!/^(%%|\|\|\|)/.test(m[0])) continue
+    out += s.slice(at, m.index) + s.slice(m.index, end).replace(/[^\n]/g, '')
+    at = end
+  }
+  return out + s.slice(at)
+}
 
 const BLOCK_ID = /(?:^|[ \t]+)\^([A-Za-z0-9-]+)[ \t]*$/
 

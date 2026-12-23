@@ -38,7 +38,7 @@
     save({ view, ...(view === 'board' && !cfg.order && String(cfg.group || 'status') === 'status' ? { order: ['todo', 'doing', 'done'] } : {}) })
 
   const keys = $derived([...new Set(all.flatMap((r) => Object.keys(r.props)))].sort())
-  const columns = $derived(Array.isArray(cfg.columns) ? cfg.columns.map(String) : keys.slice(0, 6))
+  const columns = $derived(Array.isArray(cfg.columns) ? [...new Set(cfg.columns.map(String))].filter((c) => c !== 'title') : keys.slice(0, 6))
   const value = (r: api.PropRow, by: string) => (by === 'title' ? r.title : r.props[by])
 
   const shown = $derived.by(() => {

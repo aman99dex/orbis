@@ -165,6 +165,9 @@
     } catch (e) { problem = `The theme wasn't saved: ${e}` }
     root.focus()
   }
+  /** A link in the notes would replace the whole app. */
+  const stayPut = (e: MouseEvent) => { if ((e.target as Element).closest('a')) e.preventDefault() }
+
   function setTransition(value: string) {
     transition = value
     try { localStorage.setItem('orbis-transition', value) } catch {}
@@ -245,7 +248,8 @@
     {#if typed}<p class="typed" role="status">Go to slide {typed}, then Enter</p>{/if}
     {#if problem}<p class="typed" role="alert">{problem}</p>{/if}
     {#if notes}
-      <section class="notes" aria-label="Speaker notes">
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+      <section class="notes" aria-label="Speaker notes" onclick={stayPut}>
         {#if page?.notes}{@html page.notes}{:else}<p>No notes on this slide.</p>{/if}
       </section>
     {/if}

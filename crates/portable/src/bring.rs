@@ -435,6 +435,16 @@ pub fn bring(v: &Vault, src: &Source) -> Result<Brought> {
         }
     }
 
+    // A database opens as a table: a view of the folder its pages are in.
+    for dir in columns.keys().filter_map(|d| plan.moved.get(d)) {
+        let dir = tmp.path().join(dir);
+        if dir.is_dir()
+            && let Ok(mut f) = File::create_new(dir.join("Table.view.json"))
+        {
+            io::Write::write_all(&mut f, b"{\"view\": \"table\"}\n")?;
+        }
+    }
+
     let folder = free_folder(v, &name);
     fs::rename(tmp.path(), v.root.join(&folder)).with_context(|| format!("save {folder}"))?;
     let plan = Plan { files: written, moved: HashMap::new() };

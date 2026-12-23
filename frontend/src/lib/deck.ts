@@ -15,9 +15,10 @@ function scan(src: string): { lines: Line[]; notes: string[] } {
   const lines: Line[] = [], notes: string[] = []
   let fence = '', comment: string[] | null = null
   const all = src.split(/\r?\n/)
+  const lastEnd = all.findLastIndex((x) => x.includes('-->'))
   for (let i = 0; i < all.length; i++) {
     let l = all[i]
-    if (!comment && !fence && /^ {0,3}<!--/.test(l) && all.slice(i).some((x) => x.includes('-->'))) {
+    if (!comment && !fence && /^ {0,3}<!--/.test(l) && i <= lastEnd) {
       comment = []
       l = l.replace(/^ {0,3}<!--/, '')
     }

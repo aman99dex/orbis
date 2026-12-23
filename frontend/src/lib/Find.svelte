@@ -31,13 +31,14 @@
     clearTimeout(timer)
     const n = ++run
     const query = { text, case: matchCase, word, regex }, w = replacing ? withText : ''
-    if (!query.text) { shown = null; error = ''; return }
+    if (!query.text) { shown = null; error = ''; stale = false; return }
     try {
       const found = await api.find(query, w)
       if (n !== run) return
       if (JSON.stringify(query) !== JSON.stringify(shown?.query)) off.clear() // new replacement words keep the ticks
       shown = { query, with: w, found }
       error = ''
+      stale = false
     } catch (e) {
       if (n === run) { shown = null; error = String(e) }
     }
@@ -47,7 +48,7 @@
     run++ // what is on screen is no longer what was asked for
     stale = true
     clearTimeout(timer)
-    timer = setTimeout(() => search().finally(() => (stale = false)), 200)
+    timer = setTimeout(search, 200)
   })
   let stale = $state(false)
   onMount(() => api.onVaultChanged(() => search()))
