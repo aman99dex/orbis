@@ -231,6 +231,8 @@ fn saving_waits_for_a_reader() {
 
 #[test]
 fn titles_and_summaries_from_the_text() {
+    assert_eq!(text::default_title("work/Plan.view.json", "{}"), "Plan");
+    assert_eq!(text::default_title("templates/meeting.md", "# {{title}}\n"), "meeting");
     let (_d, v) = open();
     let card = |p: &str, s: &str| {
         v.write_raw(p, s.as_bytes()).unwrap();

@@ -84,7 +84,9 @@ pub(crate) fn default_title(rel: &str, body: &str) -> String {
         None
     };
     match found.map(|m| m[1].trim().to_string()) {
-        Some(t) if !t.is_empty() => t,
+        // A template's heading is a placeholder until a note is made from it.
+        Some(t) if !t.is_empty() && !t.contains("{{") => t,
+        _ if base(rel).len() > 10 && rel.to_ascii_lowercase().ends_with(".view.json") => base(rel)[..base(rel).len() - 10].to_string(),
         // Code and data files keep their extension: "style.css", not "style".
         _ if type_for_ext(split_ext(rel).1) == "file" => base(rel).to_string(),
         _ => split_ext(base(rel)).0.to_string(),

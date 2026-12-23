@@ -68,7 +68,7 @@ function card(path: string): Card {
   const get = (k: string) => fm.match(new RegExp(`^${k}: *(.*)$`, 'm'))?.[1] ?? ''
   const type = /\.(md|markdown|txt)$/i.test(path) ? 'note' : /\.pdf$/i.test(path) ? 'pdf' : /\.(png|jpe?g|gif|webp|svg)$/i.test(path) ? 'image' : /\.html?$/i.test(path) ? 'page' : 'file'
   return {
-    path, type, title: get('title') || c.match(/<title>(.*?)<\/title>/)?.[1] || c.match(/^# +(.+)$/m)?.[1] || path.split('/').pop()!.replace(/\.md$/, ''),
+    path, type, title: get('title') || c.match(/<title>(.*?)<\/title>/)?.[1] || c.match(/^# +((?!.*\{\{).+)$/m)?.[1] || path.split('/').pop()!.replace(/\.(md|view\.json)$/, ''),
     summary: get('summary'), tags: get('tags') ? get('tags').split(', ') : undefined,
     aliases: get('aliases') ? get('aliases').split(', ') : undefined,
     created_by: 'human', updated: '2026-01-01T00:00:00Z',
