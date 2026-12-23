@@ -323,7 +323,7 @@ impl Server {
     }
 
     fn by_property(&self, q: &Query, key: &str, value: Option<&str>, max: usize) -> Result<Value> {
-        let is = |v: &Value, want: &str| v.as_str().map_or_else(|| v.to_string() == want, |s| s.eq_ignore_ascii_case(want));
+        let is = |v: &Value, want: &str| v.as_str().map_or_else(|| *v.to_string() == *want, |s| s.eq_ignore_ascii_case(want));
         let mut rows = self.ix.rows("")?;
         rows.retain(|r| {
             let Some(v) = r.props.get(key) else { return false };
