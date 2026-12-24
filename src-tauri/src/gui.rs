@@ -54,7 +54,7 @@ impl App {
     /// program for the folder takes it from here.
     pub(crate) fn trusted(&self) -> Result<Arc<Folder>> {
         let f = self.folder();
-        if !folders::load(&self.trust_file()).contains(&f.ix.v.root) {
+        if !folders::is_trusted(&self.trust_file(), &f.ix.v.root) {
             bail!("this folder isn't trusted to run programs");
         }
         Ok(f)
@@ -1055,6 +1055,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
         // run code (run.rs)
 
         // agents (agents.rs)
+        crate::agents::agent_words,
 
         // git (git.rs)
         crate::git::git_here, crate::git::git_state, crate::git::git_compare, crate::git::git_commit, crate::git::git_switch, crate::git::git_init,
@@ -1063,6 +1064,14 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
 }
 
 pub fn run(root: Option<PathBuf>) -> tauri::Result<()> {
+    // Windows looks for a DLL in the folder a program was started from, and opening a terminal asks for
+    // one Windows itself doesn't have: started from inside a folder, Orbis would run that folder's.
+    #[cfg(windows)]
+    // SAFETY: only narrows where this process looks.
+    unsafe {
+        use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, SetDefaultDllDirectories};
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+    };
     let commands = commands();
     let mut builder = tauri::Builder::default();
     if cfg!(target_os = "macos") {

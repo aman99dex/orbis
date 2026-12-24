@@ -134,7 +134,7 @@ export function terminalRun(words: string[], env: Record<string, string>, cols: 
 /** Which of these programs are installed. */
 export const programs = (names: string[]) => call<string[]>('programs', { names })
 export const trusted = () => call<boolean>('trusted')
-export const trustFolder = () => call<null>('trust_folder')
+export const trustFolder = (root: string) => call<null>('trust_folder', { root })
 export const terminalWrite = (id: number, data: string) => call<null>('terminal_write', { id, data })
 /** Tells the shell side how much is on screen; it holds a program that is too far ahead. */
 export const terminalDrawn = (id: number, n: number) => call<null>('terminal_drawn', { id, n })

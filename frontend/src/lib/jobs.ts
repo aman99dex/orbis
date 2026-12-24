@@ -6,14 +6,20 @@ export type Job = {
   words: string[]
   /** The tab's name. */
   title: string
+  /** A short line shown beside the command. */
+  note?: string
   /** Jobs of one slot share a tab: a new one takes the place of the last, once that has ended. */
   slot?: string
   env?: Record<string, string>
 }
-/** How a job ended, and all it printed. */
+/** How a job ended, and what its terminal still shows of what it printed: the last 10,000 lines, and
+ *  nothing from before it cleared the screen. */
 export type Ended = { code: number; text: string }
 
-type Host = { run: (job: Job) => Promise<Ended | null>; trust: () => Promise<boolean> }
+/** The words as a person would type them. Only ever shown. */
+export const typed = (words: string[]) => words.map((w) => (/\s|^$/.test(w) ? `"${w}"` : w)).join(' ')
+
+type Host = { run: (job: Job) => Promise<Ended | null>; trust: () => Promise<boolean>; fail: (e: unknown) => void }
 let host: Host
 export const serve = (h: Host) => (host = h)
 
@@ -22,3 +28,5 @@ export const serve = (h: Host) => (host = h)
 export const run = (job: Job) => host.run(job)
 /** For what starts programs without a terminal (git, a language server). Asks once per folder. */
 export const trust = () => host.trust()
+/** Shows an error where every other one shows. */
+export const fail = (e: unknown) => host.fail(e)
