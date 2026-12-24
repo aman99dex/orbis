@@ -7,6 +7,7 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   const row = (p) => at(`.git li button[data-path="${p}"]`)
   const box = (p) => at(`.git input[aria-label="Commit ${p}"]`)
   const refresh = async () => { await click(await button('Refresh')) }
+  const FOCUS = `return document.activeElement?.getAttribute('aria-label')`
   const palette = async () => { await key('k', 2); await type('git changes'); await key('Enter') }
   const boxes = () => js(`return [...document.querySelectorAll('.git li')].map((l) => l.querySelector('button').dataset.path + (l.querySelector('input').disabled ? ' off' : l.querySelector('input').checked ? ' yes' : ' no')).join()`)
 
@@ -32,6 +33,8 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   check('no message, no commit', await js(`return document.querySelector('.commit .primary').disabled`))
   await click(await at('.commit textarea')); await type('First version'); await key('Enter', 2)
   check('Ctrl+Enter commits them all', await has('Committed 30') && await has('Nothing has changed since the last commit') && (await js(`return window.__mock.git.commits.length`)) === 1, await text())
+  check('with nothing left to commit the keyboard is on the branch button', await js(FOCUS) === 'Branch main. Switch branch')
+  check('news is told in one place that is always there', await js(`return document.querySelectorAll('.git [role=status]').length`) === 1 && await js(`return document.querySelectorAll('.git [role=alert]').length`) === 0)
   await shot('clean')
 
   // Changes of every kind, made while the pane is open.
@@ -90,21 +93,27 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await js(`window.__mock.remove('notes/came later.md')`); await until(`document.querySelectorAll('.git li').length === 5`)
   await click(await at('.commit .primary'))
   check('only the ticked files went in', await has('Committed 3 files', '.git', 6000) && (await boxes()) === 'notes/note-1.md yes,notes/note-2.md yes', await boxes())
+  check('and the keyboard is on the message for the next one', await until(`document.activeElement?.matches('.commit textarea')`), await js(FOCUS))
   check('under that message', (await js(`return window.__mock.git.commits.at(-1)`)).startsWith('Three of them: notes/long-handbook.md, notes/note-3.md'))
 
   // What was staged elsewhere, and what can't be committed.
   await git(`g.as = { 'notes/note-1.md': { staged: 'part' }, 'notes/note-4.md': { why: 'It has a conflict to settle first', staged: 'part' } }`); await refresh()
-  check('only staged files start ticked; a conflict can’t be', await until(`document.querySelectorAll('.git li').length === 3`) && (await boxes()) === 'notes/note-1.md yes,notes/note-2.md no,notes/note-4.md off' && (await text()).includes('Partly staged'), await boxes())
+  check('only staged files start ticked; a conflict can’t be', await until(`document.querySelectorAll('.git li').length === 3`) && (await boxes()) === 'notes/note-1.md yes,notes/note-2.md no,notes/note-4.md off' && (await text()).includes('Partly staged') && (await text()).includes('Only what you had already staged is ticked') && (await text('.git ul')).includes('It has a conflict to settle first.'), await boxes())
   await git(`g.busy = 'merge'`); await refresh()
-  check('a merge in progress is explained and stops both', await has('A merge is in progress') && await js(`return document.querySelector('.branch').disabled && document.querySelector('.commit .primary').disabled`))
+  check('a merge in progress is explained and stops both', await has('A merge is in progress') && await has('delete the <<<<<<<, ======= and >>>>>>> lines') && await js(`return document.querySelector('.branch').disabled && document.querySelector('.commit .primary').disabled`))
   await shot('merge')
   await git(`g.busy = null; g.as = {}`); await refresh()
 
   // Branches.
   await click(await at('.git .branch')); await click(await menuItem('New branch'))
   check('naming a branch has the keyboard', await until(`document.activeElement?.getAttribute('aria-label') === 'Name of the new branch'`))
+  await key('Escape')
+  check('Escape there goes back to the branch button', await until(`document.activeElement?.matches('.branch') && !document.querySelector('.git .top input')`))
+  await click(await at('.git .branch')); await click(await menuItem('New branch')); await click(await button('Cancel'))
+  check('and so does Cancel', await until(`document.activeElement?.matches('.branch') && !document.querySelector('.git .top input')`))
+  await click(await at('.git .branch')); await click(await menuItem('New branch'))
   await type('my idea'); await key('Enter')
-  check('a new branch is made and switched to', await has('Now on my-idea') && (await text('.git .branch')).includes('my-idea'), await text('.git .top'))
+  check('a new branch is made and switched to', await has('Now on my-idea') && (await text('.git .branch')).includes('my-idea') && await until(`document.activeElement?.matches('.branch')`), await text('.git .top'))
   await agentWrites('notes/idea.md', '# Idea\n'); await until(`document.querySelectorAll('.git li').length === 3`)
   await click(await at('.commit textarea')); await type('On the idea'); await click(await at('.commit .primary')); await has('Nothing has changed')
   await openItem('Idea'); await click(await at('.panes [aria-label="Git changes"]'))
@@ -132,6 +141,12 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await click(await row('notes/long-handbook.md'))
   check('720x480: a file takes the list’s place', await until(`document.querySelector('.diff .added') && !document.querySelector('.git li')`))
   await shot('small-diff')
+  await key('Enter'); await until(`document.querySelector('.git li')`)
+  await click(await at('.commit textarea')); await type('Handbook'); await git(`g.refuse = 'Git didn\\'t commit. Your files are as they were.\\n' + 'one more line\\n'.repeat(12)`); await key('Enter', 2)
+  check('720x480: a long notice leaves the message box in reach', await has('Your files are as they were') && await js(`const g = document.querySelector('.git'); g.scrollTop = 1e4; const b = document.querySelector('.commit .primary').getBoundingClientRect(); return b.height > 20 && b.bottom <= innerHeight && document.querySelector('.git ul').clientHeight >= 60`))
+  await shot('small-notice')
+  await js(`document.querySelector('.git').scrollTop = 0`); await refresh()
+  await click(await row('notes/long-handbook.md')); await until(`document.querySelector('.diff')`)
   await key('Enter')
   check('and Back has the keyboard, and gives it back', await until(`document.activeElement?.dataset.path === 'notes/long-handbook.md'`))
   await size(1320, 840)

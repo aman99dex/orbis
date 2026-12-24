@@ -71,11 +71,21 @@
   }
   const able = $derived(files.filter((f) => !f.why))
   const picked = $derived(files.filter(ticked))
+  const conflict = (f: git.GitFile) => !!f.why?.includes('conflict')
   const count = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`
-  const KINDS = { new: 'new', changed: 'changed', removed: 'removed', renamed: 'renamed' }
 
+  /** The keyboard goes to the first of these there is, unless the person has put it somewhere else meanwhile. */
+  async function focus(...to: string[]) {
+    await tick()
+    const at = document.activeElement
+    if (at && at !== document.body && !at.matches(':disabled')) return
+    for (const sel of to) {
+      const el = pane?.querySelector<HTMLElement>(`${sel}:enabled`)
+      if (el) return el.focus()
+    }
+  }
   /** One thing at a time; what went wrong is shown, git's own words under ours. */
-  async function act(what: string, f: () => Promise<string>) {
+  async function act(what: string, f: () => Promise<string>, ...then: string[]) {
     if (kept.busy) return
     kept.busy = what
     error = notice = ''
@@ -85,6 +95,7 @@
     kept.slow = kept.stopping = false
     kept.busy = ''
     await load()
+    await focus(...then)
   }
   const saved = async () => { if (!(await saveTyped())) throw 'What you typed beside this couldn’t be saved, so nothing was done.' }
   const stop = () => { kept.stopping = true; git.stop().catch((e) => { kept.stopping = false; error = String(e) }) }
@@ -96,7 +107,7 @@
     kept.message = ''
     picks.clear()
     return `Committed ${count(n)} (${id}).`
-  })
+  }, '.commit textarea', '.branch')
   const goTo = (to: string, isNew = false) => act('Switching…', async () => {
     const along = files.length && !isNew ? ' What you haven’t committed came along.' : ''
     await saved()
@@ -104,8 +115,9 @@
     naming = false
     picks.clear()
     return `Now on ${seenName(to)}.${along}${left ? `\n${left}` : ''}`
-  })
-  const start = () => act('Starting…', async () => { await git.init(); return '' })
+  }, '.top input', '.branch')
+  const unname = () => { naming = false; focus('.branch') }
+  const start = () => act('Starting…', async () => { await git.init(); return '' }, '.commit textarea', '.branch')
 
   async function back() {
     const was = chosen
@@ -128,7 +140,7 @@
 <svelte:window onfocus={load} />
 
 {#snippet told(text: string, cls: string)}
-  <div class={['told', cls]} role={cls === 'bad' ? 'alert' : 'status'}>
+  <div class={['told', cls]}>
     <p>{first(text)}</p>
     {#if rest(text).trim()}<pre>{rest(text)}</pre>{/if}
   </div>
@@ -142,7 +154,7 @@
       {#if error}{@render told(error, 'bad')}{/if}
     </div>
   {:else if unread}
-    <div class="empty">{@render told(unread, 'bad')}<button class="line" onclick={load}>Try again</button></div>
+    <div class="empty" role="alert">{@render told(unread, 'bad')}<button class="line" onclick={load}>Try again</button></div>
   {:else if repo && !repo.installed}
     <div class="empty">
       <p>Git isn’t installed on this computer. Get it from git-scm.com, then open Orbis again.</p>
@@ -151,14 +163,14 @@
     </div>
   {:else if repo && !repo.repo}
     <div class="empty">
-      <p>This folder isn’t a Git repository yet. Starting one lets you commit versions of your files and go back to them. It adds a hidden .git folder and changes none of your files. Nothing leaves this computer.</p>
+      <p>This folder isn’t a Git repository yet. Starting one lets you commit, which saves a version of your files. Getting an old version back needs a terminal. It adds a hidden .git folder and changes none of your files. Nothing leaves this computer.</p>
       <button class="primary" disabled={!!kept.busy} onclick={start}>Start a repository here</button>
       {#if error}{@render told(error, 'bad')}{/if}
     </div>
   {:else if repo}
     <div class="top">
       <div class="where">
-        <button class="line branch" aria-haspopup="menu" aria-expanded={picking} disabled={!!kept.busy || !!repo.busy} title="Switch branch" onclick={() => (picking = !picking)}>
+        <button class="line branch" aria-haspopup="menu" aria-expanded={picking} disabled={!!kept.busy || !!repo.busy} title="Switch branch" aria-label="{repo.branch === null ? 'No branch' : `Branch ${seenName(repo.branch)}`}. Switch branch" onclick={() => (picking = !picking)}>
           <Icon name="git" /><span>{repo.branch === null ? 'No branch' : seenName(repo.branch)}</span><Icon name="updown" />
         </button>
         {#if picking}
@@ -173,28 +185,30 @@
       </div>
       {#if naming}
         <form onsubmit={(e) => { e.preventDefault(); const to = name.trim().replace(/\s+/g, '-'); if (to) goTo(to, true) }}>
-          <input {@attach (el) => el.focus()} bind:value={name} aria-label="Name of the new branch" placeholder="Name of the new branch" spellcheck="false" onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); naming = false } }} />
+          <input {@attach (el) => el.focus()} bind:value={name} aria-label="Name of the new branch" placeholder="Name of the new branch" spellcheck="false" onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); unname() } }} />
           <button class="line" type="submit" disabled={!name.trim() || !!kept.busy}>Make it</button>
-          <button type="button" onclick={() => (naming = false)}>Cancel</button>
+          <button type="button" onclick={unname}>Cancel</button>
         </form>
       {/if}
       <button class="line again" onclick={() => { error = notice = ''; load() }}>Refresh</button>
     </div>
 
-    {#if kept.slow}
-      <div class="slow" role="status">
-        <p class="say">Still working. {kept.busy === 'Switching…' ? 'Large files or a hook can take a while. Until it is done nothing you type is saved.' : 'If you sign your commits, look for a window asking for a passphrase.'}</p>
-        <button class="line" disabled={kept.stopping} onclick={stop}>{kept.stopping ? 'Stopping…' : 'Stop'}</button>
+    <div class="news">
+      <!-- Always here: a screen reader only reads out what changes in a region it knows. -->
+      <div role="status">
+        {#if kept.slow}<p class="say">Still working. {kept.busy === 'Switching…' ? 'Large files or a hook can take a while. Until it is done nothing you type is saved.' : 'If you sign your commits, look for a window asking for a passphrase.'}</p>{/if}
+        {#if error}{@render told(error, 'bad')}{/if}
+        {#if notice}{@render told(notice, '')}{/if}
       </div>
-    {/if}
+      {#if kept.slow}<button class="line" disabled={kept.stopping} onclick={stop}>{kept.stopping ? 'Stopping…' : 'Stop'}</button>{/if}
+    </div>
     {#if repo.busy}
       <p class="say">A {repo.busy} is in progress. Finish it, or call it off, in a terminal: <code>git {repo.busy} --continue</code> or <code>git {repo.busy} --abort</code>. Until then nothing can be committed or switched here.</p>
+      {#if files.some(conflict)}<p class="say">For each file marked conflict: open it, keep the lines you want, delete the <code>{'<<<<<<<'}</code>, <code>=======</code> and <code>{'>>>>>>>'}</code> lines, then run <code>git add</code> with its name in a terminal.</p>{/if}
     {:else if !repo.branch}
       <p class="say">You are on an older or loose commit ({repo.head}), not on a branch. Make a new branch to commit here, or switch to one.</p>
     {/if}
     {#if repo.part}<p class="say">This folder is part of a larger repository. Only changes in this folder are listed.</p>{/if}
-    {#if error}{@render told(error, 'bad')}{/if}
-    {#if notice}{@render told(notice, '')}{/if}
 
     {#if !files.length && !repo.more}
       <div class="empty"><p>{repo.head ? 'Nothing has changed since the last commit.' : 'There is nothing here to commit yet.'}</p></div>
@@ -205,22 +219,24 @@
             {#if able.length}
               <label class="all"><input type="checkbox" checked={picked.length === able.length} {@attach (el) => { el.indeterminate = picked.length > 0 && picked.length < able.length }}
                 onchange={(e) => pick(able, e.currentTarget.checked)} />{count(files.length)} changed</label>
+              {#if staged && !picks.size && picked.length < able.length}<p class="say">Only what you had already staged is ticked.</p>{/if}
             {/if}
             <ul aria-label="Changed files">
               {#each files as f (f.path)}
                 <li class={{ on: shown === f }}>
                   <input type="checkbox" checked={ticked(f)} disabled={!!f.why} title={f.why} aria-label="Commit {seenName(f.path)}" onchange={(e) => pick([f], e.currentTarget.checked)} />
                   <button data-path={f.path} aria-current={shown === f} title={seenName(f.path)} onclick={() => choose(f.path)}>
-                    <span class={['file', { gone: f.kind === 'removed' }]}>{seenName(base(f.path))}</span><small>{f.why?.includes('conflict') ? 'conflict' : KINDS[f.kind]}</small>
+                    <span class={['file', { gone: f.kind === 'removed' }]}>{seenName(base(f.path))}</span><small>{conflict(f) ? 'conflict' : f.kind}</small>
                     {#if folder(f.path)}<small class="in">{seenName(folder(f.path))}</small>{/if}
                     {#if f.staged === 'part' && !f.why}<small class="in">Partly staged. All of it will be committed.</small>{/if}
+                    {#if f.why}<small class="in">{f.why}.</small>{/if}
                   </button>
                 </li>
               {/each}
             </ul>
             {#if repo.more}<p class="say">{count(repo.more)} more can’t be shown. Use a terminal for those.</p>{/if}
             <form class="commit" onsubmit={(e) => { e.preventDefault(); commit() }}>
-              <textarea bind:value={kept.message} rows="2" aria-label="What changed" placeholder="What changed?" onkeydown={(e) => { if (isMod(e) && e.key === 'Enter') { e.preventDefault(); commit() } }}></textarea>
+              <textarea bind:value={kept.message} rows="2" aria-label="What changed" placeholder="What changed? (needed to commit)" onkeydown={(e) => { if (isMod(e) && e.key === 'Enter') { e.preventDefault(); commit() } }}></textarea>
               <button class="primary" title="{modKey} Enter" disabled={!!kept.busy || !!repo.busy || !repo.branch || !picked.length || !kept.message.trim()}>{kept.busy || `Commit ${count(picked.length)}${repo.branch ? ` to ${seenName(repo.branch)}` : ''}`}</button>
             </form>
           </div>
@@ -232,7 +248,7 @@
 </div>
 
 <style>
-  .git { display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 300px; padding: 12px 16px; }
+  .git { display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 300px; padding: 12px 16px; overflow-y: auto; }
   .line { padding: 4px 10px; border: 1.5px solid var(--line); }
   .empty { max-width: 560px; margin: 32px auto; }
   .empty > p { margin: 0 0 12px; overflow-wrap: anywhere; }
@@ -250,13 +266,15 @@
   .menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 4px; }
   .tick { display: flex; flex: none; width: 17px; }
   .say { flex: none; margin: 0; color: var(--ink-2); overflow-wrap: anywhere; }
-  .slow { display: flex; flex: none; align-items: center; gap: 12px; }
+  .news { display: flex; flex: none; align-items: center; gap: 12px; }
+  .news > div { flex: 0 1 auto; min-width: 0; }
+  .news:not(:has(p)) { margin-top: -8px; } /* takes no room while it is empty */
   code { font: 13px var(--mono); }
   .told { flex: none; }
   .told p { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
   .told.bad p { color: var(--danger); }
   .told pre { max-height: 140px; margin: 6px 0 0; overflow: auto; padding: 8px 12px; border-radius: 8px; background: var(--sheet-2); color: var(--ink-2); font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .cols { flex: 1; display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px; min-height: 0; }
+  .cols { flex: 1; display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px; min-height: 220px; }
   .cols.narrow { grid-template-columns: minmax(0, 1fr); }
   .left { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; }
   .all { display: flex; flex: none; align-items: center; gap: 8px; min-height: 36px; padding: 0 6px; font-weight: 700; }
