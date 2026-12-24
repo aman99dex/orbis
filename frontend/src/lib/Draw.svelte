@@ -254,7 +254,7 @@
   .conflict span { flex: 1; min-width: 20ch; }
   .conflict button { border: 1.5px solid var(--line); background: var(--sheet); }
   .broken { flex: 1; overflow: auto; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; padding: 24px; text-align: center; }
-  .broken h2 { margin: 0; font-size: 24px; font-weight: 800; }
+  .broken h2 { margin: 0; font-size: 24px; font-weight: 700; }
   .broken p { margin: 0; color: var(--ink-2); }
   .broken .path { font: 13px var(--mono); overflow-wrap: anywhere; max-width: 100%; }
 </style>

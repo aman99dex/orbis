@@ -110,6 +110,6 @@ function watch() {
   if (watching) return
   watching = true
   const redraw = () => { for (const b of document.querySelectorAll<HTMLElement>('.diagram')) draw(b, b.dataset.source!) }
-  new MutationObserver(redraw).observe(document.documentElement, { attributeFilter: ['data-theme'] })
+  new MutationObserver(redraw).observe(document.documentElement, { attributeFilter: ['data-theme', 'data-look'] })
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', redraw)
 }

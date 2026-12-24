@@ -501,7 +501,7 @@ fn references(app: State<App>, path: String) -> Cmd<References> {
 
 #[tauri::command(async)]
 fn find(app: State<App>, query: Find, with: String) -> Cmd<Found> {
-    text(app.folder().ix.v.find(&query, &with))
+    text(app.folder().ix.find(&query, &with))
 }
 
 /// One write across many files, under the locks; what changed is reindexed and announced.
@@ -994,7 +994,7 @@ fn open(handle: &AppHandle, root: &Path) -> Result<Folder> {
 fn sync_behind(handle: &AppHandle, f: Arc<Folder>) {
     let handle = handle.clone();
     std::thread::spawn(move || {
-        if let Err(e) = f.ix.sync() {
+        if let Err(e) = f.ix.sync_listed(|| changed(&handle, Vec::new())) {
             eprintln!("orbis: initial sync: {e:#}");
         }
         changed(&handle, Vec::new());

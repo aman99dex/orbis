@@ -79,7 +79,7 @@ fn base(rel: &str) -> &str {
     rel.rsplit('/').next().unwrap_or(rel)
 }
 
-pub(crate) fn default_title(rel: &str, body: &str) -> String {
+pub fn default_title(rel: &str, body: &str) -> String {
     let found = if is_md(rel) {
         MD_HEADING.captures(body)
     } else if matches!(ext_of(rel).as_str(), ".html" | ".htm") {

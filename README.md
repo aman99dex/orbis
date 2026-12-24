@@ -63,10 +63,12 @@ On a Mac, read `Ctrl` as `⌘`. `Ctrl /` in the app lists every shortcut.
 - **Organise.** Give notes properties and see a folder as a table, a board or a calendar. One list of all tasks,
   one of all tags (rename or merge a tag everywhere). Pin the notes you use most, and drag files and folders where
   they belong: links to them keep working, and each note shows what links to it. **Orbit** (`Ctrl G`) draws the connections.
-- **Find.** `Ctrl K` jumps to any file or command, `Alt ←` goes back. `Ctrl Shift F` finds and replaces across every note, shows each
+- **Find.** `Ctrl K` jumps to any file or command, `Alt ←` goes back. `Ctrl Shift F` finds and replaces across every note and code file, shows each
   change first, and can undo it. Text inside PDFs is searched too.
+- **Make it yours.** Three styles, Orbit, Harbor and Daylight, each light and dark, in the settings menu.
 - **Capture.** `Ctrl Shift Space`, from any app while Orbis is running, adds a line to today's note.
 - **Code.** Any text file opens in a code editor with colours for its language, line numbers, folding and find.
+  What you type saves itself.
   Make one with **New → Code file**, and rename it to change its type.
 - **Run.** A button on a script or a note's code block runs it in the terminal, with the Python, Node, Go or other
   tool you have installed. Output goes into a note only when you press **Keep output**.

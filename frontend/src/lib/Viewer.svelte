@@ -208,7 +208,7 @@
   .img, .other { position: absolute; inset: 0; overflow: auto; display: flex; padding: 24px; }
   .img img { margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
   .other { flex-direction: column; align-items: center; text-align: center; gap: 8px; }
-  .other h2 { margin: auto 0 0; font-size: 24px; font-weight: 800; }
+  .other h2 { margin: auto 0 0; font-size: 24px; font-weight: 700; }
   .other p { margin: 0; color: var(--ink-2); }
   .other .path { font: 13px var(--mono); overflow-wrap: anywhere; max-width: 100%; }
   .other button { margin: 8px 0 auto; padding: 8px 18px; }

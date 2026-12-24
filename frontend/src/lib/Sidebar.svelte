@@ -5,12 +5,14 @@
   import { menu } from './menu'
   import { buildTree, flatten, moved as renamed, parentOf, within, type Row, type Sort } from './tree'
   import { fileManager, modKey } from './platform'
+  import { LOOKS } from './scene'
   import { templates } from './notes'
   import { here as inGit, lookHere } from './git'
 
-  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onnewfile, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, pins, onpin, onbeside, onmove, onrenamefolder, ontrashfolder, onduplicate, ontheme, ontoday, onfromtemplate, onexportfile, onsize, onexport, onimportzip, onmemory, onconnect, onbring, onpane, onterminal }: {
+  let { cards, folders, changed, current, info, theme, look, onlook, memory, onopen, onnew, onnewfolder, onnewfile, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, pins, onpin, onbeside, onmove, onrenamefolder, ontrashfolder, onduplicate, ontheme, ontoday, onfromtemplate, onexportfile, onsize, onexport, onimportzip, onmemory, onconnect, onbring, onpane, onterminal }: {
     cards: Card[]; folders: string[]; changed: Set<string>; current: string | null
-    info: FolderInfo | null; theme: string; memory: boolean
+    info: FolderInfo | null; theme: string; look: string; memory: boolean
+    onlook: (l: string) => void
     onopen: (path: string, newTab?: boolean) => void
     onnew: (kind: string, folder: string | null) => void
     onnewfolder: (path: string) => void
@@ -301,7 +303,10 @@
 </script>
 
 <aside class="side" aria-label="Files">
-  <button class="new" aria-haspopup="menu" aria-expanded={open === 'new'} onclick={() => show('new')}><Icon name="plus" /><span>New</span></button>
+  <div class="start">
+    <button class="find" onclick={onpalette} title="Search files and commands ({modKey}+K)"><Icon name="search" /><span>Search</span><kbd>{modKey} K</kbd></button>
+    <button class="new" aria-haspopup="menu" aria-expanded={open === 'new'} title="New note, code file, drawing…" onclick={() => show('new')}><Icon name="plus" /><span>New</span></button>
+  </div>
   {#if open === 'new'}
     <div class="menu" role="menu" aria-label="New" style="top:46px" use:menu={close}>
       <button role="menuitem" onclick={pick(() => onnew('note', folderForNew()))}><Icon name="note" />Note</button>
@@ -321,9 +326,8 @@
       <button role="menuitem" onclick={pick(onimport)}><Icon name="upload" />Add files from this computer</button>
     </div>
   {/if}
-  <button class="find" onclick={onpalette}><Icon name="search" /><span class="wide">Search or jump to</span><span class="slim">Search</span><kbd>{modKey} K</kbd></button>
   <div class="panes">
-    <button onclick={() => onpane('find')} title="Find in all notes ({modKey}+Shift+F)"><Icon name="search" />Find</button>
+    <button onclick={() => onpane('find')} title="Find in all files ({modKey}+Shift+F)"><Icon name="search" />Find</button>
     <button onclick={() => onpane('tags')}><Icon name="tag" />Tags</button>
     <button onclick={() => onpane('tasks')}><Icon name="task" />Tasks</button>
     {#if $inGit}<button class="only" aria-label="Git changes" title="Git changes" onclick={() => onpane('git')}><Icon name="git" /></button>{/if}
@@ -384,16 +388,19 @@
     </div>
   {/if}
   {#if open === 'settings'}
-    <div class="menu" role="menu" aria-label="Settings" style="bottom:62px" use:menu={close}>
-      <p>Sort files by</p>
-      {#each [['name', 'Name'], ['new', 'Last changed, newest first'], ['old', 'Last changed, oldest first']] as [v, label] (v)}
-        <button role="menuitemradio" aria-checked={sort === v} onclick={pick(() => sortBy(v as Sort))}><span class="tick">{#if sort === v}<Icon name="check" />{/if}</span>{label}</button>
-      {/each}
-      <hr />
-      <p>Theme</p>
-      {#each [['', 'System'], ['light', 'Light'], ['dark', 'Dark']] as [v, label] (v)}
-        <button role="menuitemradio" aria-checked={theme === v} onclick={pick(() => ontheme(v))}><span class="tick">{#if theme === v}<Icon name="check" />{/if}</span>{label}</button>
-      {/each}
+    <div class="menu" role="menu" aria-label="Settings" style="bottom:62px; right:auto; width:290px" use:menu={close}>
+      <p>Style</p>
+      <!-- These stay open, so the styles can be tried one after another. -->
+      <div class="looks" role="none">
+        {#each LOOKS as [v, label, dot, back] (v)}
+          <button role="menuitemradio" aria-checked={look === v} onclick={() => onlook(v)}><i style="background:{back}"><b style="background:{dot}"></b></i>{label}</button>
+        {/each}
+      </div>
+      <div class="sizes" role="none">
+        {#each [['', 'System'], ['light', 'Light'], ['dark', 'Dark']] as [v, label] (v)}
+          <button role="menuitemradio" aria-checked={theme === v} onclick={() => ontheme(v)}>{label}</button>
+        {/each}
+      </div>
       <hr />
       <p>Text size</p>
       <div class="sizes" role="none">
@@ -401,6 +408,11 @@
           <button role="menuitem" onclick={pick(() => onsize(step))}>{label}</button>
         {/each}
       </div>
+      <hr />
+      <p>Sort files by</p>
+      {#each [['name', 'Name'], ['new', 'Last changed, newest first'], ['old', 'Last changed, oldest first']] as [v, label] (v)}
+        <button role="menuitemradio" aria-checked={sort === v} onclick={pick(() => sortBy(v as Sort))}><span class="tick">{#if sort === v}<Icon name="check" />{/if}</span>{label}</button>
+      {/each}
       <hr />
       <p>Quick capture</p>
       {#each [['CommandOrControl+Shift+Space', `${modKey} Shift Space`], ['CommandOrControl+Alt+Space', `${modKey} Alt Space`], ['Alt+Shift+N', 'Alt Shift N'], ['off', 'Off']] as [v, label] (v)}
@@ -458,13 +470,13 @@
 
 <style>
   .side { display: flex; flex-direction: column; min-height: 0; padding: 4px 10px 10px; position: relative; }
-  .new { display: flex; flex: none; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 40px; border-radius: 10px; background: var(--btn); color: var(--btn-ink); font-weight: 700; }
+  .start { display: flex; flex: none; gap: 6px; margin-bottom: 8px; }
+  .new { display: flex; flex: none; align-items: center; justify-content: center; gap: 5px; height: 34px; padding: 0 12px 0 9px; border-radius: 8px; background: var(--btn); color: var(--btn-ink); font-weight: 600; }
   .new:hover { background: var(--btn); }
-  .find { display: flex; flex: none; align-items: center; gap: 8px; width: 100%; height: 36px; margin: 8px 0 8px; padding: 0 11px; border-radius: 10px; background: var(--chrome-3); color: var(--ink-2); font-size: 15px; font-weight: 500; text-align: left; }
-  .find:hover { background: var(--chrome-3); color: var(--ink); }
+  .find { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; height: 34px; padding: 0 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--sheet); color: var(--ink-2); text-align: left; }
+  .find:hover { border-color: var(--soft); background: var(--sheet); color: var(--ink); }
   .find span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .find .slim { display: none; }
-  @media (max-width: 900px) { .find .wide { display: none; } .find .slim { display: inline; } }
+  @media (max-width: 900px) { .find kbd { display: none; } }
   .panes { display: flex; flex: none; gap: 4px; margin-bottom: 8px; }
   .panes button { display: flex; flex: 1; align-items: center; justify-content: center; gap: 5px; padding: 4px; font-size: 14.5px; color: var(--ink-2); }
   .panes .only { flex: none; width: 30px; }
@@ -473,12 +485,13 @@
   .panes button:hover { background: var(--chrome-3); color: var(--ink); }
   .tree { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; scrollbar-width: thin; overflow-anchor: none; }
   .tree:focus-visible { outline-offset: -2px; border-radius: 8px; }
+  .tree:focus-visible:has(.row.sel) { outline: none; } /* the row shows where the keys are */
   .row { display: flex; align-items: center; gap: 9px; width: 100%; height: 32px; padding-right: 4px; border-radius: 8px; font-size: 15.5px; cursor: pointer; user-select: none; }
   .row:hover { background: var(--chrome-3); }
-  .row.on { background: var(--sheet); font-weight: 700; }
+  .row.on { background: var(--chrome-2); font-weight: 600; }
   .tree:focus-visible .row.sel { box-shadow: inset 0 0 0 2px var(--agent); }
   .row.sel:not(.on) { background: var(--chrome-3); }
-  .row.sec { font-size: 14px; font-weight: 700; color: var(--ink-2); align-items: flex-end; padding-bottom: 4px; gap: 4px; height: 32px; }
+  .row.sec { font-size: 14px; font-weight: 600; color: var(--ink-2); align-items: flex-end; padding-bottom: 4px; gap: 4px; height: 32px; }
   .row.drop, .row.drop:hover { background: var(--sheet-2); box-shadow: inset 0 0 0 2px var(--agent); }
   .row.after { background-image: linear-gradient(var(--line), var(--line)); background-size: 100% 1px; background-repeat: no-repeat; }
   .tree.droproot { box-shadow: inset 0 0 0 2px var(--agent); border-radius: 8px; }
@@ -506,12 +519,16 @@
   .menu button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; padding: 2px 8px; border-radius: 8px; text-align: left; font-size: 15.5px; font-weight: 500; line-height: 1.2; }
   .menu button:hover, .menu button:focus-visible { background: var(--sheet-2); }
   .menu button:focus-visible { outline-offset: -2px; }
-  .menu .cur { font-weight: 700; }
+  .menu .cur { font-weight: 600; }
   .menu .cur :global(.i:last-child) { margin-left: auto; }
-  .menu p { margin: 4px 8px; font-size: 14px; font-weight: 700; color: var(--ink-2); }
+  .menu p { margin: 4px 8px; font-size: 14px; font-weight: 600; color: var(--ink-2); }
   .menu p.why { font-weight: 500; }
   .menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 4px; }
   .tick { display: flex; width: 17px; }
-  .menu .sizes { display: flex; }
+  .menu .sizes, .menu .looks { display: flex; gap: 4px; }
+  .menu .looks button { flex-direction: column; gap: 5px; padding: 6px 2px; font-size: 13.5px; }
+  .menu .looks i { display: grid; place-items: center; width: 100%; height: 34px; border: 1px solid var(--line); border-radius: 7px; }
+  .menu .looks b { width: 14px; height: 14px; border-radius: 50%; }
+  .menu :is(.sizes, .looks) [aria-checked="true"] { background: var(--sheet-2); font-weight: 600; box-shadow: inset 0 0 0 1.5px var(--agent); }
   .menu .sizes button { justify-content: center; padding: 2px 4px; }
 </style>

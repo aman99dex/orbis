@@ -17,13 +17,16 @@ export function loadExcalidraw() {
   return import('./excalidraw')
 }
 
+/** The styles in style.css, each with its button and side bar colour for the picker. */
+export const LOOKS = [['', 'Orbit', '#5A35C0', '#D9CCF5'], ['harbor', 'Harbor', '#F5AC45', '#12232A'], ['daylight', 'Daylight', '#1F4FD8', '#F1F4F8']] as const
+
 const system = () => window.matchMedia('(prefers-color-scheme: dark)')
 export const isDark = () => (document.documentElement.dataset.theme || (system().matches ? 'dark' : 'light')) === 'dark'
 
 /** Calls `cb` when the app's theme may have changed. */
 export function onTheme(cb: () => void): () => void {
   const seen = new MutationObserver(cb)
-  seen.observe(document.documentElement, { attributeFilter: ['data-theme'] })
+  seen.observe(document.documentElement, { attributeFilter: ['data-theme', 'data-look'] })
   const dark = system()
   dark.addEventListener('change', cb)
   return () => { seen.disconnect(); dark.removeEventListener('change', cb) }

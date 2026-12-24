@@ -27,9 +27,9 @@
 {#if found.mentions.length}{@render list('Mentions without a link', found.mentions)}{/if}
 
 <style>
-  h4 { font-size: 15px; font-weight: 750; margin: 20px 0 6px; }
+  h4 { font-size: 15px; font-weight: 700; margin: 20px 0 6px; }
   ul { list-style: none; margin: 0; padding: 0; }
   button { display: block; width: calc(100% + 12px); margin: 0 -6px; padding: 3px 6px; text-align: left; font-weight: 500; }
-  b { font-weight: 650; }
+  b { font-weight: 600; }
   small { display: block; color: var(--ink-2); font-size: 13.5px; overflow-wrap: anywhere; line-height: 1.3; }
 </style>

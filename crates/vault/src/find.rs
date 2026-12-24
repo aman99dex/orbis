@@ -1,7 +1,7 @@
 //! Work across every note: find and replace, tags, tasks. Every write is an exact text edit
 //! with a snapshot first, and can be undone while the file is as we left it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -12,10 +12,12 @@ use serde_yaml_ng::Value;
 
 use crate::links::{code_mask, link_spans};
 use crate::text::{broken_frontmatter, split_frontmatter};
-use crate::{Vault, Card, apply_front, ext_of, is_md, key_lines, parse_front, revision_of, set_keys, write_atomic};
+use crate::{Vault, Card, apply_front, ext_of, is_md, is_text, key_lines, parse_front, revision_of, set_keys, write_atomic};
 
 /// Larger files aren't searched, as the editor won't open them either.
 const MAX_FILE: u64 = 8 << 20;
+/// Code larger than this was made by a program, not written.
+const MAX_CODE: u64 = 1 << 20;
 /// Matching lines shown at most.
 const MAX_HITS: usize = 2000;
 const BUDGET: Duration = Duration::from_secs(10);
@@ -111,7 +113,7 @@ pub struct Task {
     pub due: String,
 }
 
-fn pattern(f: &Find) -> Result<Regex> {
+pub fn pattern(f: &Find) -> Result<Regex> {
     if f.text.is_empty() {
         bail!("type something to find");
     }
@@ -317,34 +319,51 @@ pub fn toggle_task(text: &str, line: usize, expected: &str, done: bool) -> Optio
 }
 
 impl Vault {
-    /// Notes and plain text files that can be searched: (path, text). Returns false if cut short.
-    fn each_text(&self, mut f: impl FnMut(&str, Option<&str>) -> bool) -> Result<bool> {
+    /// Notes and plain text files, and after them the code `code` wants: (path, text). Returns false if cut short.
+    fn each_text(&self, code: impl Fn(&str) -> bool, mut f: impl FnMut(&str, Option<&str>) -> bool) -> Result<bool> {
         let start = Instant::now();
-        let mut paths = Vec::new();
+        let (mut paths, mut rest) = (Vec::new(), Vec::new());
         self.walk(|rel, meta| {
-            if (is_md(&rel) || ext_of(&rel) == ".txt") && meta.len() <= MAX_FILE {
-                paths.push(rel);
+            if is_md(&rel) || ext_of(&rel) == ".txt" {
+                if meta.len() <= MAX_FILE {
+                    paths.push(rel);
+                }
+            } else if meta.len() <= MAX_CODE && is_text(&rel) && ext_of(&rel) != ".excalidraw" && code(&rel) {
+                rest.push(rel);
             }
             Ok(())
         })?;
-        for p in paths {
+        paths.append(&mut rest);
+        // Opening files is the slow part, so several are read at once, and then looked at in order.
+        let at_once = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+        for some in paths.chunks(at_once * 32) {
             if start.elapsed() > BUDGET {
                 return Ok(false);
             }
-            let Ok(raw) = self.read_raw(&p) else { continue };
-            if !f(&p, String::from_utf8(raw).ok().as_deref()) {
-                return Ok(false);
+            let read = std::thread::scope(|s| {
+                let parts: Vec<_> = some
+                    .chunks(32)
+                    .map(|part| s.spawn(|| part.iter().map(|p| (p, self.read_raw(p))).collect::<Vec<_>>()))
+                    .collect();
+                parts.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect::<Vec<_>>()
+            });
+            for (p, raw) in read {
+                let Ok(raw) = raw else { continue };
+                if !f(p, String::from_utf8(raw).ok().as_deref()) {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
     }
 
     /// Every matching line, grouped by file; `with` fills in what each match would become.
-    pub fn find(&self, find: &Find, with: &str) -> Result<Found> {
+    /// Code in `skip` isn't opened: the caller knows it has no match.
+    pub fn find(&self, find: &Find, with: &str, skip: &HashSet<String>) -> Result<Found> {
         let re = pattern(find)?;
         let mut out = Found::default();
         let (mut total, mut more) = (0, false);
-        let all = self.each_text(|path, text| {
+        let all = self.each_text(|p| !skip.contains(p), |path, text| {
             let Some(text) = text else {
                 out.unreadable.push(path.to_string());
                 return true;
@@ -444,7 +463,7 @@ impl Vault {
     /// Every tag, from frontmatter and the text, with the notes that carry it.
     pub fn tags(&self) -> Result<Vec<Tag>> {
         let mut tags: BTreeMap<String, Tag> = BTreeMap::new();
-        self.each_text(|path, text| {
+        self.each_text(|_| false, |path, text| {
             let Some(text) = text.filter(|_| is_md(path)) else { return true };
             let inline = inline_tags(text).into_iter().map(|(a, b)| text[a + 1..b].to_string());
             for t in front_tags(text).into_iter().chain(inline) {
@@ -486,7 +505,7 @@ impl Vault {
     /// Every `- [ ]` across the notes, in file order.
     pub fn tasks(&self) -> Result<Vec<Task>> {
         let mut out = Vec::new();
-        self.each_text(|path, text| {
+        self.each_text(|_| false, |path, text| {
             let Some(text) = text.filter(|_| is_md(path)) else { return true };
             let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
             let mask = code_mask(text);

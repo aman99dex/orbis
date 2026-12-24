@@ -24,7 +24,8 @@ export function findCommands(files: Map<string, string>, write: (path: string, c
   return {
     find: ({ query, with: w }) => {
       const re = pattern(query)
-      const found = notes().flatMap(([path, c]) => {
+      const code = [...files].filter(([p]) => /\.(ts|js|py|rs|txt)$/i.test(p))
+      const found = [...notes(), ...code].flatMap(([path, c]) => {
         const hits = c.split('\n').flatMap((line, n) => {
           let at = 0
           const pieces = [...line.matchAll(re)].map((m) => {

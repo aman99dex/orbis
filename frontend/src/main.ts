@@ -1,5 +1,8 @@
 import '@fontsource-variable/literata'
-import '@fontsource-variable/sofia-sans-semi-condensed'
+import '@fontsource-variable/figtree'
+import '@fontsource-variable/instrument-sans'
+import '@fontsource-variable/hanken-grotesk'
+import '@fontsource-variable/jetbrains-mono'
 import './style.css'
 import './prose.css'
 import { mount } from 'svelte'
@@ -15,6 +18,9 @@ const target = document.getElementById('app')!
 const view = isTauri() ? getCurrentWindow().label : location.hash.slice(1)
 if (view === 'presenter') mount(Presenter, { target })
 else {
-  if (view === 'capture') document.documentElement.dataset.theme = localStorage.getItem('orbis-theme') || ''
+  if (view === 'capture') {
+    document.documentElement.dataset.theme = localStorage.getItem('orbis-theme') || ''
+    document.documentElement.dataset.look = localStorage.getItem('orbis-look') || ''
+  }
   ready.then(() => mount(view === 'capture' ? Capture : App, { target }))
 }

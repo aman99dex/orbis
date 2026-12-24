@@ -48,7 +48,7 @@
 <style>
   dialog { width: min(520px, calc(100vw - 32px)); padding: 20px 24px; border: 0; border-radius: 14px; background: var(--sheet); color: var(--ink); box-shadow: 0 18px 60px #17122b66; }
   dialog::backdrop { background: #17122b66; }
-  h2 { margin: 0 0 8px; font-size: 22px; font-weight: 800; overflow-wrap: anywhere; }
+  h2 { margin: 0 0 8px; font-size: 22px; font-weight: 700; overflow-wrap: anywhere; }
   p { margin: 8px 0; color: var(--ink-2); overflow-wrap: anywhere; }
   input { font-family: var(--mono); font-size: 14px; }
   .bad { color: var(--danger); }

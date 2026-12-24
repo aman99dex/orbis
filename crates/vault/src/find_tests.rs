@@ -18,7 +18,7 @@ fn find_replace_and_undo() {
     let (_d, v) = vault(&[("a.md", "\u{FEFF}Cat cats\r\nno\r\ncat\r\n"), ("b.md", "cat\n")]);
     v.write_raw("latin.md", b"cat \xff").unwrap();
     let f = Find { text: "cat".into(), word: true, ..Default::default() };
-    let found = v.find(&f, "dog").unwrap();
+    let found = v.find(&f, "dog", &HashSet::new()).unwrap();
     assert_eq!(found.unreadable, ["latin.md"]);
     assert_eq!(found.files[0].hits.iter().map(|h| h.line).collect::<Vec<_>>(), [0, 2]);
     let picks: Vec<Pick> = found.files.iter().map(|f| Pick { path: f.path.clone(), revision: f.revision.clone(), lines: vec![0] }).collect();
@@ -30,8 +30,24 @@ fn find_replace_and_undo() {
     assert_eq!(read(&v, "a.md"), "\u{FEFF}Cat cats\r\nno\r\ncat\r\n");
 
     let re = Find { text: r"(c)(at)".into(), regex: true, case: true, ..Default::default() };
-    assert_eq!(v.find(&re, "$2$1").unwrap().files[0].hits[0].pieces[0].new, "atc");
-    assert!(v.find(&Find { text: "(".into(), regex: true, ..Default::default() }, "").is_err());
+    assert_eq!(v.find(&re, "$2$1", &HashSet::new()).unwrap().files[0].hits[0].pieces[0].new, "atc");
+    assert!(v.find(&Find { text: "(".into(), regex: true, ..Default::default() }, "", &HashSet::new()).is_err());
+}
+
+#[test]
+fn code_is_searched_after_the_notes() {
+    let task = "// - [ ] later #work total\r\n";
+    let (_d, v) = vault(&[("a.ts", task), ("z.md", "total\n"), ("d.excalidraw", "total"), ("p.png", "total")]);
+    v.write_raw("big.js", "total\n".repeat(200_000).as_bytes()).unwrap();
+    let f = Find { text: "total".into(), ..Default::default() };
+    let found = v.find(&f, "sum", &HashSet::new()).unwrap();
+    assert_eq!(found.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["z.md", "a.ts"]);
+    let picks: Vec<Pick> = found.files.iter().map(|f| Pick { path: f.path.clone(), revision: f.revision.clone(), lines: vec![0] }).collect();
+    let out = v.replace(&f, "sum", &picks).unwrap();
+    assert_eq!(read(&v, "a.ts"), "// - [ ] later #work sum\r\n");
+    v.undo_rewrite(&out.changed);
+    assert_eq!(read(&v, "a.ts"), task);
+    assert!(v.tags().unwrap().is_empty() && v.tasks().unwrap().is_empty()); // those are for notes
 }
 
 #[test]

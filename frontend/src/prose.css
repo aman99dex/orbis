@@ -1,8 +1,8 @@
 /* Reading surface for rendered Markdown (docs/design/mockup.src.html). */
 .prose { font: 500 17px/1.65 var(--read); font-weight: 400; max-width: 700px; margin: 0 auto; padding: 14px 32px 90px; overflow-wrap: break-word; }
-.prose h1, .prose h2, .prose h3, .prose h4, .prose h5, .prose h6 { font-family: var(--ui); line-height: 1.2; font-weight: 750; margin: 30px 0 8px; scroll-margin-top: 56px; }
-.prose h1 { font-size: 38px; font-weight: 800; line-height: 1.08; margin: 10px 0 14px; }
-.prose h2 { font-size: 27px; font-weight: 800; }
+.prose h1, .prose h2, .prose h3, .prose h4, .prose h5, .prose h6 { font-family: var(--ui); line-height: 1.2; font-weight: 700; margin: 30px 0 8px; scroll-margin-top: 56px; }
+.prose h1 { font-size: 38px; font-weight: 700; line-height: 1.08; margin: 10px 0 14px; }
+.prose h2 { font-size: 27px; font-weight: 700; }
 .prose h3 { font-size: 23px; }
 .prose h4 { font-size: 19px; }
 .prose h5, .prose h6 { font-size: 17px; }
@@ -41,7 +41,7 @@
 .prose .table { overflow-x: auto; margin: 6px 0 16px; }
 .prose table { border-collapse: collapse; width: 100%; font: 500 15.5px/1.4 var(--ui); }
 .prose th, .prose td { border-bottom: 1px solid var(--line); padding: 8px 12px; text-align: left; vertical-align: top; overflow-wrap: normal; }
-.prose th { background: var(--sheet-2); font-weight: 700; }
+.prose th { background: var(--sheet-2); font-weight: 600; }
 .prose hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
 /* The one loud idea: you can always see what an agent touched. */
 .prose .edited { position: relative; background: var(--agent-soft); margin: 0 -18px 16px; padding: 12px 18px 1px; border-radius: 0 10px 10px 0; box-shadow: inset 5px 0 0 var(--agent); }

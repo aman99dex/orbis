@@ -10,7 +10,7 @@
   // Each row is checked against App.svelte, Editor.svelte, Sidebar.svelte, Slides.svelte and CodeMirror's basicSetup.
   const groups = $derived<[string, [string, string][]][]>([
     ['Anywhere', [
-      [`${m} K`, 'Search files and commands'], [`${m} N`, 'New note'], [`${m} Shift F`, 'Find and replace in all notes'], [`${m} E`, 'Edit or read'], [`${m} W`, 'Close the tab'],
+      [`${m} K`, 'Search files and commands'], [`${m} N`, 'New note'], [`${m} Shift F`, 'Find and replace in all files'], [`${m} E`, 'Edit or read'], [`${m} W`, 'Close the tab'],
       [os === 'mac' ? '⌘ [  /  ⌘ ]' : 'Alt ←  /  Alt →', 'Back or forward (also the mouse’s side buttons)'],
       ['Ctrl Tab', 'Next tab (with Shift: previous)'], [`${m} D`, 'Today’s note (outside the editor)'], [`${m} G`, 'Connections (outside the editor)'],
       ['F5', 'Present'], [`${m} Enter`, 'Commit (in the Git message box)'], ['F6', 'Go to the other side (with two files open)'], [`${m} .`, 'Focus mode'], ['Ctrl `', 'Show or hide the terminal'], ['Ctrl Shift `', 'New terminal'], [`${m} =  /  ${m} -`, 'Larger or smaller note text'], [`${m} 0`, 'Normal text size'], [`${m} /`, 'This list'],
@@ -48,7 +48,7 @@
   dialog { width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto; padding: 18px 22px 20px; border: 0; border-radius: 14px; background: var(--sheet); color: var(--ink); box-shadow: 0 18px 60px #17122b66; }
   dialog::backdrop { background: #17122b66; }
   header { display: flex; align-items: center; }
-  h2 { flex: 1; margin: 0; font-size: 24px; font-weight: 800; }
+  h2 { flex: 1; margin: 0; font-size: 24px; font-weight: 700; }
   header button { display: flex; padding: 6px; }
   h3 { margin: 14px 0 6px; font-size: 16px; }
   dl { display: grid; grid-template-columns: minmax(130px, auto) 1fr; gap: 5px 16px; margin: 0; font-size: 15px; }

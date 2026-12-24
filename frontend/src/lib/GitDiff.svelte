@@ -87,7 +87,7 @@
 <style>
   .diff { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   header { display: flex; flex: none; align-items: center; gap: 8px; min-height: 36px; margin-bottom: 4px; }
-  h3 { flex: 1; min-width: 0; margin: 0; font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
+  h3 { flex: 1; min-width: 0; margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
   .line { flex: none; padding: 4px 10px; border: 1.5px solid var(--line); }
   p { margin: 4px 0 8px; color: var(--ink-2); overflow-wrap: anywhere; }
   .bad { color: var(--danger); white-space: pre-wrap; }

@@ -16,9 +16,9 @@ use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 use sha2::{Digest, Sha256};
 
-pub use find::{Changed, Find, Found, Outcome, Pick, Tag, Task, toggle_task};
+pub use find::{Changed, Find, Found, Outcome, Pick, Tag, Task, pattern, toggle_task};
 pub use links::{Reference, Renamed};
-pub use text::{extract_links, plain_text, slug, split_frontmatter};
+pub use text::{default_title, extract_links, plain_text, slug, split_frontmatter};
 
 /// Frontmatter keys that make up the card; every other key is a property.
 pub const CARD_KEYS: [&str; 7] = ["title", "summary", "tags", "project", "links", "created_by", "session"];

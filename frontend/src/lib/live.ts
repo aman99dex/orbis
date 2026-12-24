@@ -267,7 +267,7 @@ function decorate(view: EditorView, path: string): DecorationSet {
 }
 
 const look = EditorView.theme({
-  '.cm-h, .cm-h *': { fontFamily: 'var(--ui)', fontWeight: '800', textDecoration: 'none' },
+  '.cm-h, .cm-h *': { fontFamily: 'var(--ui)', fontWeight: '700', textDecoration: 'none' },
   '.cm-h': { lineHeight: '1.25' },
   // In the left margin, so the heading does not move; shown on hover, on the cursor's line and while folded.
   '.cm-line.cm-foldable': { position: 'relative' },
