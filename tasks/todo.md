@@ -44,7 +44,7 @@ Order follows SPEC.md build order. Each task: tests green (`go test ./...`) befo
 - [x] Quick capture from a global shortcut
 - [x] Import from Notion and Obsidian; agent skill
 - [x] Four fresh reviews (interface, security, data safety, first use), findings fixed
-- [ ] Release 0.2.0 (tag) after Aman has tried it
+- [x] Release 0.2.0
 - [ ] Use it by hand on a Mac and on Linux (only automatic checks so far)
 - [ ] By hand: drop files on the window, a real second screen, print and save dialogs, the capture shortcut, a real Notion export
 - [ ] Signed installers (needs paid certificates)
