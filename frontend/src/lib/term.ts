@@ -101,6 +101,7 @@ export async function start(host: HTMLElement, opts: Opts) {
     if (e.type !== 'keydown') return true
     // On a Russian or Greek layout the C key types another letter; its key code is still C.
     const k = e.key.length === 1 ? String.fromCharCode(e.keyCode).toLowerCase() : e.key.toLowerCase(), ctrl = e.ctrlKey && !e.altKey && !e.metaKey
+    if (over && k === 'tab') return false // nothing is left to type into, so Tab moves on
     if (os !== 'mac' && ctrl && k === 'c' && (e.shiftKey || (os === 'windows' && term.hasSelection()))) {
       e.preventDefault() // Ctrl+Shift+C would open the web inspector
       if (term.hasSelection()) copy()
@@ -113,11 +114,14 @@ export async function start(host: HTMLElement, opts: Opts) {
   })
 
   let seen = 0
+  // A quick program can end before the page has its id; the end waits until this terminal is handed over.
+  let ready = () => {}
+  const handed = new Promise<void>((r) => (ready = r))
   const got = (o: ArrayBuffer | { exit: number }) => {
     if (disposed) return
     if (!(o instanceof ArrayBuffer)) {
       over = true
-      term.write('', () => opts.onexit(o.exit)) // after everything before it is drawn
+      term.write('', () => handed.then(() => { if (!disposed) opts.onexit(o.exit) })) // after everything before it is drawn
       return
     }
     const bytes = new Uint8Array(o)
@@ -143,11 +147,13 @@ export async function start(host: HTMLElement, opts: Opts) {
   // The first size may have changed while the shell started.
   api.terminalResize(id, term.cols, term.rows).catch(() => {})
   const offTheme = onTheme(() => (term.options.theme = theme()))
+  setTimeout(ready) // once the caller has what is returned here
 
   return {
     id,
     focus: () => term.focus(),
-    note: (s: string) => term.write(`\r\n\x1b[2m${s}\x1b[0m\r\n`),
+    stopJob: () => send('\x03'),
+    note: (s: string) => term.write(`\r\n\x1b[90m${s}\x1b[0m\r\n`),
     scale(n: number) { if (term.options.fontSize !== size(n)) { term.options.fontSize = size(n); refit() } },
     find: (s: string, back = false) => (s ? search[back ? 'findPrevious' : 'findNext'](s, { decorations: MARKS }) : (search.clearDecorations(), false)),
     unfind: () => { search.clearDecorations(); term.clearSelection() },
@@ -157,7 +163,9 @@ export async function start(host: HTMLElement, opts: Opts) {
       let out = ''
       for (let i = 0; i < b.length; i++) {
         const goesOn = b.getLine(i + 1)?.isWrapped
-        out += (b.getLine(i)?.translateToString(!goesOn) ?? '') + (goesOn ? '' : '\n')
+        // A wide character that didn't fit leaves the last cell of its line empty.
+        const short = goesOn && !b.getLine(i)!.getCell(term.cols - 1)?.getCode() && b.getLine(i + 1)!.getCell(0)?.getWidth() === 2
+        out += (b.getLine(i)?.translateToString(!goesOn, 0, short ? term.cols - 1 : undefined) ?? '') + (goesOn ? '' : '\n')
       }
       return out.trimEnd()
     },

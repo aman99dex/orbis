@@ -151,7 +151,9 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
       const s: Shell = { line: '', size: '', busy: a.words[0], program: true, behind: 0, end: (code) => { terminals.delete(id); a.out({ exit: code }) }, say: (t) => a.out(enc.encode(t).buffer) }
       terminals.set(id, s)
       ;(window as any).__mock.ran.push({ words: a.words, env: a.env })
-      setTimeout(() => { s.say(`ran ${all}\r\n`); if (!all.includes('serve')) s.end(all.includes('fail') ? 1 : 0) }, 20)
+      const go = () => { s.say(`ran ${all}\r\n`); if (!all.includes('serve')) s.end(all.includes('fail') ? 1 : 0) }
+      if ((window as any).__mock.quick) { go(); await sleep(50) } // over before its id is known
+      else setTimeout(go, 20)
       return id
     }
     case 'programs': return a.names.filter((n: string) => (window as any).__mock.programs.includes(n))

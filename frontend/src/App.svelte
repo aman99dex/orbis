@@ -478,9 +478,12 @@
     refresh()
   }
 
+  // Once, even when asked twice at the same time: it ends every terminal there is.
+  let setting: Promise<api.TerminalSetup> | undefined
+  const setUp = async () => { shells ??= await (setting ??= api.terminalSetup().finally(() => (setting = undefined))) }
   async function openTerminal(another = false) {
     try {
-      shells ??= await api.terminalSetup()
+      await setUp()
       terminalShown = true
       await tick()
       if (another || !terminals!.count()) terminals!.add()
@@ -490,8 +493,8 @@
   // Programs run for the person (code, agents, project tasks). Always from a click; see lib/jobs.ts.
   async function run(job: Job) {
     try {
-      if ((editor && !(await editor.flush())) || !(await trust!.ask())) return null
-      shells ??= await api.terminalSetup()
+      if ((editor && !(await editor.flush())) || !(await trust!.ask(job.words))) return null
+      await setUp()
       terminalShown = true
       await tick()
       return await terminals!.run(job)
