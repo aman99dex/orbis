@@ -53,10 +53,14 @@
 .prose .diagram.failed { text-align: left; font: 600 14.5px/1.4 var(--ui); color: var(--danger); white-space: pre-wrap; }
 .prose .fnref { line-height: 0; scroll-margin-top: 56px; }
 .prose .footnote { font-size: 14.5px; color: var(--ink-2); margin: 0 0 6px; scroll-margin-top: 56px; }
-.prose .tok-keyword, .prose .tok-typeName, .prose .tok-className, .prose .tok-namespace { color: var(--agent); font-weight: 700; }
-.prose .tok-string, .prose .tok-number, .prose .tok-literal, .prose .tok-atom, .prose .tok-bool { color: var(--agent); }
+.prose .tok-keyword { color: var(--code-word); font-weight: 600; }
+.prose .tok-string, .prose .tok-string2 { color: var(--code-text); }
+.prose .tok-number, .prose .tok-literal, .prose .tok-atom, .prose .tok-bool, .prose .tok-meta { color: var(--code-value); }
+.prose .tok-typeName, .prose .tok-className, .prose .tok-namespace { color: var(--code-type); }
+.prose .tok-propertyName { color: var(--code-name); }
+.prose .tok-variableName.tok-definition, .prose .tok-macroName { color: var(--code-call); }
 .prose .tok-comment { color: var(--ink-3); font-style: italic; }
-.prose .tok-meta, .prose .tok-operator, .prose .tok-punctuation, .prose .tok-propertyName { color: var(--ink-2); }
+.prose .tok-operator, .prose .tok-punctuation { color: var(--ink-2); }
 /* Ctrl/Cmd +, - and 0. Not on slides. */
 .reader .prose, .preview .prose { zoom: var(--text-scale, 1); }
 

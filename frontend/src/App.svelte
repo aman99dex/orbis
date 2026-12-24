@@ -25,6 +25,7 @@
   import skill from '../../docs/agent-skill/SKILL.md?raw'
   import ViewPane from './lib/ViewPane.svelte'
   import { isView, makeView, type View } from './lib/view'
+  import { isCode } from './lib/code'
   import { daily, fromTemplate, templates } from './lib/notes'
   import { moved, within } from './lib/tree'
   import { os } from './lib/platform'
@@ -49,11 +50,17 @@
   const small = matchMedia('(max-width: 900px)')
   let narrow = $state(small.matches)
   let over = $state(false)
+  // Drawings and code want the width, so the panel starts closed there and is remembered apart.
+  let widePanel = $state(read('orbis-panel-wide') === 'on')
+  $effect(() => store('orbis-panel-wide', widePanel ? 'on' : 'off'))
   let cardPanel = $state<CardPanel | null>()
-  const panelShown = $derived(narrow ? over : panel)
+  const drawing = $derived(!!doc?.text && /\.excalidraw$/i.test(doc.card.path))
+  const code = $derived(!!doc?.text && isCode(doc.card.path))
+  const panelShown = $derived(narrow ? over : drawing || code ? widePanel : panel)
   async function togglePanel() {
     if (panelShown && !((await cardPanel?.flush()) ?? true)) return
     if (narrow) over = !over
+    else if (drawing || code) widePanel = !widePanel
     else panel = !panel
   }
   $effect(() => { void current; over = false })
@@ -204,7 +211,7 @@
       current = path
       if (visit !== undefined) spot = visit
       else if (visited[spot] !== path) { visited = [...visited.slice(0, spot + 1), path]; spot = visited.length - 1 }
-      mode = m === 'edit' && !d.text ? 'view' : m
+      mode = m === 'edit' && (!d.text || isCode(path)) ? 'view' : m // code has one view, and it can be typed in
       error = ''
       if (left !== path) nameNew(left)
     } catch (e) { fail(e) }
@@ -244,7 +251,7 @@
   async function openAt(path: string, line: number) {
     await open(path, { m: 'edit' })
     await tick()
-    if (current === path && mode === 'edit') editor?.goto?.(line)
+    if (current === path) editor?.goto?.(line)
   }
 
   async function present() {
@@ -290,6 +297,16 @@
     } catch (e) { fail(e) }
   }
 
+  async function createFile(path: string) {
+    try {
+      if (cards.some((c) => c.path.toLowerCase() === path.toLowerCase())) throw `${path} already exists`
+      if (!(await leave())) return
+      await api.createText(path, '')
+      await refresh()
+      await open(path, { m: 'edit' })
+    } catch (e) { fail(e) }
+  }
+
   async function createFolder(path: string) {
     try { await api.createFolder(path); await refresh() } catch (e) { fail(e) }
   }
@@ -302,12 +319,13 @@
     const card = cards.find((c) => c.path === path)
     if (!name || !card || name === card.title) return
     const file = path.slice(path.lastIndexOf('/') + 1), dot = file.lastIndexOf('.')
-    const ext = file.match(/\.view\.json$/i)?.[0] ?? (dot > 0 ? file.slice(dot) : '')
+    // Code files show their whole name, so the ending can be typed; without one the old stays.
+    const ext = card.title === file && /\.\w+$/.test(name) ? '' : file.match(/\.view\.json$/i)?.[0] ?? (dot > 0 ? file.slice(dot) : '')
     await relocate(path, path.slice(0, path.length - file.length) + name + ext, api.rename, async (now) => {
       if (note) await retitle(now, card.title, name)
       await refresh()
       const after = cards.find((c) => c.path === now)
-      if (after && after.title !== name && !isView(now)) { await api.setTitle(now, name); await refresh() }
+      if (after && after.title !== name && after.title !== now.slice(now.lastIndexOf('/') + 1) && !isView(now)) { await api.setTitle(now, name); await refresh() }
     })
   }
 
@@ -360,11 +378,11 @@
       const d = await api.openDoc(path)
       if (!d.text) throw `${path} can't be duplicated: it isn't readable text, or it is too large`
       const dir = path.slice(0, path.lastIndexOf('/') + 1), file = path.slice(dir.length)
-      const ext = file.match(/\.view\.json$/i)?.[0] ?? file.slice(file.lastIndexOf('.'))
+      const ext = file.match(/\.view\.json$/i)?.[0] ?? file.match(/(?<=.)\.[^.]*$/)?.[0] ?? ''
       const have = new Set(cards.map((c) => c.path.toLowerCase()))
-      let to = `${dir}${file.slice(0, -ext.length)} copy${ext}`
-      for (let i = 2; have.has(to.toLowerCase()); i++) to = `${dir}${file.slice(0, -ext.length)} copy ${i}${ext}`
-      if (/\.(md|markdown|view\.json)$/i.test(ext)) await api.createText(to, d.content)
+      let to = `${dir}${file.slice(0, file.length - ext.length)} copy${ext}`
+      for (let i = 2; have.has(to.toLowerCase()); i++) to = `${dir}${file.slice(0, file.length - ext.length)} copy ${i}${ext}`
+      if (/\.(md|markdown|view\.json)$/i.test(ext) || isCode(path)) await api.createText(to, d.content)
       else {
         // Pages and drawings can't be written by name: make one, fill it, then name it.
         const made = await api.create(/excalidraw$/i.test(ext) ? 'drawing' : 'page', '', dir.slice(0, -1))
@@ -372,7 +390,7 @@
         await api.rename(made, to)
       }
       await refresh()
-      if (!isView(to)) {
+      if (!isView(to) && !isCode(to) && d.card.title !== file) {
         // Two files with one title can't be told apart in the list.
         const title = d.card.title + to.slice(dir.length + file.length - ext.length, -ext.length)
         if (/\.(md|markdown)$/i.test(ext)) await retitle(to, d.card.title, title)
@@ -541,13 +559,13 @@
     } catch (e) { fail(e) }
   }
 
-  const drawing = $derived(!!doc?.text && /\.excalidraw$/i.test(doc.card.path))
   const canPresent = $derived(!!doc?.text && /\.(md|markdown|html?)$/i.test(doc.card.path))
 
   const commands = $derived<Command[]>([
     { label: 'New note', icon: 'note', hint: `${modKey} N`, run: () => create('note') },
     { label: 'New drawing', icon: 'drawing', run: () => create('drawing') },
     { label: 'New HTML page', icon: 'page', run: () => create('page') },
+    { label: 'New code file', icon: 'file', run: () => sidebar?.newFolder(undefined, true) },
     ...(current ? [{ label: pins.includes(current) ? 'Unpin this file' : 'Pin this file', icon: 'file' as const, run: () => togglePin(current!) }] : []),
     ...(back >= 0 ? [{ label: 'Go back', icon: 'undo' as const, hint: os === 'mac' ? '⌘ [' : 'Alt ←', run: () => go(-1) }] : []),
     ...(forward >= 0 ? [{ label: 'Go forward', icon: 'chevron' as const, hint: os === 'mac' ? '⌘ ]' : 'Alt →', run: () => go(1) }] : []),
@@ -646,7 +664,7 @@
       else if (mod && k === 'd') { e.preventDefault(); openDaily() }
       else if (mod && k === 'w') { e.preventDefault(); if (current) closeTab(current) }
       else if (e.ctrlKey && e.key === 'Tab') { e.preventDefault(); cycle(e.shiftKey ? -1 : 1) }
-      else if (mod && k === 'e' && doc?.text && !drawing) { e.preventDefault(); toggleMode('edit') }
+      else if (mod && k === 'e' && doc?.text && !drawing && !code) { e.preventDefault(); toggleMode('edit') }
       else if (mod && k === 'g') { e.preventDefault(); toggleMode('orbit') }
       else if (e.key === 'F5' && current) { e.preventDefault(); present() }
       else if (e.key === 'Escape' && narrow && over) { e.preventDefault(); togglePanel() }
@@ -711,7 +729,7 @@
     canBack={back >= 0} canForward={forward >= 0} onstep={go} />
 
   <Sidebar bind:this={sidebar} {cards} {folders} {changed} {current} {info} {theme} memory={!!memoryMode}
-    onopen={openFile} onnew={create} onnewfolder={createFolder} onimport={importFiles} onrename={rename} ontrash={remove}
+    onopen={openFile} onnew={create} onnewfolder={createFolder} onnewfile={createFile} onimport={importFiles} onrename={rename} ontrash={remove}
     onreveal={reveal} onview={openView} ontoday={openDaily} onfromtemplate={openTemplate} onexportfile={(p, kind) => exportAs(kind, p)} onsize={resize} {blockExternal} onblock={() => (blockExternal = !blockExternal)} onpalette={() => (palette = true)} onfolder={openFolder} ontheme={(t) => (theme = t)}
     {pins} onpin={togglePin} onmove={move} onrenamefolder={renameFolder} ontrashfolder={removeFolder} onduplicate={duplicate}
     {capture} {captureNote} oncapture={(c) => (capture = c)}
@@ -731,11 +749,12 @@
               <button onclick={() => setMode('view')}>Close</button>
             {:else if doc}
               <span class="crumb" data-path={doc.card.path} title={doc.card.path}>{crumb}</span>
-              {#if doc.text && !drawing}<button onclick={() => toggleMode('edit')} title="{modKey}+E">{mode === 'edit' ? 'Read' : 'Edit'}</button>{/if}
+              {#if doc.text && !drawing && !code}<button onclick={() => toggleMode('edit')} title="{modKey}+E">{mode === 'edit' ? 'Read' : 'Edit'}</button>{/if}
             {/if}
             {#if doc && (mode === 'view' || mode === 'edit' || mode === 'orbit')}
               {#if mode === 'edit' && /\.(md|markdown)$/i.test(doc.card.path)}<button aria-pressed={split} onclick={() => (split = !split)}>Side by side</button>{/if}
               <button aria-pressed={mode === 'orbit'} onclick={() => toggleMode('orbit')} title="{modKey}+G">Connections</button>
+              {#if drawing || code}<button aria-pressed={focusMode} onclick={() => (focusMode = !focusMode)} title="{modKey} .">Focus</button>{/if}
               {#if canPresent}<button class="primary" onclick={present} title="F5">Present</button>{/if}
               <button class="panel" aria-pressed={panelShown} aria-label="Info panel" title="Info panel" onclick={togglePanel}><Icon name="panel" /></button>
             {/if}
@@ -757,7 +776,7 @@
             {#key doc!.card.path}
               <Draw bind:this={editor} doc={doc!} onsaved={saved} onerror={(e) => (error = e)} onchange={change} />
             {/key}
-          {:else if doc && mode === 'edit'}
+          {:else if doc && (code || mode === 'edit')}
             {#key doc.card.path}
               <Editor bind:this={editor} {doc} onsaved={saved} onerror={(e) => (error = e)} onchange={change} {split}
                 links={{ open: (p) => open(p), wiki: openWiki, external: (u) => api.openExternal(u).catch(fail) }} />

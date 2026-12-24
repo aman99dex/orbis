@@ -5,6 +5,11 @@
 [data-deck="lilac"] { --sheet: #CDB2FF; --sheet-2: #DCC8FF; --ink: #17122B; --ink-2: #2C2450; --line: #6E6789; --agent: #0A469E; color-scheme: light; }
 [data-deck="paper"] { --sheet: #FFF4D6; --sheet-2: #FFFFFF; --ink: #17122B; --ink-2: #4B4465; --line: #9C90BD; --agent: #A4231C; color-scheme: light; }
 [data-deck="blueprint"] { --sheet: #0A469E; --sheet-2: #22345C; --ink: #FFFFFF; --ink-2: #E3EDFC; --line: #8DBBFF; --agent: #FFF4D6; color-scheme: dark; }
+/* code keeps its colours on a slide, whatever the app's own theme is */
+:is([data-deck="light"], [data-deck="lilac"], [data-deck="paper"]) { --ink-3: #6E6789; --code-word: #7A2BB8; --code-text: #1C7040; --code-value: #A8420A; --code-call: #0A469E; --code-type: #0B6B7D; --code-name: #7D3B5E; }
+:is([data-deck="dark"], [data-deck="blueprint"]) { --ink-3: #B9B0D4; --code-word: #CFA8FF; --code-text: #9CDDAA; --code-value: #FFB98A; --code-call: #8DBBFF; --code-type: #82D8E6; --code-name: #F2B3D0; }
+[data-deck="lilac"] { --ink-3: #4B4465; --code-word: #5A1A8F; --code-text: #0F4D2A; --code-value: #7A2C00; --code-call: #0A3A85; --code-type: #064653; --code-name: #5E2843; }
+[data-deck="blueprint"] { --code-word: #DDC2FF; --code-call: #A9CCFF; }
 [data-deck="paper"] .slide :is(h1, h2, h3) { font-family: var(--read); font-weight: 600; }
 [data-deck="blueprint"] .slide :is(h1, h2, h3) { font-family: var(--mono); font-weight: 700; letter-spacing: -.02em; }
 

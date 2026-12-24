@@ -130,7 +130,7 @@ impl Vault {
 
     /// Every visible folder, empty ones included.
     pub fn folders(&self) -> Result<Vec<String>> {
-        let visible = |e: &walkdir::DirEntry| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.');
+        let visible = |e: &walkdir::DirEntry| e.depth() == 0 || !is_hidden(&e.file_name().to_string_lossy());
         let dirs = walkdir::WalkDir::new(&self.root).min_depth(1).sort_by_file_name().into_iter().filter_entry(visible).flatten();
         dirs.filter(|e| e.file_type().is_dir()).map(|e| self.rel(e.path())).collect()
     }
@@ -180,7 +180,7 @@ impl Vault {
     /// Calls `f` for every content file; hidden files and folders are skipped,
     /// and so are entries the OS won't let us stat.
     pub fn walk(&self, mut f: impl FnMut(String, fs::Metadata) -> Result<()>) -> Result<()> {
-        let visible = |e: &walkdir::DirEntry| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.');
+        let visible = |e: &walkdir::DirEntry| e.depth() == 0 || !is_hidden(&e.file_name().to_string_lossy());
         for e in walkdir::WalkDir::new(&self.root).sort_by_file_name().into_iter().filter_entry(visible).flatten() {
             if e.file_type().is_file()
                 && let Ok(meta) = e.metadata()
@@ -689,8 +689,36 @@ pub fn is_text(rel: &str) -> bool {
         ext_of(rel).as_str(),
         ".md" | ".markdown" | ".txt" | ".html" | ".htm" | ".svg" | ".json" | ".csv" | ".tsv" | ".yaml" | ".yml"
             | ".xml" | ".js" | ".ts" | ".jsx" | ".tsx" | ".css" | ".py" | ".go" | ".rs" | ".toml" | ".sql" | ".log"
-            | ".excalidraw"
-    )
+            | ".excalidraw" | ".mjs" | ".cjs" | ".mts" | ".cts" | ".vue" | ".svelte" | ".astro" | ".scss" | ".sass"
+            | ".less" | ".jsonc" | ".json5" | ".java" | ".kt" | ".kts" | ".scala" | ".groovy" | ".gradle" | ".c" | ".h"
+            | ".cpp" | ".hpp" | ".cc" | ".cxx" | ".cs" | ".fs" | ".vb" | ".swift" | ".m" | ".mm" | ".dart" | ".rb"
+            | ".php" | ".pl" | ".lua" | ".r" | ".jl" | ".ex" | ".exs" | ".erl" | ".hs" | ".ml" | ".clj" | ".lisp"
+            | ".zig" | ".nim" | ".sol" | ".asm" | ".s" | ".sh" | ".bash" | ".zsh" | ".fish" | ".ps1" | ".bat" | ".cmd"
+            | ".ini" | ".cfg" | ".conf" | ".env" | ".properties" | ".proto" | ".graphql" | ".tf" | ".hcl" | ".nix"
+            | ".cmake" | ".mk" | ".tex" | ".diff" | ".patch"
+    ) || matches!(rel.rsplit('/').next(), Some("Dockerfile" | "Makefile" | "Jenkinsfile" | "Gemfile" | "Rakefile"))
+}
+
+/// Names Orbis never lists: hidden ones, and folders a package manager or interpreter fills.
+pub fn is_hidden(name: &str) -> bool {
+    name.starts_with('.') || matches!(name, "node_modules" | "__pycache__")
+}
+
+/// PDFs, images (not SVG) and common binary formats.
+pub fn is_binary_ext(ext: &str) -> bool {
+    let ext = ext.to_ascii_lowercase();
+    (ext != ".svg" && matches!(type_for_ext(&ext), "pdf" | "image"))
+        || matches!(
+            ext.as_str(),
+            ".zip" | ".gz" | ".tar" | ".7z" | ".rar" | ".exe" | ".dll" | ".so" | ".dylib" | ".bin" | ".db" | ".sqlite"
+                | ".doc" | ".docx" | ".xls" | ".xlsx" | ".ppt" | ".pptx" | ".odt" | ".ico" | ".tif" | ".tiff" | ".heic"
+                | ".mp3" | ".mp4" | ".m4a" | ".wav" | ".ogg" | ".mov" | ".avi" | ".mkv" | ".webm" | ".woff" | ".woff2" | ".ttf"
+        )
+}
+
+/// Whether these bytes are text a person can edit, whatever the extension.
+pub fn is_textual(rel: &str, raw: &[u8]) -> bool {
+    !is_binary_ext(split_ext(rel).1) && !raw.contains(&0) && std::str::from_utf8(raw).is_ok()
 }
 
 pub fn is_md(rel: &str) -> bool {

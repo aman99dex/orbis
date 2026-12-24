@@ -69,7 +69,7 @@ function card(path: string): Card {
   const get = (k: string) => fm.match(new RegExp(`^${k}: *(.*)$`, 'm'))?.[1] ?? ''
   const type = /\.(md|markdown|txt)$/i.test(path) ? 'note' : /\.pdf$/i.test(path) ? 'pdf' : /\.(png|jpe?g|gif|webp|svg)$/i.test(path) ? 'image' : /\.html?$/i.test(path) ? 'page' : /\.excalidraw$/i.test(path) ? 'drawing' : 'file'
   return {
-    path, type, title: get('title') || c.match(/<title>(.*?)<\/title>/)?.[1] || c.match(/^# +((?!.*\{\{).+)$/m)?.[1] || path.split('/').pop()!.replace(/\.(md|excalidraw|view\.json)$/, ''),
+    path, type, title: get('title') || c.match(/<title>(.*?)<\/title>/)?.[1] || (/\.md$/i.test(path) && c.match(/^# +((?!.*\{\{).+)$/m)?.[1]) || path.split('/').pop()!.replace(/\.(md|excalidraw|view\.json)$/, ''),
     // the words in a drawing, so the mock's search finds them too
     summary: get('summary') || (type === 'drawing' ? [...c.matchAll(/"text": *"([^"]*)"/g)].map((w) => w[1]).join(' ') : ''), tags: get('tags') ? get('tags').split(', ') : undefined,
     aliases: get('aliases') ? get('aliases').split(', ') : undefined,
