@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { isTauri } from '@tauri-apps/api/core'
   import { getCurrentWebview } from '@tauri-apps/api/webview'
   import * as api from './lib/api'
@@ -24,6 +24,8 @@
   import Trust from './lib/Trust.svelte'
   import Git from './lib/Git.svelte'
   import RunButton from './lib/RunButton.svelte'
+  import SplitEdge from './lib/SplitEdge.svelte'
+  import { companion, restore, type Saved } from './lib/split'
   import { serve, type Job } from './lib/jobs'
   import { runActions } from './lib/run.svelte'
   import { agentActions } from './lib/agents.svelte'
@@ -44,12 +46,29 @@
   let changes = $state<api.AgentChange[]>([])
   let info = $state<api.FolderInfo | null>(null)
   let tabs = $state<string[]>([])
-  let current = $state<string | null>(null) // the open document; null is Home
-  let doc = $state<api.Doc | null>(null)
+  // The page has one side or two. A file is open on one of them at most, so it has one editor and
+  // nothing to disagree with. `path` null is Home; `visited` and `spot` are for back and forward.
+  type Side = { id: number; path: string | null; doc: api.Doc | null; mode: Mode; visited: string[]; spot: number }
+  const newSide = (path: string | null = null, doc: api.Doc | null = null): Side => ({ id: ++sideIds, path, doc, mode: 'view', visited: path ? [path] : [], spot: path ? 0 : -1 })
+  let sideIds = 0
+  let sides = $state<Side[]>([newSide()])
+  let on = $state(1) // the id of the active side: the sidebar, tabs, palette and keys act on it
+  let flip = $state(false) // sides[1] is the left one. Moving the elements instead would reload web pages and lose scroll positions.
+  let share = $state(0.5) // the left side's part of the width
+  let aside = $state(false) // the terminal is the other side, instead of under the page
+  let terminalShown = $state(false)
+  let waiting = $state(false) // it was there last time, and opens when asked
+  const two = $derived(sides.length > 1)
+  const now = $derived(sides.find((s) => s.id === on) ?? sides[0])
+  const other = $derived(sides.find((s) => s.id !== now.id))
+  const isLeft = (s: Side) => (s.id === sides[1]?.id) === flip
+  const current = $derived(now.path)
+  const doc = $derived(now.doc)
+  const mode = $derived(now.mode)
   // Editor, or Draw for a drawing, which takes no pasted images
-  let editor = $state<Pick<Editor, 'flush' | 'sync' | 'unsaved' | 'conflicted'> & Partial<Pick<Editor, 'addImages' | 'goto'>>>()
+  let editors = $state<Record<number, (Pick<Editor, 'flush' | 'sync' | 'unsaved' | 'conflicted'> & Partial<Pick<Editor, 'addImages' | 'goto'>>) | null | undefined>>({})
+  const editor = $derived(editors[now.id])
   let sidebar = $state<Sidebar>()
-  let mode = $state<Mode>('view')
   let presenting = $state(false)
   let palette = $state(false)
   let panel = $state(read('orbis-panel') !== 'off')
@@ -61,16 +80,30 @@
   let widePanel = $state(read('orbis-panel-wide') === 'on')
   $effect(() => store('orbis-panel-wide', widePanel ? 'on' : 'off'))
   let cardPanel = $state<CardPanel | null>()
-  const drawing = $derived(!!doc?.text && /\.excalidraw$/i.test(doc.card.path))
-  const code = $derived(!!doc?.text && isCode(doc.card.path))
-  const panelShown = $derived(narrow ? over : drawing || code ? widePanel : panel)
+  const isDrawing = (d: api.Doc | null) => !!d?.text && /\.excalidraw$/i.test(d.card.path)
+  const isCodeDoc = (d: api.Doc | null) => !!d?.text && isCode(d.card.path)
+  const drawing = $derived(isDrawing(doc))
+  const code = $derived(isCodeDoc(doc))
+  const terminalBeside = $derived(aside && (terminalShown || waiting))
+  // With something beside the page the panel lies over it too, whatever the window's width.
+  const tight = $derived(narrow || two || terminalBeside)
+  const panelShown = $derived(tight ? over : drawing || code ? widePanel : panel)
   async function togglePanel() {
     if (panelShown && !((await cardPanel?.flush()) ?? true)) return
-    if (narrow) over = !over
+    if (tight) over = !over
     else if (drawing || code) widePanel = !widePanel
     else panel = !panel
   }
   $effect(() => { void current; over = false })
+  // Changing between the two must not take away a form with unsaved typing in it.
+  $effect.pre(() => {
+    const over_ = tight
+    untrack(() => {
+      const dirty = !!cardPanel?.unsaved()
+      if (over_) over = dirty
+      else if (dirty) { if (drawing || code) widePanel = true; else panel = true }
+    })
+  })
   let split = $state(read('orbis-split') === 'on')
   $effect(() => store('orbis-split', split ? 'on' : 'off'))
   let dropping = $state(false)
@@ -82,7 +115,6 @@
   let bringIn = $state<BringIn>()
   let terminals = $state<Terminals>()
   let shells = $state.raw<api.TerminalSetup | null>(null) // set once a terminal is asked for
-  let terminalShown = $state(false)
   let trust = $state<Trust>()
   let theme = $state(read('orbis-theme'))
   let shortcuts = $state<Shortcuts>()
@@ -116,7 +148,9 @@
   // Tabs are remembered per folder, once they have been restored.
   let restored = $state(false)
   $effect(() => {
-    if (restored && info) store(`orbis-tabs:${info.root}`, JSON.stringify({ tabs, active: current }))
+    if (restored && info) store(`orbis-tabs:${info.root}`, JSON.stringify({
+      tabs, active: current, other: other ? { path: other.path, left: isLeft(other) } : null, share, aside, terminal: terminalBeside,
+    } satisfies Saved))
   })
 
   // Pinned files, remembered per folder. A pin whose file is missing is not shown.
@@ -126,27 +160,26 @@
   })
   const togglePin = (path: string) => (pins = pins.includes(path) ? pins.filter((p) => p !== path) : [...pins, path])
 
-  // The documents visited, and where in that list we are.
-  let visited = $state<string[]>([])
-  let spot = $state(-1)
-  /** The place in `visited` one step back or forward, past deleted files; -1 if there is none. */
+  /** The place in the side's `visited` one step back or forward, past deleted files and the one on the other side; -1 if there is none. */
   function step(by: 1 | -1) {
+    const { visited, spot } = now
     const on = current === visited[spot] && (mode === 'view' || mode === 'edit')
     // Away from the list's own document (Home, a pane), "back" means return to it.
     for (let i = by < 0 && !on ? spot : spot + by; i >= 0 && i < visited.length; i += by)
-      if (!(on && visited[i] === current) && cards.some((c) => c.path === visited[i])) return i
+      if (!(on && visited[i] === current) && visited[i] !== other?.path && cards.some((c) => c.path === visited[i])) return i
     return -1
   }
   const back = $derived(step(-1)), forward = $derived(step(1))
   function go(by: 1 | -1) {
     const i = by < 0 ? back : forward
-    if (i >= 0) open(visited[i], { visit: i })
+    if (i >= 0) open(now.visited[i], { visit: i })
   }
 
   // Everything that remembers a path follows a rename or move.
   function follow(from: string, to: string) {
     const next = (p: string) => moved(p, from, to)
-    tabs = tabs.map(next); pins = pins.map(next); visited = visited.map(next)
+    tabs = tabs.map(next); pins = pins.map(next)
+    for (const s of sides) s.visited = s.visited.map(next)
     for (const p of [...fresh]) if (next(p) !== p) { fresh.delete(p); fresh.add(next(p)) }
     sidebar?.moved(from, to)
   }
@@ -154,48 +187,141 @@
   function forget(gone: string) {
     const stays = (p: string) => !within(p, gone)
     tabs = tabs.filter(stays); pins = pins.filter(stays)
-    spot = visited.slice(0, spot + 1).filter(stays).length - 1
-    visited = visited.filter(stays)
+    for (const s of sides) {
+      s.spot = s.visited.slice(0, s.spot + 1).filter(stays).length - 1
+      s.visited = s.visited.filter(stays)
+    }
   }
 
   const changed = $derived(new Set(changes.map((c) => c.path)))
-  const home = $derived(!current && (mode === 'view' || mode === 'edit'))
+  const reading = (m: Mode) => m === 'view' || m === 'edit'
+  const home = $derived(!current && reading(mode))
 
   async function refresh() {
     const [c, f, a] = await Promise.all([api.cards(), api.folders(), api.agentChanges()])
     cards = c ?? []; folders = f ?? []; changes = a ?? []
     const have = new Set(cards.map((x) => x.path))
-    if (tabs.some((p) => p !== current && !have.has(p))) tabs = tabs.filter((p) => p === current || have.has(p))
+    const stays = (p: string) => have.has(p) || !!sideOf(p)
+    if (!tabs.every(stays)) tabs = tabs.filter(stays)
   }
   const fail = (e: unknown) => { error = String(e) }
 
-  // Every way out of the editor goes through here, so typed text is on disk first.
-  let goneWarned = '', cardWarned = ''
-  async function leave() {
-    const typed = !editor || (await editor.flush())
-    if (typed && ((await cardPanel?.flush()) ?? true)) { cardWarned = ''; return true }
-    if (!current) return false
-    if (cards.some((c) => c.path === current)) {
-      if (!typed) return false
+  const sideOf = (path: string) => sides.find((s) => s.path === path)
+  const shown = (s: Side) => sides.some((x) => x.id === s.id)
+
+  // Every way out of an editor goes through here, so typed text is on disk first.
+  let goneWarned = new Set<string>(), cardWarned = ''
+  async function leave(s: Side = now) {
+    const typed = (await editors[s.id]?.flush()) ?? true, path = s.path
+    if (typed && (s.id !== now.id || ((await cardPanel?.flush()) ?? true))) {
+      if (s.id === now.id) cardWarned = ''
+      if (path) goneWarned.delete(path)
+      return true
+    }
+    if (!path) return false
+    if (cards.some((c) => c.path === path)) {
+      if (!typed) {
+        if (s.id !== now.id && editors[s.id]?.conflicted()) error = `${path}, on the other side, changed on disk while you were typing. Choose which version to keep there first.`
+        return false
+      }
       // A card that can't be saved (a read-only note, broken properties) must not lock you in.
-      if (cardWarned === current) { cardWarned = ''; return true }
-      cardWarned = current
+      if (cardWarned === path) { cardWarned = ''; return true }
+      cardWarned = path
       error = `${error.replace(/\.$/, '')}. Leaving again discards what you typed in the info panel.`
       return false
     }
     // The file is gone, so there is nowhere to save to: warn once, then let go.
-    if (goneWarned === current) return true
-    goneWarned = current
-    error = `${current} was removed on disk. Copy your unsaved text; leaving again discards it.`
+    if (goneWarned.has(path)) return true
+    goneWarned.add(path)
+    error = `${path} was removed on disk. Copy your unsaved text; leaving again discards it.`
     return false
   }
+  /** For what touches more than one file: both sides are saved, also when one of them can't be. */
+  async function leaveAll() {
+    let ok = true
+    for (const s of [...sides]) if (!(await leave(s))) ok = false
+    return ok
+  }
   let nav = 0
+
+  /** Makes a side the active one. False: the info panel has typing for the other file that can't be saved. */
+  async function focusSide(s: Side) {
+    if (s.id !== on && cardPanel?.unsaved() && !(await leave())) return false
+    if (!shown(s)) return false
+    on = s.id
+    return true
+  }
+  /** Something was done on that side. */
+  async function from(s: Side, act: () => unknown) { if (await focusSide(s)) await act() }
+  // An editor takes the keyboard when it appears; that must not make its side the active one.
+  async function settle(id: number) {
+    await tick()
+    if (on === id || !sides.some((s) => s.id === id)) return
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    on = id
+  }
+
+  /** Puts a file (null: Home) on a side of its own. What is open now stays, on the other. */
+  async function place(path: string | null, left: boolean) {
+    const n = ++nav
+    const d = path ? await api.openDoc(path) : null
+    if (n !== nav || two) return null
+    if (path && !tabs.includes(path)) tabs.push(path)
+    sides.push(newSide(path, d))
+    flip = left
+    aside = waiting = false // two sides at most: a terminal goes back under the page
+    return sides[1]
+  }
+
+  async function beside(path: string, left = false) {
+    try {
+      const s = sideOf(path)
+      if (two) {
+        if (s) { if (isLeft(s) !== left) flip = !flip; await focusSide(s) }
+        else await from(sides.find((x) => isLeft(x) === left)!, () => open(path))
+      } else if (s) {
+        // The open file itself moves over. The one before it comes back in its place, or Home to pick one from.
+        const mate = companion(path, now.visited, tabs, (p) => cards.some((c) => c.path === p))
+        const made = await place(mate, !left)
+        if (made && !mate) await focusSide(made)
+        else if (made) await settle(s.id)
+      } else {
+        const made = await place(path, left)
+        if (made) await focusSide(made)
+      }
+    } catch (e) { fail(e) }
+  }
+  /** From a menu: to the side that isn't active. A file in sight stays where it is. */
+  function toSide(path: string) {
+    const s = two && sideOf(path)
+    if (s) focusSide(s)
+    else beside(path, !!other && isLeft(other))
+  }
+
+  /** Takes a side away and gives the other the whole width; the only one shows Home. Save first. */
+  function drop(s: Side) {
+    if (!shown(s)) return
+    if (!two) { now.path = null; now.doc = null; now.mode = 'view'; return }
+    sides = sides.filter((x) => x.id !== s.id)
+    delete editors[s.id]
+    if (on === s.id) on = sides[0].id
+    flip = false
+  }
+  async function closeSide(s: Side = now) {
+    if (!(await leave(s))) return false
+    const left = s.path
+    drop(s)
+    nameNew(left)
+    return true
+  }
 
   // A note made here is untitled.md until it is left for the first time; then its file takes the title.
   const fresh = new Set<string>()
   async function nameNew(path: string | null) {
     if (!path || !fresh.has(path)) return
     fresh.delete(path)
+    for (const s of sides) if (!((await editors[s.id]?.flush()) ?? true)) return // a rename rewrites links, maybe there
+    if (sideOf(path)) { fresh.add(path); return } // back again already
     try {
       const { title } = (await api.openDoc(path)).card
       const name = title.replace(/[\\/:*?"<>|#^[\]]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+|\.+$/g, '').slice(0, 80).trim()
@@ -206,23 +332,31 @@
     } catch {} // a file by that name exists: it stays untitled.md, with its own title
   }
 
-  async function open(path: string, { m = mode === 'edit' && /\.(md|markdown|txt)$/i.test(path) ? 'edit' : 'view', newTab = false, visit }: { m?: Mode; newTab?: boolean; visit?: number } = {}) {
+  async function open(path: string, { m, newTab = false, visit, side = now }: { m?: Mode; newTab?: boolean; visit?: number; side?: Side } = {}) {
     const n = ++nav
     try {
-      if (!(await leave())) return
+      const there = sideOf(path)
+      if (there && there.id !== side.id) {
+        // On screen already, on the other side: go there, and leave it as it is.
+        if (!(await focusSide(there)) || n !== nav) return
+        side = there; visit = undefined
+        if (m !== 'edit') m = reading(there.mode) ? there.mode : 'view'
+      }
+      m ??= side.mode === 'edit' && /\.(md|markdown|txt)$/i.test(path) ? 'edit' : 'view'
+      if (!(await leave(side))) return
       const d = await api.openDoc(path)
-      if (!(await leave()) || n !== nav) return // typed while it loaded
-      const left = current
+      if (!(await leave(side)) || n !== nav || !shown(side)) return // typed while it loaded
+      const left = side.path
       if (!tabs.includes(path)) {
-        const i = current ? tabs.indexOf(current) : -1
+        const i = left ? tabs.indexOf(left) : -1
         if (i >= 0 && !newTab) tabs[i] = path // a plain click reuses the active tab
         else tabs.push(path)
       }
-      doc = d
-      current = path
-      if (visit !== undefined) spot = visit
-      else if (visited[spot] !== path) { visited = [...visited.slice(0, spot + 1), path]; spot = visited.length - 1 }
-      mode = m === 'edit' && (!d.text || isCode(path)) ? 'view' : m // code has one view, and it can be typed in
+      side.doc = d
+      side.path = path
+      if (visit !== undefined) side.spot = visit
+      else if (side.visited[side.spot] !== path) { side.visited = [...side.visited.slice(0, side.spot + 1), path]; side.spot = side.visited.length - 1 }
+      side.mode = m === 'edit' && (!d.text || isCode(path)) ? 'view' : m // code has one view, and it can be typed in
       error = ''
       if (left !== path) nameNew(left)
     } catch (e) { fail(e) }
@@ -230,16 +364,19 @@
   const openFile = (path: string, newTab = false) => open(path, { m: mode === 'edit' && (path === current || /\.(md|markdown|txt)$/i.test(path)) ? mode : 'view', newTab })
 
   async function goHome() {
-    const n = ++nav
-    if (!(await leave()) || n !== nav) return false
-    const left = current
-    current = null; doc = null; mode = 'view'
+    if (other && !other.path && reading(other.mode)) return focusSide(other)
+    const n = ++nav, s = now
+    if (!(await leave(s)) || n !== nav) return false
+    const left = s.path
+    s.path = null; s.doc = null; s.mode = 'view'
     nameNew(left)
     return true
   }
 
   async function closeTab(path: string) {
-    if (path !== current) { tabs = tabs.filter((p) => p !== path); return }
+    const s = sideOf(path)
+    if (!s || (two && (await closeSide(s)))) { tabs = tabs.filter((p) => p !== path); return }
+    if (two) return
     const i = tabs.indexOf(path), next = tabs[i + 1] ?? tabs[i - 1]
     if (next) { await open(next); if (current !== next) return }
     else if (!(await goHome())) return
@@ -255,7 +392,7 @@
 
   async function setMode(m: Mode) {
     if (current) await open(current, { m })
-    else mode = m
+    else now.mode = m
   }
   const toggleMode = (m: Mode) => setMode(mode === m ? 'view' : m)
 
@@ -283,20 +420,21 @@
     } catch (e) { fail(e) }
   }
 
-  // Re-read the open file after it may have changed; the editor decides what to keep.
-  async function reload() {
-    const p = current
+  // Re-read an open file after it may have changed; its editor decides what to keep.
+  async function reload(s: Side) {
+    const p = s.path, ed = editors[s.id]
     if (!p) return
     try {
-      const d = editor ? await editor.sync() : await api.openDoc(p)
-      if (d && current === p) doc = d
+      const d = ed ? await ed.sync() : await api.openDoc(p)
+      if (d && s.path === p) s.doc = d
     } catch (e) {
-      if (current !== p) return
+      if (s.path !== p || !shown(s)) return
       if (cards.some((c) => c.path === p)) fail(e)
-      else if (editor?.unsaved() || cardPanel?.unsaved()) error = `${p} was removed on disk. Your unsaved text is still here; copy it before leaving.`
-      else { current = null; doc = null; tabs = tabs.filter((t) => t !== p) }
+      else if (ed?.unsaved() || (s.id === now.id && cardPanel?.unsaved())) error = `${p} was removed on disk. Your unsaved text is still here; copy it before leaving.`
+      else { s.path = null; s.doc = null; if (two) drop(s); tabs = tabs.filter((t) => t !== p) }
     }
   }
+  const reloadAll = () => Promise.all([...sides].map(reload))
 
   async function create(kind: string, folder: string | null = sidebar?.folderForNew() ?? null) {
     try {
@@ -342,21 +480,20 @@
 
   // Moves a file or folder. Typed text is saved first, and what was open is opened again.
   async function relocate(from: string, to: string, call: (from: string, to: string) => Promise<string>, then: (now: string) => Promise<unknown> = () => refresh()) {
-    const was = mode, at = current
-    const open_ = !!at && within(at, from)
     try {
-      // Renaming rewrites links in other notes, maybe the one being typed in.
-      if (!(await leave())) return
-      if (open_) {
-        current = null; doc = null // no editor may save to the old name while it moves
-      }
+      // Renaming rewrites links in other notes, maybe the ones being typed in.
+      if (!(await leaveAll())) return
+      const active = on
+      const held = sides.filter((s) => s.path && within(s.path, from)).map((s) => ({ side: s, at: s.path!, m: s.mode }))
+      for (const { side } of held) { side.path = null; side.doc = null } // no editor may save to the old name while it moves
       let now = from
       try {
         if (to !== from) now = await call(from, to)
         follow(from, now)
         await then(now)
       } finally {
-        if (open_) await open(moved(at!, from, now), { m: was })
+        for (const { side, at, m } of held) if (shown(side)) await open(moved(at, from, now), { m, side })
+        if (held.length) await settle(active)
       }
     } catch (e) { fail(e) }
   }
@@ -371,12 +508,12 @@
   }
 
   async function removeFolder(path: string) {
-    const under = () => !!current && within(current, path)
+    const under = () => sides.filter((s) => s.path && within(s.path, path))
     try {
-      if (under() && !(await leave())) return // the recycle bin gets the latest text
+      for (const s of under()) if (!(await leave(s))) return // the recycle bin gets the latest text
       if (!(await api.trashFolder(path))) return
       forget(path)
-      if (under()) { current = null; doc = null; mode = 'view' }
+      for (const s of under()) drop(s)
       await refresh()
       if (!current && tabs.length && mode === 'view') await open(tabs[tabs.length - 1])
     } catch (e) { fail(e) }
@@ -385,7 +522,7 @@
   // "name copy.ext", then "name copy 2.ext", beside the file.
   async function duplicate(path: string) {
     try {
-      if (!(await leave())) return
+      if (!(await leaveAll())) return
       const d = await api.openDoc(path)
       if (!d.text) throw `${path} can't be duplicated: it isn't readable text, or it is too large`
       const dir = path.slice(0, path.lastIndexOf('/') + 1), file = path.slice(dir.length)
@@ -441,25 +578,30 @@
 
   async function remove(path: string) {
     try {
-      if (current === path && !(await leave())) return // the recycle bin gets the latest text
+      const s = sideOf(path)
+      if (s && !(await leave(s))) return // the recycle bin gets the latest text
       if (await api.trash(path)) {
-        if (current === path) await closeTab(path)
-        if (current === path) { current = null; doc = null }
+        if (!two && current === path) await closeTab(path)
+        const still = sideOf(path)
+        if (still) drop(still)
         forget(path)
         await refresh()
       }
     } catch (e) { fail(e) }
   }
 
-  // Card saves and restores rewrite the open file, so the editor saves first and reloads after.
-  async function change(write: () => Promise<unknown>) {
+  // Card saves and restores rewrite a side's file, so its editor saves first and reloads after.
+  const change = (s: Side) => async (write: () => Promise<unknown>) => {
     try {
-      if (!(await leave())) return
+      if (!(await leave(s))) return
       await write()
       await refresh()
-      await reload()
+      await reloadAll()
     } catch (e) { fail(e) }
   }
+
+  // The path is taken now: by the time the text is saved the other side may be the active one.
+  function cardChange(write: (path: string) => Promise<unknown>) { const path = current!; change(now)(() => write(path)) }
 
   // The card form's own write: the editor saves first, the form is not flushed again.
   async function saveCard(card: api.Card) {
@@ -467,21 +609,26 @@
       if (editor && !(await editor.flush())) return false
       await api.saveCard(card)
       await refresh()
-      await reload()
+      await reloadAll()
       return true
     } catch (e) { fail(e); return false }
   }
 
   function saved(path: string, content: string, revision: string) {
-    if (doc?.card.path === path) { doc.content = content; doc.revision = revision }
+    const d = sideOf(path)?.doc
+    if (d) { d.content = content; d.revision = revision }
     if (error.startsWith("Can't save")) error = '' // it worked this time
     refresh()
   }
 
+  async function showTerminal() {
+    shells ??= await api.terminalSetup()
+    terminalShown = true
+    waiting = false
+  }
   async function openTerminal(another = false) {
     try {
-      shells ??= await api.terminalSetup()
-      terminalShown = true
+      await showTerminal()
       await tick()
       if (another || !terminals!.count()) terminals!.add()
       else terminals!.focus()
@@ -490,9 +637,13 @@
   // Programs run for the person (code, agents, project tasks). Always from a click; see lib/jobs.ts.
   async function run(job: Job) {
     try {
-      if ((editor && !(await editor.flush())) || !(await trust!.ask())) return null
-      shells ??= await api.terminalSetup()
-      terminalShown = true
+      let saved = true
+      for (const s of [...sides]) if (!((await editors[s.id]?.flush()) ?? true)) {
+        saved = false
+        if (editors[s.id]?.conflicted()) error = `Nothing was run: ${s.path} changed on disk while you were typing. Choose which version to keep first.`
+      }
+      if (!saved || !(await trust!.ask())) return null
+      await showTerminal()
       await tick()
       return await terminals!.run(job)
     } catch (e) { fail(e); return null }
@@ -500,7 +651,13 @@
   serve({ run, trust: () => trust!.ask() })
   function hideTerminal() {
     terminalShown = false
-    document.querySelector<HTMLElement>('.stage .cm-content')?.focus()
+    document.querySelector<HTMLElement>('.doc.on .cm-content')?.focus()
+  }
+  /** Between under the page and beside it. Only its place changes, so what runs in it goes on. */
+  async function moveTerminal(to = !aside) {
+    if (to && other && !(await closeSide(other))) return
+    aside = to
+    await openTerminal()
   }
   const toggleTerminal = () => (terminalShown && terminals?.focused() ? hideTerminal() : openTerminal())
   // Programs still running in a terminal are worth one warning before they are ended.
@@ -516,8 +673,8 @@
   // A failed save keeps the window open once; a conflict until it is resolved.
   let closeWarned = false
   async function canClose() {
-    if (await leave()) return mayEnd('Close Orbis again')
-    if (editor?.conflicted()) { closeWarned = false; return false }
+    if (await leaveAll()) return mayEnd('Close Orbis again')
+    if (sides.some((s) => editors[s.id]?.conflicted())) { closeWarned = false; return false }
     if (closeWarned) return mayEnd('Close Orbis again')
     closeWarned = true
     error = `${error} Not saved. Close again to discard your changes.`
@@ -527,22 +684,22 @@
   // Another folder: save, drop everything on screen, then start over on the new vault.
   async function openFolder(path: string | null) {
     try {
-      if (!(await leave()) || !(await mayEnd('Open the folder again'))) return
+      if (!(await leaveAll()) || !(await mayEnd('Open the folder again'))) return
       if ((await api.openFolder(path)) === null) return
       restored = false
-      current = null; doc = null
+      sides = [newSide()]; on = sides[0].id
       await tick()
       location.reload()
     } catch (e) { fail(e) }
   }
 
   async function exportZip() {
-    try { if (!(await leave())) return; const p = await api.exportZip(); if (p) notice = `Exported to ${p}` } catch (e) { fail(e) }
+    try { if (!(await leaveAll())) return; const p = await api.exportZip(); if (p) notice = `Exported to ${p}` } catch (e) { fail(e) }
   }
 
   async function importZip() {
     try {
-      if (!(await leave())) return
+      if (!(await leaveAll())) return
       const r = await api.importZip()
       if (!r) return
       await refresh()
@@ -617,6 +774,11 @@
     ...(forward >= 0 ? [{ label: 'Go forward', icon: 'chevron' as const, hint: os === 'mac' ? '⌘ ]' : 'Alt →', run: () => go(1) }] : []),
     { label: 'Show or hide the terminal', icon: 'terminal', words: 'shell console command line powershell bash', hint: 'Ctrl `', run: toggleTerminal },
     { label: 'New terminal', icon: 'terminal', words: 'shell console command line powershell bash', hint: 'Ctrl Shift `', run: () => openTerminal(true) },
+    { label: aside ? 'Terminal to the bottom' : 'Terminal to the side', icon: 'split', words: 'split view shell console beside', run: () => moveTerminal() },
+    ...(two ? [
+      { label: 'Go to the other side', icon: 'split' as const, words: 'split view', hint: 'F6', run: otherSide },
+      { label: 'Close this side', icon: 'close' as const, words: 'split view', run: () => closeSide() },
+    ] : current ? [{ label: 'Open to the side', icon: 'split' as const, words: 'split view two files beside', run: () => beside(current!) }] : []),
     { label: 'Open another folder', icon: 'folder', run: () => openFolder(null) },
     { label: 'Bring notes in', icon: 'upload', run: () => bringIn?.show() },
     { label: 'Theme: System', icon: 'settings', words: 'settings preferences', run: () => (theme = '') },
@@ -650,6 +812,21 @@
     ...(memoryMode ? [{ label: 'Memory', icon: 'file' as const, run: () => setMode('memory') }] : []),
   ])
 
+  async function otherSide() {
+    if (!other || !(await focusSide(other))) return
+    await tick()
+    const it = document.querySelector<HTMLElement>('.doc.on')
+    ;(it?.querySelector<HTMLElement>('.cm-content') ?? it?.querySelector<HTMLElement>('.stage'))?.focus({ preventScroll: true })
+  }
+
+  // A tab dragged over the page: the half it would open in.
+  let area = $state<HTMLElement>()
+  let half = $state<'left' | 'right' | null>(null)
+  function overPage(x: number, y: number) {
+    const b = area!.getBoundingClientRect()
+    half = x < b.left || x > b.right || y < b.top || y > b.bottom ? null : x < b.left + b.width / 2 ? 'left' : 'right'
+  }
+
   // The same program and folder, written the way each agent wants it.
   const setups = $derived.by(() => {
     const m = agentCmd.match(/-- "?(.+?)"? mcp(?: -root "?(.*?)"?)?$/)
@@ -679,22 +856,30 @@
     api.folderInfo().then(async (i) => {
       await refresh()
       info = i
-      let last: { tabs?: string[]; active?: string | null } = {}
-      try { last = JSON.parse(read(`orbis-tabs:${i.root}`) || '{}') } catch {}
-      const have = new Set(cards.map((c) => c.path))
+      const last = restore(read(`orbis-tabs:${i.root}`) || '{}', new Set(cards.map((c) => c.path)))
       try { pins = JSON.parse(read(`orbis-pins:${i.root}`) || '[]') } catch {}
       // Anything opened while the list loaded stays.
-      tabs = [...new Set([...(last.tabs ?? []).filter((p) => have.has(p)), ...tabs])]
-      if (!current && last.active && have.has(last.active)) await open(last.active)
+      tabs = [...new Set([...last.tabs, ...tabs])]
+      share = last.share
+      if (!current) {
+        if (last.active) await open(last.active)
+        if (last.other && current === last.active && !two) {
+          const was = on
+          await place(last.other.path, last.other.left).catch(() => {}) // unreadable by now: one side will do
+          await settle(was)
+        }
+      }
+      // Only its place: a shell starts when the person asks.
+      if (!two && !terminalShown) { aside = last.aside; waiting = last.terminal }
       restored = true
     }).catch(fail)
     api.agentCommand().then((c) => (agentCmd = c))
     api.memoryMode().then((m) => (memoryMode = m))
     const off = api.onVaultChanged(async (paths) => {
       await refresh()
-      if (current && (!paths.length || paths.includes(current))) await reload()
+      await Promise.all(sides.filter((s) => s.path && (!paths.length || paths.includes(s.path))).map(reload))
     })
-    const offClose = api.onClose(canClose, () => !!editor?.unsaved() || !!cardPanel?.unsaved())
+    const offClose = api.onClose(canClose, () => sides.some((s) => editors[s.id]?.unsaved()) || !!cardPanel?.unsaved())
     const offDrop = isTauri()
       ? getCurrentWebview().onDragDropEvent((e) => {
           const p = e.payload
@@ -713,21 +898,23 @@
       else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); setMode('find') }
       else if (mod && k === 'n') { e.preventDefault(); create('note') }
       else if (mod && k === 'd') { e.preventDefault(); openDaily() }
-      else if (mod && k === 'w') { e.preventDefault(); if (current) closeTab(current) }
+      else if (mod && k === 'w') { e.preventDefault(); if (current) closeTab(current); else if (two) closeSide() }
       else if (e.ctrlKey && e.key === 'Tab') { e.preventDefault(); cycle(e.shiftKey ? -1 : 1) }
       else if (mod && k === 'e' && doc?.text && !drawing && !code) { e.preventDefault(); toggleMode('edit') }
       else if (mod && k === 'g') { e.preventDefault(); toggleMode('orbit') }
       else if (e.key === 'F5' && current) { e.preventDefault(); present() }
-      else if (e.key === 'Escape' && narrow && over) { e.preventDefault(); togglePanel() }
+      else if (e.key === 'F6' && two && !(e.target as HTMLElement).closest?.('.xterm')) { e.preventDefault(); otherSide() }
+      else if (e.key === 'Escape' && tight && over) { e.preventDefault(); togglePanel() }
     }
     window.addEventListener('keydown', keys)
-    // Resizing must not take away a form with unsaved typing in it.
-    const resized = () => {
-      const dirty = !!cardPanel?.unsaved()
-      if (small.matches) over = dirty
-      else if (dirty) panel = true
-      narrow = small.matches
+    const resized = () => (narrow = small.matches)
+    // A click in a web page goes to its frame, so all that is seen of it here is where the keyboard went.
+    const intoFrame = () => {
+      const id = document.activeElement?.closest('iframe')?.closest<HTMLElement>('[data-side]')?.dataset.side
+      const s = sides.find((s) => String(s.id) === id)
+      if (s) focusSide(s)
     }
+    window.addEventListener('blur', intoFrame)
     small.addEventListener('change', resized)
     // Before the editor sees them: Mod+/ there would wrap the line in a comment.
     const early = (e: KeyboardEvent) => {
@@ -777,14 +964,15 @@
       if (failed.length) error = `Couldn't update the links in ${failed.join(', ')}`
     }
     window.addEventListener('orbis:links', links)
-    return () => { small.removeEventListener('change', resized); off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('keydown', early, true); window.removeEventListener('mousedown', side, true); window.removeEventListener('mouseup', side, true); window.removeEventListener('orbis:links', links) }
+    return () => { small.removeEventListener('change', resized); window.removeEventListener('blur', intoFrame); off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('keydown', early, true); window.removeEventListener('mousedown', side, true); window.removeEventListener('mouseup', side, true); window.removeEventListener('orbis:links', links) }
   })
 
-  const crumb = $derived(doc ? [...doc.card.path.split('/').slice(0, -1), doc.card.title].join(' / ') : '')
+  const crumb = (d: api.Doc) => [...d.card.path.split('/').slice(0, -1), d.card.title].join(' / ')
 </script>
 
 <div class="app" class:focus={focusMode}>
-  <Titlebar {tabs} {current} {home} {cards} onhome={goHome} onselect={(p) => open(p)} onclose={closeTab}
+  <Titlebar {tabs} {current} other={other?.path ?? null} {home} {cards} onbeside={toSide} ondrag={overPage}
+    ondrop={(p) => { const to = half; half = null; if (p && to) beside(p, to === 'left') }} onhome={goHome} onselect={(p) => open(p)} onclose={closeTab}
     canBack={back >= 0} canForward={forward >= 0} onstep={go} />
 
   <Sidebar bind:this={sidebar} {cards} {folders} {changed} {current} {info} {theme} memory={!!memoryMode}
@@ -799,69 +987,92 @@
     {#if missing && missing.from === current}<p class="bar notice" role="status"><span>No file named “{missing.name}” yet.</span><button onclick={createMissing}>Create it</button><button onclick={() => (missing = null)}>Dismiss</button></p>{/if}
     {#if notice}<p class="bar notice" role="status"><span>{notice}</span><button onclick={() => (notice = '')}>Dismiss</button></p>{/if}
 
-    <div class="body">
-      <div class="doc">
-        {#if !home}
-          <div class="tools">
-            {#if mode !== 'view' && mode !== 'edit'}
-              <span class="crumb" data-path="">{PANES[mode]}</span>
-              <button onclick={() => setMode('view')}>Close</button>
-            {:else if doc}
-              <span class="crumb" data-path={doc.card.path} title={doc.card.path}>{crumb}</span>
-              {#if doc.text && !drawing && !code}<button onclick={() => toggleMode('edit')} title="{modKey}+E">{mode === 'edit' ? 'Read' : 'Edit'}</button>{/if}
+    <div class="area" bind:this={area}>
+      <div class={['body', { tight, short: !terminalBeside }]} style:--panel-right={two && isLeft(now) ? `${(1 - share) * 100}%` : '0px'}
+        style:flex={terminalBeside ? `${share} 1 0` : undefined}>
+        {#snippet page(s: Side, d: api.Doc | null, me: boolean, left: boolean)}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class={['doc', { on: me, two }]} role={two ? 'group' : undefined} aria-label={two ? `${left ? 'Left' : 'Right'} side${me ? ', active' : ''}` : undefined} data-side={s.id}
+            style:order={two && !left ? 2 : 0} style:flex={two ? `${left ? share : 1 - share} 1 0` : undefined}
+            onpointerdowncapture={() => focusSide(s)} onfocusin={() => focusSide(s)}>
+            {#if two || s.path || !reading(s.mode)}
+              <div class="tools">
+                {#if !reading(s.mode)}
+                  <span class="crumb" data-path="">{PANES[s.mode as keyof typeof PANES]}</span>
+                  <button onclick={() => from(s, () => setMode('view'))}>Close</button>
+                {:else if d}
+                  <span class="crumb" data-path={d.card.path} title={d.card.path}>{crumb(d)}</span>
+                {:else}
+                  <span class="crumb" data-path="">Home</span>
+                {/if}
+                <!-- The buttons are the active side's; the other one shows its name and can be closed. -->
+                {#if me && doc && (reading(mode) || mode === 'orbit')}
+                  {#if reading(mode) && doc.text && !drawing && !code}<button onclick={() => toggleMode('edit')} title="{modKey}+E">{mode === 'edit' ? 'Read' : 'Edit'}</button>{/if}
+                  {#if mode === 'edit' && !two && !terminalBeside && /\.(md|markdown)$/i.test(doc.card.path)}<button aria-pressed={split} onclick={() => (split = !split)}>Side by side</button>{/if}
+                  <button class="roomy" aria-pressed={mode === 'orbit'} onclick={() => toggleMode('orbit')} title="{modKey}+G">Connections</button>
+                  {#if drawing || code}<button class="roomy" aria-pressed={focusMode} onclick={() => (focusMode = !focusMode)} title="{modKey} .">Focus</button>{/if}
+                  <RunButton {doc} />
+                  {#if canPresent}<button class="primary roomy" onclick={present} title="F5">Present</button>{/if}
+                  <button class="panel" aria-pressed={panelShown} aria-label="Info panel" title="Info panel" onclick={togglePanel}><Icon name="panel" /></button>
+                {/if}
+                {#if two}<button class="panel shut" aria-label="Close the {left ? 'left' : 'right'} side" title="Close this side" onclick={() => closeSide(s)}><Icon name="close" /></button>{/if}
+              </div>
             {/if}
-            {#if doc && (mode === 'view' || mode === 'edit' || mode === 'orbit')}
-              {#if mode === 'edit' && /\.(md|markdown)$/i.test(doc.card.path)}<button aria-pressed={split} onclick={() => (split = !split)}>Side by side</button>{/if}
-              <button aria-pressed={mode === 'orbit'} onclick={() => toggleMode('orbit')} title="{modKey}+G">Connections</button>
-              {#if drawing || code}<button aria-pressed={focusMode} onclick={() => (focusMode = !focusMode)} title="{modKey} .">Focus</button>{/if}
-              <RunButton {doc} />
-              {#if canPresent}<button class="primary" onclick={present} title="F5">Present</button>{/if}
-              <button class="panel" aria-pressed={panelShown} aria-label="Info panel" title="Info panel" onclick={togglePanel}><Icon name="panel" /></button>
-            {/if}
+
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+            <div class="stage" tabindex={two ? -1 : undefined}>
+              {#if s.mode === 'find'}
+                <Find {cards} onopen={(p, line) => from(s, () => openAt(p, line))} />
+              {:else if s.mode === 'tags'}
+                <Tags {cards} onopen={(p) => from(s, () => open(p, { m: 'view' }))} />
+              {:else if s.mode === 'tasks'}
+                <Tasks {cards} onopen={(p, line) => from(s, () => openAt(p, line))} />
+              {:else if s.mode === 'git'}
+                <Git onopen={(p) => from(s, () => open(p, { m: 'view' }))} />
+              {:else if s.mode === 'memory'}
+                <Memory mode={memoryMode} />
+              {:else if s.mode === 'orbit'}
+                <Graph focus={s.path} onopen={(p) => from(s, () => open(p, { m: 'view' }))} />
+              {:else if d && isDrawing(d)}
+                {#key d.card.path}
+                  <Draw bind:this={editors[s.id]} doc={d} onsaved={saved} onerror={(e) => (error = e)} onchange={change(s)} />
+                {/key}
+              {:else if d && (isCodeDoc(d) || s.mode === 'edit')}
+                {#key d.card.path}
+                  <Editor bind:this={editors[s.id]} doc={d} onsaved={saved} onerror={(e) => (error = e)} onchange={change(s)} split={split && !two && !terminalBeside}
+                    links={{ open: (p) => from(s, () => open(p)), wiki: (name) => from(s, () => openWiki(name)), external: (u) => api.openExternal(u).catch(fail) }} />
+                {/key}
+              {:else if d && isView(d.card.path)}
+                {#key d.card.path}<ViewPane doc={d} onopen={(p) => from(s, () => open(p, { m: 'view' }))} onerror={fail} />{/key}
+              {:else if d}
+                <Viewer doc={d} epoch={policy} onchange={change(s)} onopen={(p) => from(s, () => open(p, { m: 'view' }))} onwiki={(name) => from(s, () => openWiki(name))} onexternal={(u) => api.openExternal(u).catch(fail)} />
+              {:else if !s.path}
+                <Home {cards} {changes} onopen={(p, tab) => from(s, () => openFile(p, tab))} onnew={() => from(s, () => create('note'))} onfolder={() => openFolder(null)} onconnect={() => connect?.showModal()} onimport={() => from(s, importFiles)} onbring={() => bringIn?.show()} />
+              {/if}
+            </div>
           </div>
+        {/snippet}
+        {#each sides as s (s.id)}{@render page(s, s.doc, s.id === now.id, isLeft(s))}{/each}
+        {#if two}<SplitEdge bind:share />{/if}
+
+        {#if panelShown && doc && reading(mode) && !isView(doc.card.path)}
+          <CardPanel bind:this={cardPanel} {doc} onopen={(p) => open(p, { m: 'view' })} onsave={saveCard} onprop={(key, value) => cardChange((path) => api.setProperty(path, key, value))}
+            onrestore={(id) => cardChange((path) => api.restore(path, id))} ondelete={remove} />
         {/if}
-
-        <div class="stage">
-          {#if mode === 'find'}
-            <Find {cards} onopen={openAt} />
-          {:else if mode === 'tags'}
-            <Tags {cards} onopen={(p) => open(p, { m: 'view' })} />
-          {:else if mode === 'tasks'}
-            <Tasks {cards} onopen={openAt} />
-          {:else if mode === 'git'}
-            <Git onopen={(p) => open(p, { m: 'view' })} />
-          {:else if mode === 'memory'}
-            <Memory mode={memoryMode} />
-          {:else if mode === 'orbit'}
-            <Graph focus={current} onopen={(p) => open(p, { m: 'view' })} />
-          {:else if drawing}
-            {#key doc!.card.path}
-              <Draw bind:this={editor} doc={doc!} onsaved={saved} onerror={(e) => (error = e)} onchange={change} />
-            {/key}
-          {:else if doc && (code || mode === 'edit')}
-            {#key doc.card.path}
-              <Editor bind:this={editor} {doc} onsaved={saved} onerror={(e) => (error = e)} onchange={change} {split}
-                links={{ open: (p) => open(p), wiki: openWiki, external: (u) => api.openExternal(u).catch(fail) }} />
-            {/key}
-          {:else if doc && isView(doc.card.path)}
-            {#key doc.card.path}<ViewPane {doc} onopen={(p) => open(p, { m: 'view' })} onerror={fail} />{/key}
-          {:else if doc}
-            <Viewer {doc} epoch={policy} onchange={change} onopen={(p) => open(p, { m: 'view' })} onwiki={openWiki} onexternal={(u) => api.openExternal(u).catch(fail)} />
-          {:else if !current}
-            <Home {cards} {changes} onopen={openFile} onnew={() => create('note')} onfolder={() => openFolder(null)} onconnect={() => connect?.showModal()} onimport={importFiles} onbring={() => bringIn?.show()} />
-          {/if}
-        </div>
       </div>
-
-      {#if panelShown && doc && (mode === 'view' || mode === 'edit') && !isView(doc.card.path)}
-        <CardPanel bind:this={cardPanel} {doc} onopen={(p) => open(p, { m: 'view' })} onsave={saveCard} onprop={(key, value) => change(() => api.setProperty(current!, key, value))}
-          onrestore={(id) => change(() => api.restore(current!, id))} ondelete={remove} />
+      {#if terminalBeside}<SplitEdge bind:share />{/if}
+      {#if aside && waiting}
+        <section class="place" style:flex="{1 - share} 1 0" aria-label="Terminal">
+          <button class="open" onclick={() => openTerminal()}><Icon name="terminal" />Open the terminal here</button>
+          <button class="panel" aria-label="Close the right side" title="Close this side" onclick={() => (waiting = false)}><Icon name="close" /></button>
+        </section>
       {/if}
+      {#if shells && info}
+        <Terminals bind:this={terminals} shown={terminalShown} setup={shells} scale={textScale} root={info.root} files={cards.map((c) => c.path)} {aside} {share}
+          onhide={hideTerminal} onmove={() => moveTerminal()} onfile={openAt} onerror={fail} />
+      {/if}
+      {#if half}<div class={['half', half]}></div>{/if}
     </div>
-    {#if shells && info}
-      <Terminals bind:this={terminals} shown={terminalShown} setup={shells} scale={textScale} root={info.root} files={cards.map((c) => c.path)}
-        onhide={hideTerminal} onfile={openAt} onerror={fail} />
-    {/if}
   </main>
 </div>
 
@@ -895,7 +1106,7 @@
 </dialog>
 
 {#if presenting && doc}
-  <Slides {doc} onclose={() => { presenting = false; reload() }} />
+  <Slides {doc} onclose={() => { presenting = false; reloadAll() }} />
 {/if}
 
 {#if dropping}
@@ -906,11 +1117,29 @@
   /* Rows and columns are pinned to the window: without that they grow to the content and nothing can scroll. */
   .app { --side: 248px; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-template-rows: 46px minmax(0, 1fr); height: 100vh; overflow: hidden; background: var(--chrome); }
   .sheet { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--sheet); border-radius: 12px 0 0 0; overflow: hidden; }
-  .body { position: relative; flex: 1; display: flex; min-height: 0; }
+  /* The page, with the terminal under it or beside it. */
+  .area { position: relative; flex: 1; display: flex; min-height: 0; min-width: 0; }
+  .area:has(> .short) { flex-direction: column; }
+  .body { position: relative; flex: 1; display: flex; min-width: 0; min-height: 0; }
   .doc { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .tools { display: flex; flex: none; align-items: center; gap: 4px; height: 48px; padding: 0 14px 0 22px; font-size: 15px; color: var(--ink-2); }
   .crumb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tools button { flex: none; }
+  /* With two sides, a line over the active one and a pale name on the other. */
+  .two .tools { gap: 2px; padding: 0 6px 0 16px; border-top: 3px solid transparent; }
+  .two.on .tools { border-top-color: var(--ink); }
+  .two.on .crumb { color: var(--ink); font-weight: 700; }
+  .two:not(.on) .crumb { color: var(--ink-3); }
+  .stage:focus { outline: none; }
+  /* A narrow side keeps what has no key of its own; the rest is a key or the palette away. */
+  .tools { container: tools / inline-size; position: relative; z-index: 4; } /* a menu opened from it lies over the page */
+  @container tools (max-width: 400px) { .tools .roomy { display: none; } }
+  .tight :global(> aside) { position: absolute; z-index: 15; top: 48px; right: var(--panel-right); bottom: 0; height: auto; max-width: 100%; background: var(--sheet); box-shadow: -10px 0 28px #17122b33; }
+  .place { display: flex; align-items: flex-start; order: 2; min-width: 0; padding: 8px 6px 8px 16px; background: var(--term); }
+  .place .open { display: flex; align-items: center; gap: 8px; min-width: 0; margin: auto; border: 1.5px solid var(--line); }
+  .place .panel { display: flex; flex: none; }
+  .half { position: absolute; z-index: 20; inset: 0 50% 0 0; border: 2.5px dashed var(--agent); border-radius: 12px; background: color-mix(in srgb, var(--agent-soft) 70%, transparent); pointer-events: none; }
+  .half.right { inset: 0 0 0 50%; }
   .panel { padding: 6px 8px; }
   .stage { flex: 1; min-height: 0; overflow: auto; position: relative; }
   .bar { display: flex; flex: none; align-items: center; gap: var(--s3); margin: 0; padding: 4px 14px 4px 22px; border-bottom: 1px solid var(--line); }

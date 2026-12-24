@@ -11,10 +11,13 @@
   import type { Ended, Job } from './jobs'
   import AgentMenu from './AgentMenu.svelte'
 
-  let { shown, setup, scale, root, files, onhide, onfile, onerror }: {
+  let { shown, setup, scale, root, files, aside, share, onhide, onmove, onfile, onerror }: {
     shown: boolean; setup: api.TerminalSetup; scale: number; root: string
     files: string[]
+    /** Beside the page, whose part of the width is `share`, instead of under it. The elements stay where they are in the document, so shells and what they printed survive a move. */
+    aside: boolean; share: number
     onhide: () => void
+    onmove: () => void
     onfile: (path: string, line: number) => void
     onerror: (e: unknown) => void
   } = $props()
@@ -153,10 +156,12 @@
   }
 </script>
 
-<section class="terminal" class:hidden={!shown} aria-label="Terminal" bind:this={box} style="height:{height}px">
+<section class="terminal" class:hidden={!shown} class:aside aria-label="Terminal" bind:this={box} style={aside ? `flex:${1 - share} 1 0` : `height:${height}px`}>
+  {#if !aside}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div class="edge" role="separator" aria-orientation="horizontal" aria-label="Terminal height" aria-valuenow={height} tabindex="0" onpointerdown={resize}
     onkeydown={(e) => { const by = e.key === 'ArrowUp' ? 24 : e.key === 'ArrowDown' ? -24 : 0; if (by) { e.preventDefault(); grow(height + by) } }}></div>
+  {/if}
   <header>
     <div class="tabs" role="tablist" aria-label="Terminals">
       {#each tabs as t, i (t.key)}
@@ -190,6 +195,7 @@
       </div>
     {/if}
     <button class="icon" aria-label="Find in the terminal" title="Find in the terminal" aria-pressed={finding} onclick={() => (finding ? endFind() : showFind())}><Icon name="search" /></button>
+    <button class="icon" class:down={aside} aria-label={aside ? 'Move the terminal to the bottom' : 'Move the terminal to the side'} title={aside ? 'Move to the bottom' : 'Move to the side'} onclick={onmove}><Icon name="split" /></button>
     <button class="icon" aria-label="Hide the terminal" title="Hide the terminal (Ctrl `)" onclick={onhide}><Icon name="close" /></button>
   </header>
   {#if now?.job}<p class="ran" title={now.job.words.join(' ')}>{now.job.words.join(' ')}</p>{/if}
@@ -205,7 +211,10 @@
 
 <style>
   .terminal { position: relative; display: flex; flex: none; flex-direction: column; max-height: 75%; min-height: 0; border-top: 1px solid var(--line); background: var(--term); }
+  .aside { order: 2; max-height: none; min-width: 0; border-top: 0; }
+  .aside header { flex-wrap: wrap; height: auto; min-height: 48px; }
   .hidden { display: none; }
+  .down :global(svg) { transform: rotate(90deg); }
   .edge { position: absolute; z-index: 2; top: -4px; left: 0; right: 0; height: 8px; cursor: row-resize; touch-action: none; }
   .edge:hover, .edge:focus-visible { background: var(--soft); outline: none; }
   header { display: flex; flex: none; align-items: center; gap: 2px; height: 38px; padding: 0 8px 0 14px; font-size: 14.5px; color: var(--ink-2); }
