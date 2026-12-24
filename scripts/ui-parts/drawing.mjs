@@ -31,7 +31,10 @@ export default async ({ send, check, js, until, click, key, type, shot, at, butt
   check('opening and panning do not rewrite the file', (await disk(made)) === empty)
 
   await click([x + 200, y + 150]) // focus, on empty canvas
-  await key('r'); await drag(x - 120, y - 100, x + 60, y + 20)
+  check('a drawing gets the whole width: the info panel starts closed', await js(`return !document.querySelector('aside[aria-label="Card"]') && document.querySelector('.excal').clientWidth > 1000`))
+  await key('r')
+  check('the tools panel cuts nothing off and shows no wide scrollbars', await js(`const p = document.querySelector('.App-menu__left'); if (!p) return false; p.scrollLeft = 50; const edge = p.getBoundingClientRect().left + p.clientWidth; return getComputedStyle(p).overflowX === 'hidden' && p.offsetWidth - p.clientWidth < 10 && [...p.querySelectorAll('button')].every((b) => b.getBoundingClientRect().right <= edge)`), await js(`const p = document.querySelector('.App-menu__left'); return [p?.scrollWidth, p?.clientWidth, p?.offsetWidth].join()`))
+  await drag(x - 120, y - 100, x + 60, y + 20)
   check('a dragged rectangle is saved', await saved(made, `d.elements.some((e) => e.type === 'rectangle' && e.width > 150)`), (await shapes(made)).join())
   await key('t'); await click([x + 120, y + 100]); await type('zebrafish pipeline'); await key('Escape')
   check('typed text is saved', await saved(made, `d.elements.some((e) => e.type === 'text' && e.text === 'zebrafish pipeline')`), (await shapes(made)).join())
@@ -75,13 +78,14 @@ export default async ({ send, check, js, until, click, key, type, shot, at, butt
   await click(await button('Load theirs')); await sleep(900)
   check('Load theirs shows theirs and leaves the file alone', !(await js(`return !!document.querySelector('.conflict')`)) && (await disk(made)) === theirs(3))
 
-  // Exports.
-  await click(await button('Export SVG'))
+  // Exports, from the canvas's own menu.
+  const fromMenu = async (text) => { await click(await at('.excalidraw .main-menu-trigger')); await click(await posOf(`[...document.querySelectorAll('.excalidraw .dropdown-menu-item')].find((e) => e.textContent.trim() === ${JSON.stringify(text)})`)) }
+  await fromMenu('Export SVG')
   check('Export SVG writes a picture next to the drawing', await until(`window.__mock.read(${JSON.stringify(made.replace('.excalidraw', '.svg'))})?.includes('<svg')`, 15000))
-  await click(await button('Export PNG'))
+  await fromMenu('Export PNG')
   check('Export PNG writes a picture next to the drawing', await until(`window.__mock.read(${JSON.stringify(made.replace('.excalidraw', '.png'))})?.includes('PNG')`, 15000))
-  await click(await button('Copy as PNG')); await sleep(800)
-  check('Copy as PNG answers', await js(`return !!document.querySelector('.bar span')?.textContent.includes('Copied') || !!document.querySelector('.error')`), await js(`return document.querySelector('.error')?.textContent ?? ''`))
+  await fromMenu('Copy as PNG'); await sleep(800)
+  check('Copy as PNG answers', await js(`return !!document.querySelector('.wrap .status')?.textContent.includes('Copied') || !!document.querySelector('.error')`), await js(`return document.querySelector('.error')?.textContent ?? ''`))
 
   // Embedded in a note.
   await agentWrites('notes/with-drawing.md', `---\ntitle: With drawing\n---\n![[${made.split('/').pop()}]]\n\n![plain link](../${made})\n`); await sleep(500)

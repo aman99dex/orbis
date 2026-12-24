@@ -70,7 +70,7 @@ pub(crate) fn lock(saves: &Saves) -> std::sync::MutexGuard<'_, std::collections:
 /// A file's content if it can be edited as text. Text that isn't UTF-8 stays closed:
 /// saving a lossy copy would corrupt it.
 fn as_text(path: &str, raw: Vec<u8>) -> Option<String> {
-    (orbis_vault::is_text(path) && raw.len() <= MAX_TEXT).then(|| String::from_utf8(raw).ok()).flatten()
+    (raw.len() <= MAX_TEXT && (orbis_vault::is_text(path) || orbis_vault::is_textual(path, &raw))).then(|| String::from_utf8(raw).ok()).flatten()
 }
 
 /// Saves the editor buffer if the file is still what the editor started from.
@@ -549,8 +549,8 @@ fn set_task(handle: AppHandle, app: State<App>, path: String, line: usize, expec
 
 /// A new note or view file with this content; one that is already there is left alone.
 fn new_text(v: &Vault, path: &str, content: &str) -> Result<bool> {
-    if !(orbis_vault::is_md(path) || path.ends_with(".view.json")) {
-        bail!("only notes and views can be written this way");
+    if orbis_vault::is_binary_ext(orbis_vault::split_ext(path).1) {
+        bail!("{path} is not a kind of file that holds text");
     }
     if v.resolve(path)?.exists() {
         return Ok(false);
@@ -1133,6 +1133,17 @@ mod tests {
     }
 
     #[test]
+    fn any_text_opens_and_nothing_else() {
+        for ok in ["a.c", "Makefile", "x.weird", "a.json", "a.md"] {
+            assert_eq!(as_text(ok, "é = 1\r\n".into()).as_deref(), Some("é = 1\r\n"), "{ok}");
+        }
+        assert!(as_text("a.dat", vec![1, 0, 2]).is_none());
+        assert!(as_text("a.txt", vec![0xff, 0xfe]).is_none());
+        assert!(as_text("a.png", b"text".into()).is_none());
+        assert!(as_text("a.c", vec![b'a'; MAX_TEXT + 1]).is_none());
+    }
+
+    #[test]
     fn new_text_never_overwrites() {
         let dir = tempfile::tempdir().unwrap();
         let v = Vault::open(dir.path()).unwrap();
@@ -1140,7 +1151,8 @@ mod tests {
         assert!(!new_text(&v, "notes/daily/2026-01-01.md", "b").unwrap());
         assert_eq!(v.read_raw("notes/daily/2026-01-01.md").unwrap(), b"a");
         assert!(new_text(&v, "x/Tasks.view.json", "{}").unwrap());
-        for bad in ["a.html", "../a.md", ".orbis/a.md"] {
+        assert!(new_text(&v, "x/main.rs", "").unwrap());
+        for bad in ["a.png", "../a.md", ".orbis/a.md"] {
             assert!(new_text(&v, bad, "x").is_err(), "{bad}");
         }
     }

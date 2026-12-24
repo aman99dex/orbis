@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use orbis_index::{Index, Query};
-use orbis_vault::{Card, Lock, Renamed, Vault, default_ext, dir_for, is_md, is_text, slug, split_ext};
+use orbis_vault::{Card, Lock, Renamed, Vault, default_ext, dir_for, is_binary_ext, is_md, is_text, is_textual, slug, split_ext};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -22,7 +22,7 @@ use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt as _, to
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::text::{Edit, apply_edits, append, body_start, find_section, is_textual, prose_lines, sections, stored_card, task_of};
+use crate::text::{Edit, apply_edits, append, body_start, find_section, prose_lines, sections, stored_card, task_of};
 
 const INSTRUCTIONS: &str = "Orbis is the user's notes folder: Markdown notes, HTML pages, drawings, PDFs, images. Every file has a card (title, summary, tags, project).
 - Look before you work: orbis_search / orbis_list / orbis_neighbors return short cards. Read cheaply: orbis_read with outline, then one section.
@@ -590,7 +590,7 @@ impl Server {
                 if ext.is_empty() {
                     bail!("path {p:?} needs a file extension");
                 }
-                if text::is_binary_ext(ext) {
+                if is_binary_ext(ext) {
                     bail!("{rel} is a binary file type, which orbis_write can't create; use orbis_import");
                 }
                 rel

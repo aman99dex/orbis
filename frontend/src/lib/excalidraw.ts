@@ -49,7 +49,7 @@ const padded = (s: Scene, extra = {}) => ({
 export const toSVG = async (s: Scene, extra = {}) => new XMLSerializer().serializeToString(await exportToSvg(padded(s, extra) as any))
 export const toPNG = (s: Scene) => exportToBlob({ ...padded(s), mimeType: 'image/png' } as any)
 
-export function mount(host: HTMLElement, initial: Scene, opts: { dark: boolean; onChange: () => void; onLink: (url: string) => void }) {
+export function mount(host: HTMLElement, initial: Scene, opts: { dark: boolean; menu: [string, () => void][]; onChange: () => void; onLink: (url: string) => void }) {
   let api: any = null
   let dark = opts.dark
   const root = createRoot(host)
@@ -64,7 +64,8 @@ export function mount(host: HTMLElement, initial: Scene, opts: { dark: boolean; 
     onChange: opts.onChange,
     onLinkOpen: (el: any, e: Event) => { e.preventDefault(); opts.onLink(el.link) },
     UIOptions: { canvasActions: { loadScene: false, saveToActiveFile: false, saveAsImage: false, export: false, toggleTheme: false } },
-  }, h(MainMenu, null, h(item.SearchMenu), h(item.ClearCanvas), h(MainMenu.Separator), h(item.ChangeCanvasBackground))))
+  }, h(MainMenu, null, h(item.SearchMenu), h(item.ClearCanvas), h(MainMenu.Separator),
+    ...opts.menu.map(([label, run]) => h(MainMenu.Item, { key: label, onSelect: run }, label)), h(MainMenu.Separator), h(item.ChangeCanvasBackground))))
   draw()
   return {
     scene: (): Scene | null => api && { elements: api.getSceneElements(), appState: api.getAppState(), files: api.getFiles() },

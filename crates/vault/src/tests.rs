@@ -142,6 +142,8 @@ fn walk_skips_hidden() {
     let (_d, v) = open();
     v.write_raw("notes/a.md", b"a").unwrap();
     fs::write(v.root.join("notes/.hidden"), "x").unwrap();
+    fs::create_dir_all(v.root.join("web/node_modules/x")).unwrap();
+    fs::write(v.root.join("web/node_modules/x/a.js"), "x").unwrap();
     let mut seen = vec![];
     v.walk(|r, _| {
         seen.push(r);

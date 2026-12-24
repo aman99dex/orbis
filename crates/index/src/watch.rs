@@ -117,7 +117,7 @@ fn content_path(p: &Path) -> Option<String> {
         Some(r) => (r.strip_suffix(".json").unwrap_or(r), true),
         None => (rel.as_str(), false),
     };
-    let hidden = rel.split('/').any(|part| part.starts_with('.'));
+    let hidden = rel.split('/').any(orbis_vault::is_hidden);
     (!rel.is_empty() && !hidden && !(sidecar && rel.ends_with('/'))).then(|| rel.to_string())
 }
 

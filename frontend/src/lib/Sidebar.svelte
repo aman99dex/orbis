@@ -7,12 +7,13 @@
   import { fileManager, modKey } from './platform'
   import { templates } from './notes'
 
-  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, pins, onpin, onmove, onrenamefolder, ontrashfolder, onduplicate, ontheme, ontoday, onfromtemplate, onexportfile, onsize, onexport, onimportzip, onmemory, onconnect, onbring, onpane }: {
+  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onnewfile, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, pins, onpin, onmove, onrenamefolder, ontrashfolder, onduplicate, ontheme, ontoday, onfromtemplate, onexportfile, onsize, onexport, onimportzip, onmemory, onconnect, onbring, onpane }: {
     cards: Card[]; folders: string[]; changed: Set<string>; current: string | null
     info: FolderInfo | null; theme: string; memory: boolean
     onopen: (path: string, newTab?: boolean) => void
     onnew: (kind: string, folder: string | null) => void
     onnewfolder: (path: string) => void
+    onnewfile: (path: string) => void
     onimport: () => void
     onrename: (path: string, name: string) => void
     ontrash: (path: string) => void
@@ -67,6 +68,7 @@
   let sel = $state('')
   let renaming = $state('') // the key of the row being renamed
   let adding = $state<string | null>(null) // parent folder of the folder being named
+  let addingFile = $state(false) // it is a file that is being named
   let draft = $state('')
 
   // The inline "new folder" box is one more row, right under its parent.
@@ -74,7 +76,7 @@
     if (adding === null) return rows
     const at = adding ? rows.findIndex((r) => r.key === 'd:' + adding) : rows.findLastIndex((r) => r.pin)
     const depth = adding && at >= 0 ? rows[at].depth + 1 : 0
-    const row: Row = { key: 'new', path: '', name: '', depth, folder: true, open: false }
+    const row: Row = { key: 'new', path: '', name: '', depth, folder: !addingFile, open: false }
     return [...rows.slice(0, at + 1), row, ...rows.slice(at + 1)]
   })
 
@@ -112,7 +114,8 @@
     return sel.startsWith('d:') && nodes.has(sel.slice(2)) ? sel.slice(2) : null
   }
 
-  export function newFolder(parent: string | null = folderForNew()) {
+  export function newFolder(parent: string | null = folderForNew(), file = false) {
+    addingFile = file
     if (parent) toggle(parent, true)
     draft = ''
     adding = parent ?? ''
@@ -152,6 +155,7 @@
       const clean = name.replace(/[\\/:*?"<>|]/g, ' ').trim().replace(/^\.+/, '')
       if (!clean) return
       const path = parent ? `${parent}/${clean}` : clean
+      if (addingFile) { onnewfile(path); return }
       sel = 'd:' + path
       onnewfolder(path)
     }
@@ -165,7 +169,12 @@
     tree?.focus()
   }
   // After a tick: the bound value isn't in the box yet when the action runs, so there'd be nothing to select.
-  const focusInput = (el: HTMLInputElement) => { tick().then(() => { el.focus(); el.select() }) }
+  const focusInput = (el: HTMLInputElement) => { tick().then(() => { el.focus()
+    // A name with its ending in view: typing replaces the name and keeps the ending.
+    const dot = el.value.lastIndexOf('.')
+    if (dot > 0 && rows.some((r) => r.key === renaming && !r.folder && r.path.endsWith(el.value))) el.setSelectionRange(0, dot)
+    else el.select()
+  }) }
 
   type Menu = 'new' | 'dir' | 'settings' | 'row' | 'move' | ''
   let open = $state<Menu>('')
@@ -179,7 +188,7 @@
     if (r.key === 'pins' || r.key === 'new') return
     sel = r.key
     target = r
-    at = { x: Math.min(x, innerWidth - 232), y: Math.max(8, Math.min(y, innerHeight - (r.folder ? 290 : r.card?.type === 'note' ? 410 : 300))) }
+    at = { x: Math.min(x, innerWidth - 232), y: Math.max(8, Math.min(y, innerHeight - (r.folder ? 325 : r.card?.type === 'note' ? 445 : 335))) }
     tree?.focus()
     open = 'row'
   }
@@ -292,6 +301,7 @@
       <button role="menuitem" onclick={pick(() => onnew('note', folderForNew()))}><Icon name="note" />Note</button>
       <button role="menuitem" onclick={pick(() => onnew('drawing', folderForNew()))}><Icon name="drawing" />Drawing</button>
       <button role="menuitem" onclick={pick(() => onnew('page', folderForNew()))}><Icon name="page" />HTML page</button>
+      <button role="menuitem" onclick={pick(() => newFolder(undefined, true))}><Icon name="file" />Code file</button>
       <button role="menuitem" onclick={pick(() => newFolder())}><Icon name="folder" />Folder</button>
       <hr />
       <button role="menuitem" onclick={pick(ontoday)}><Icon name="note" />Today’s note</button>
@@ -317,7 +327,7 @@
     <div role="none" style="height:{(shown.length + (drag ? 1 : 0)) * ROW}px; position:relative">
       <div role="none" style="position:absolute; left:0; right:0; top:{first * ROW}px">
         {#each windowed as r, i (r.key)}
-          {@const section = r.folder && r.depth === 0}
+          {@const section = r.folder && r.depth === 0 && r.key !== 'new'}
           <!-- svelte-ignore a11y_click_events_have_key_events -->
           <div class="row" class:sec={section} class:on={!r.folder && r.path === current} class:sel={r.key === sel}
             class:drop={!!drag && r.folder && !r.pin && drag.over === r.path} class:after={!r.pin && !!shown[first + i - 1]?.pin}
@@ -331,7 +341,7 @@
             oncontextmenu={(e) => { e.preventDefault(); if (r.key !== 'new') rowMenu(r, e.clientX, e.clientY) }}>
             {#if !section}<Icon name={r.folder ? 'folder' : ((r.card?.type as any) || 'file')} />{/if}
             {#if r.key === 'new' || r.key === renaming}
-              <input use:focusInput bind:value={draft} aria-label={r.key === 'new' ? 'Folder name' : 'New name'}
+              <input use:focusInput bind:value={draft} aria-label={r.key !== 'new' ? 'New name' : addingFile ? 'File name' : 'Folder name'} placeholder={r.key === 'new' && addingFile ? 'main.py' : ''}
                 onkeydown={inputKeys} onblur={() => (renaming || adding !== null) && commit()} onclick={(e) => e.stopPropagation()} />
             {:else}
               <span class="name">{r.name}</span>
@@ -416,8 +426,9 @@
       <button role="menuitem" onclick={pick(() => startRename(t))}><Icon name="edit" />Rename</button>
       {#if !t.folder}<button role="menuitem" onclick={pick(() => pin(t))}><Icon name="tag" />{pins.includes(t.path) ? 'Unpin' : 'Pin'}</button>{/if}
       <button role="menuitem" onclick={pick(() => { tree?.focus(); open = 'move' })}><Icon name="folder" />Move to…</button>
-      {#if /\.(md|markdown|view\.json|html?|excalidraw)$/i.test(t.path) && !t.folder}<button role="menuitem" onclick={pick(() => onduplicate(t.path))}><Icon name="file" />Duplicate</button>{/if}
+      {#if !t.folder && !['pdf', 'image'].includes(t.card?.type ?? '')}<button role="menuitem" onclick={pick(() => onduplicate(t.path))}><Icon name="file" />Duplicate</button>{/if}
       <button role="menuitem" onclick={pick(() => onnew('note', t.folder ? t.path : parentOf(t.path)))}><Icon name="note" />New note here</button>
+      <button role="menuitem" onclick={pick(() => newFolder(t.folder ? t.path : parentOf(t.path), true))}><Icon name="file" />New code file here</button>
       <button role="menuitem" onclick={pick(() => newFolder(t.folder ? t.path : parentOf(t.path)))}><Icon name="folder" />New folder here</button>
       {#if t.folder}
         <button role="menuitem" onclick={pick(() => onview('table', t.path))}><Icon name="file" />Table view</button>

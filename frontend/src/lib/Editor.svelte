@@ -2,9 +2,10 @@
   import { onMount, untrack } from 'svelte'
   import { EditorView, basicSetup } from 'codemirror'
   import { keymap } from '@codemirror/view'
-  import { Annotation, EditorSelection, Prec, Transaction, type Text } from '@codemirror/state'
+  import { Annotation, Compartment, EditorSelection, Prec, Transaction, type Text } from '@codemirror/state'
   import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
   import { languages } from '@codemirror/language-data'
+  import { indentWithTab } from '@codemirror/commands'
   import { html as htmlLanguage } from '@codemirror/lang-html'
   import { completionStatus } from '@codemirror/autocomplete'
   import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
@@ -19,12 +20,18 @@
     { tag: [t.processingInstruction, t.meta, t.contentSeparator, t.punctuation, t.angleBracket], color: 'var(--ink-2)' },
     { tag: [t.monospace], fontFamily: 'var(--mono)' },
     { tag: [t.quote], color: 'var(--ink-2)', fontStyle: 'italic' },
-    { tag: [t.tagName, t.keyword], color: 'var(--agent)', fontWeight: '700' },
-    { tag: [t.attributeName, t.list], color: 'var(--ink-2)' },
-    { tag: [t.attributeValue, t.string], color: 'var(--agent)' },
-    { tag: [t.comment], color: 'var(--ink-2)', fontStyle: 'italic' },
+    { tag: [t.list], color: 'var(--ink-2)' },
+    // code blocks inside a note
+    { tag: [t.keyword, t.operatorKeyword, t.modifier, t.self], color: 'var(--code-word)', fontWeight: '600' },
+    { tag: [t.string, t.regexp, t.attributeValue], color: 'var(--code-text)' },
+    { tag: [t.number, t.bool, t.null, t.atom], color: 'var(--code-value)' },
+    { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], color: 'var(--code-call)' },
+    { tag: [t.typeName, t.className, t.namespace, t.tagName], color: 'var(--code-type)' },
+    { tag: [t.propertyName, t.attributeName], color: 'var(--code-name)' },
+    { tag: [t.comment], color: 'var(--ink-3)', fontStyle: 'italic' },
   ])
   import * as api from './api'
+  import { codeColours, indentOf, isCode, language, languageName } from './code'
   import { noteView, startOfText } from './noteView'
   import Changes from './Changes.svelte'
   import Outline from './Outline.svelte'
@@ -68,6 +75,8 @@
   const outsideChange = Annotation.define<boolean>()
 
   const isNote = /\.(md|markdown)$/i.test(path)
+  const code = isCode(path)
+  let place = $state('') // line and column, in code
   let counts = $state.raw({ words: 0, chars: 0, picked: false })
   let counting: ReturnType<typeof setTimeout>
   let outline = $state.raw<Heading[]>([])
@@ -89,7 +98,7 @@
 
   // Outline, word count and preview are worked out after typing pauses, not on each key.
   function summarise() {
-    if (!view) return
+    if (!view || code) return
     const text = view.state.doc.toString(), body = stripFrontmatter(text)
     count(text, body)
     if (!isNote) return
@@ -274,6 +283,11 @@
   onMount(() => {
     const p = path.toLowerCase()
     const md = /\.(md|markdown)$/.test(p)
+    const colours = new Compartment()
+    const where = () => {
+      const at = view.state.selection.main.head, line = view.state.doc.lineAt(at)
+      place = `Line ${line.number}, column ${at - line.from + 1}`
+    }
     view = new EditorView({
       parent: host,
       doc: initial,
@@ -288,8 +302,8 @@
           { key: 'Enter', run: (v) => completionStatus(v.state) !== 'active' && nextRow(v) },
         ])) : [],
         basicSetup,
-        syntaxHighlighting(orbisHighlight),
-        EditorView.lineWrapping,
+        syntaxHighlighting(isNote ? orbisHighlight : codeColours),
+        code ? [colours.of([]), indentOf(initial), keymap.of([indentWithTab])] : EditorView.lineWrapping,
         // The system's spell checker, for writing only; CodeMirror turns it off by default.
         /\.(md|markdown|txt)$/.test(p) ? EditorView.contentAttributes.of({ spellcheck: 'true', autocorrect: 'off', autocapitalize: 'off' }) : [],
         // markdown() is also what makes Enter continue lists and task lists.
@@ -300,6 +314,7 @@
         EditorView.domEventObservers({ scroll: () => follower() }),
         keymap.of([{ key: 'Mod-s', run: () => { flush(); return true } }]),
         EditorView.updateListener.of((u) => {
+          if (code) { if (u.docChanged || u.selectionSet) where() } else
           if (u.docChanged) { clearTimeout(later); later = setTimeout(summarise, 300) }
           else if (u.selectionSet && (counts.picked || !u.state.selection.main.empty)) { clearTimeout(counting); counting = setTimeout(count, 200) }
           if (!u.docChanged || u.transactions.some((tr) => tr.annotation(outsideChange))) return
@@ -309,8 +324,8 @@
         }),
         EditorView.theme({
           '&': { height: '100%', background: 'var(--sheet)', color: 'var(--ink)' },
-          '.cm-scroller': { fontFamily: /\.(md|markdown|txt)$/.test(p) ? 'var(--read)' : 'var(--mono)', fontSize: /\.(md|markdown|txt)$/.test(p) ? 'calc(16.5px * var(--text-scale, 1))' : '14px', lineHeight: '1.65' },
-          '.cm-content': { maxWidth: '760px', margin: '0 auto', padding: '14px 8px 120px', caretColor: 'var(--agent)' },
+          '.cm-scroller': { fontFamily: /\.(md|markdown|txt)$/.test(p) ? 'var(--read)' : 'var(--mono)', fontSize: /\.(md|markdown|txt)$/.test(p) ? 'calc(16.5px * var(--text-scale, 1))' : 'calc(14px * var(--text-scale, 1))', lineHeight: code ? '1.55' : '1.65' },
+          '.cm-content': { ...(code ? {} : { maxWidth: '760px', margin: '0 auto' }), padding: '14px 8px 120px', caretColor: 'var(--agent)' },
           '.cm-gutters': { background: 'var(--sheet)', border: 'none', color: 'var(--ink-3)', fontFamily: 'var(--ui)', fontSize: '13px' },
           '.cm-activeLine, .cm-activeLineGutter': { background: 'color-mix(in srgb, var(--sheet-2) 60%, transparent)' },
           '&.cm-focused': { outline: 'none' },
@@ -326,6 +341,10 @@
       ],
     })
     saved = view.state.doc
+    if (code) {
+      where()
+      language(path).then((l) => { if (view.dom.isConnected) view.dispatch({ effects: colours.reconfigure(l) }) }).catch((e) => console.warn(path, e))
+    }
     if (md) view.dispatch({ selection: { anchor: startOfText(view.state) } })
     view.focus()
     summarise()
@@ -353,7 +372,7 @@
     {/if}
     <Outline items={outline} onjump={jump} />
   </div>
-  <div class="status"><span class="words">{many(counts.words, 'word')}</span><span class="more">{many(counts.chars, 'character')}{counts.picked ? ' selected' : counts.words ? ` · ${Math.ceil(counts.words / 230)} min read` : ''}</span><span aria-live="polite">{status === 'saved' ? 'Saved' : status === 'saving' ? 'Saving…' : 'Unsaved'}</span></div>
+  <div class="status">{#if code}<span class="words">{languageName(path)}</span><span class="more">{place}</span>{:else}<span class="words">{many(counts.words, 'word')}</span><span class="more">{many(counts.chars, 'character')}{counts.picked ? ' selected' : counts.words ? ` · ${Math.ceil(counts.words / 230)} min read` : ''}</span>{/if}<span aria-live="polite">{status === 'saved' ? 'Saved' : status === 'saving' ? 'Saving…' : 'Unsaved'}</span></div>
 </div>
 
 <style>

@@ -98,6 +98,7 @@
       else {
         const mounted = lib!.mount(host.appendChild(Object.assign(document.createElement('div'), { className: 'excal' })), lib!.toScene(raw), {
           dark: isDark(), onChange: changed,
+          menu: [['Export PNG', () => exportAs('png')], ['Export SVG', () => exportAs('svg')], ['Copy as PNG', copyPNG]],
           onLink: (url) => { if (/^https?:/i.test(url)) api.openExternal(url).catch((e) => onerror(String(e))) },
         })
         canvas = { ...mounted, unmount: () => { mounted.unmount(); host.replaceChildren() } }
@@ -231,27 +232,24 @@
       <p>The file isn't a valid Excalidraw drawing. Orbis leaves it exactly as it is.</p>
       <p class="path">{path}</p>
     </div>
-  {:else}
-    <div class="bar">
-      <span aria-live="polite">{said || (status === 'saved' ? 'Saved' : status === 'saving' ? 'Saving…' : 'Unsaved')}</span>
-      <button onclick={() => exportAs('png')}>Export PNG</button>
-      <button onclick={() => exportAs('svg')}>Export SVG</button>
-      <button onclick={copyPNG}>Copy as PNG</button>
-    </div>
   {/if}
   <div class="host" hidden={broken} use:appKeys bind:this={host}></div>
+  {#if !broken}<div class="status" aria-live="polite">{said || (status === 'saved' ? 'Saved' : status === 'saving' ? 'Saving…' : 'Unsaved')}</div>{/if}
 </div>
 
 <style>
   .wrap { position: absolute; inset: 0; display: flex; flex-direction: column; }
   /* isolation keeps Excalidraw's own z-indexes from climbing over the app's menus */
   .host { flex: 1; min-height: 0; position: relative; isolation: isolate; }
-  .host :global(.excal) { position: absolute; inset: 0; }
+  /* `auto` gives Excalidraw its own thin scrollbars back; the app's wide ones cover its tools */
+  .host :global(.excal) { position: absolute; inset: 0; scrollbar-color: auto; }
+  /* wide enough for its own colour row, which else scrolls sideways */
+  .host :global(.excalidraw .App-menu__left) { width: 13.5rem; overflow-x: hidden; }
   .host :global(.excalidraw) { --color-primary: var(--agent); }
   /* links to their website, and the button that leads there */
   .host :global(.help-icon), .host :global(.HelpDialog__header), .host :global(.library-menu-browse-button) { display: none !important; }
-  .bar { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; padding: 2px 14px; border-bottom: 1px solid var(--line); font-size: 14px; }
-  .bar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 8px; color: var(--ink-2); }
+  .status { position: absolute; right: 16px; bottom: 18px; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; color: var(--ink-2); background: var(--sheet); padding: 1px 8px; border-radius: 99px; pointer-events: none; }
+  .wrap:has(:global(.excalidraw--mobile)) .status { bottom: 72px; } /* a small window has its tools down there */
   .conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; background: var(--sheet-2); border-bottom: 1px solid var(--line); font-weight: 600; }
   .conflict span { flex: 1; min-width: 20ch; }
   .conflict button { border: 1.5px solid var(--line); background: var(--sheet); }

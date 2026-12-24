@@ -3,7 +3,7 @@
 use std::fs;
 
 use anyhow::{Result, bail};
-use orbis_vault::{Card, Vault, is_md, split_ext, split_frontmatter, type_for_ext};
+use orbis_vault::{Card, Vault, is_md, split_frontmatter};
 use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_yaml_ng::Value;
@@ -25,22 +25,6 @@ pub struct Edit {
     pub done: Option<bool>,
     /// line of that task, if its text repeats
     pub line: Option<usize>,
-}
-
-/// PDFs, images (not SVG) and common binary formats.
-pub fn is_binary_ext(ext: &str) -> bool {
-    let ext = ext.to_ascii_lowercase();
-    (ext != ".svg" && matches!(type_for_ext(&ext), "pdf" | "image"))
-        || matches!(
-            ext.as_str(),
-            ".zip" | ".gz" | ".tar" | ".7z" | ".rar" | ".exe" | ".dll" | ".so" | ".dylib" | ".bin" | ".db" | ".sqlite"
-                | ".doc" | ".docx" | ".xls" | ".xlsx" | ".ppt" | ".pptx" | ".odt" | ".ico" | ".tif" | ".tiff" | ".heic"
-                | ".mp3" | ".mp4" | ".m4a" | ".wav" | ".ogg" | ".mov" | ".avi" | ".mkv" | ".webm" | ".woff" | ".woff2" | ".ttf"
-        )
-}
-
-pub fn is_textual(rel: &str, raw: &[u8]) -> bool {
-    !is_binary_ext(split_ext(rel).1) && !raw.contains(&0) && std::str::from_utf8(raw).is_ok()
 }
 
 /// The card as saved on disk, without the titles, summaries and body links that
