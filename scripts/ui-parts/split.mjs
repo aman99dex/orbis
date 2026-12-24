@@ -1,5 +1,5 @@
 // Two files, or a file and the terminal, side by side.
-export default async ({ send, check, js, until, size, click, key, type, shot, posOf, at, byText, menuItem, disk, agentWrites, openItem, load, wheel }) => {
+export default async ({ send, check, js, until, size, click, key, type, shot, posOf, at, byText, menuItem, disk, agentWrites, row, openItem, load, wheel }) => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   const move = (type, x, y, o = {}) => send('Input.dispatchMouseEvent', { type, x, y, ...o })
   const drag = async ([x0, y0], [x1, y1], drop = true) => {
@@ -16,17 +16,24 @@ export default async ({ send, check, js, until, size, click, key, type, shot, po
   const right = () => js(`const r = document.querySelector('.area').getBoundingClientRect(); return [r.x + r.width * .75, r.y + r.height / 2]`)
   const leftHalf = () => js(`const r = document.querySelector('.area').getBoundingClientRect(); return [r.x + r.width * .25, r.y + r.height / 2]`)
   const command = async (q) => { await key('k', 2); await type(q); await sleep(300); await key('Enter'); await sleep(500) }
-  const typeAtEnd = async (path, text) => { await click(await posOf(`${side(path)}.querySelector('.cm-line:last-child')`)); await key('End', 2); await type(text) }
+  // By way of a line in sight: the editor draws no others.
+  const typeAtEnd = async (path, text) => { await click(await posOf(`[...${side(path)}.querySelectorAll('.cm-line')].find((l) => { const r = l.getBoundingClientRect(); return r.top > 120 && r.bottom < innerHeight - 60 })`)); await key('End', 2); await type(text) }
   const saved = (path, text) => until(`window.__mock.read(${JSON.stringify(path)})?.includes(${JSON.stringify(text)})`, 5000)
   const error = () => js(`return document.querySelector('.error')?.textContent ?? ''`)
   const A = 'notes/alpha.md', B = 'notes/beta.md', C = 'notes/gamma.md'
   const long = (t) => `---\ntitle: ${t}\n---\n# ${t}\n\n` + Array.from({ length: 60 }, (_, i) => `${t} line ${i}\n\n`).join('') + `${t} end\n`
   const files = async () => { for (const [p, t] of [[A, 'Alpha'], [B, 'Beta'], [C, 'Gamma']]) await agentWrites(p, long(t)); await sleep(300) }
-  const inTab = async (name) => { await js(`const r = [...document.querySelectorAll('.tree .row')].find((r) => r.querySelector('.name')?.textContent === ${JSON.stringify(name)}); r.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))`); await sleep(500) }
+  const inTab = async (name) => { await js(`const r = ${row(name)}; r.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))`); await sleep(500) }
 
   await files()
   await openItem('Alpha'); await openItem('Alpha'); await inTab('Beta')
   check('one side at first', await are(`${B}*`), await sides())
+
+  // A hand that slips on a tab still selects it.
+  const slip = await tab('Alpha')
+  await drag(slip, [slip[0] + 12, slip[1] + 3])
+  check('a press that slides a little on a tab is a click', await are(`${A}*`), await sides())
+  await click(await tab('Beta'))
 
   // Drag a tab over the page.
   await drag(await tab('Alpha'), await right(), false)
@@ -61,6 +68,18 @@ export default async ({ send, check, js, until, size, click, key, type, shot, po
   await key('F6')
   check('F6 goes to the other side', await are(`${B}* | ${A}`), await sides())
 
+  // Typing in the panel that can't be saved.
+  await click(await at('.doc.on [aria-label="Info panel"]')); await until(`document.querySelector('#card-project')`)
+  await js(`const iso = Date.prototype.toISOString; window.__unlock = () => { Date.prototype.toISOString = iso }
+    Date.prototype.toISOString = function () { if (new Error().stack.includes('/mock.ts')) throw 'the file is read-only'; return iso.call(this) }; return 1`)
+  await click(await at('#card-project')); await type('PRECIOUS')
+  await click(await posOf(`${side(A)}.querySelector('.stage')`)); await sleep(400)
+  check('one press on the other side doesn’t throw it away', await are(`${B}* | ${A}`) && await js(`return document.querySelector('#card-project')?.value === 'PRECIOUS'`), await sides())
+  check('and says once that leaving again does', (await error()).split('Leaving again').length === 2, await error())
+  await sleep(1200); await click(await posOf(`${side(A)}.querySelector('.stage')`))
+  check('a second press goes over', await are(`${B} | ${A}*`), await sides())
+  await js(`window.__unlock(); return 1`); await key('F6'); await are(`${B}* | ${A}`)
+
   // Typing on both sides, without waiting for either to save.
   await key('e', 2); await until(`${side(B)}.querySelector('.cm-content')`)
   await key('F6'); await key('e', 2); await until(`${side(A)}.querySelector('.cm-content')`)
@@ -75,7 +94,11 @@ export default async ({ send, check, js, until, size, click, key, type, shot, po
   check('opening a file that is on the other side goes there, as it was', await are(`${B}* | ${A}`) && await js(`return !!${side(B)}.querySelector('.cm-content')`), await sides())
   await openItem('Alpha')
   check('from the sidebar too', await are(`${B} | ${A}*`), await sides())
-  await agentWrites(B, (await disk(B)).replace('Beta line 59', 'Beta line 59 FROM-OUTSIDE'))
+  await click(await posOf(`${side(B)}.querySelector('.crumb')`)); await key('e', 2); await until(`!${side(B)}.querySelector('.cm-content')`)
+  await click(await posOf(`${side(A)}.querySelector('.crumb')`)); await openItem('Beta')
+  check('opening it from a side in edit mode leaves it in reading', await are(`${B}* | ${A}`) && await js(`return !${side(B)}.querySelector('.cm-content') && !!${side(A)}.querySelector('.cm-content')`))
+  await key('e', 2); await until(`${side(B)}.querySelector('.cm-content')`); await click(await posOf(`${side(A)}.querySelector('.crumb')`))
+  await agentWrites(B, (await disk(B)).replace('Beta line 1\n', 'Beta line 1 FROM-OUTSIDE\n'))
   check('an outside change arrives on the side that isn’t active', await until(`${side(B)}.querySelector('.cm-content').textContent.includes('FROM-OUTSIDE')`) && await are(`${B} | ${A}*`), await sides())
 
   // A conflict on the other side is not walked over, and doesn't lock this one.
@@ -91,7 +114,7 @@ export default async ({ send, check, js, until, size, click, key, type, shot, po
   await js(`window.__mock.trusted = true; return 1`)
   await typeAtEnd(B, ' RUN-B'); await click(await posOf(`${side(C)}.querySelector('.stage')`))
   await js(`window.__got = 0; import('/src/lib/jobs.ts').then(({ run }) => run({ words: ['python', 'x.py'], title: 'x' })).then((r) => (window.__got = r)); return 1`)
-  check('Run saves the other side first', await until(`window.__mock.ran.length === 1`) && (await disk(B)).includes('RUN-B'))
+  check('Run saves the other side first', await until(`window.__mock.ran.length === 1`, 20000) && (await disk(B)).includes('RUN-B'), `${await js(`return window.__mock.ran.length`)} ${await error()}`)
   await until(`window.__got?.code === 0`); await click(await at('[aria-label="Hide the terminal"]'))
 
   // Back and forward belong to a side.
@@ -101,7 +124,7 @@ export default async ({ send, check, js, until, size, click, key, type, shot, po
 
   // Rename and delete on the inactive side.
   await typeAtEnd(B, ' BEFORE-RENAME'); await click(await posOf(`${side(A)}.querySelector('.crumb')`))
-  await js(`const r = [...document.querySelectorAll('.tree .row')].find((r) => r.querySelector('.name')?.textContent === 'Beta'); r.scrollIntoView({ block: 'nearest' })`)
+  await js(`const r = ${row('Beta')}; r.scrollIntoView({ block: 'nearest' })`)
   await click(await posOf(`[...document.querySelectorAll('.tree .row')].find((r) => r.querySelector('.name')?.textContent === 'Beta')`), 'right')
   await click(await menuItem('Rename').catch(() => posOf(`[...document.querySelectorAll('[role=menuitem]')].find((b) => b.textContent.trim().startsWith('Rename'))`)))
   await type('Delta'); await key('Enter')
@@ -170,6 +193,43 @@ export default async ({ send, check, js, until, size, click, key, type, shot, po
   check('720x480: both sides fit, with their buttons', await js(`return document.documentElement.scrollWidth <= 720 && ${sidesNow}.every((d) => { const r = d.getBoundingClientRect(); return r.width >= 218 && r.right <= 721 && [...d.querySelectorAll('.tools button')].every((b) => { const q = b.getBoundingClientRect(); return !q.width || (q.left >= r.left && q.right <= r.right + 1) }) })`))
   await size(1320, 840); await shot('dark')
 
+  // A width remembered from a wide window, in a narrow one.
+  await js(`const k = Object.keys(localStorage).find((k) => k.startsWith('orbis-tabs:')), v = JSON.parse(localStorage[k]); addEventListener('pagehide', () => { v.share = 0.06; localStorage[k] = JSON.stringify(v) }); return 1`)
+  await load(); await sleep(500)
+  check('a remembered width that is too small is not', (await width()) >= 218, `${await width()}`)
+
+  // A link to a heading in the note on the other side.
+  await agentWrites('notes/linker.md', '# Linker\n\n[down](long-handbook.md#section-30) and [[long-handbook#Section 5|up]]\n'); await sleep(300)
+  await click(await posOf(`${side('pages/architecture.html')}.querySelector('.crumb')`)); await openItem('Linker')
+  const heading = (id) => until(`(() => { const r = document.getElementById('${id}')?.getBoundingClientRect(); return r && r.top > 0 && r.bottom < innerHeight })()`)
+  await click(await byText('.prose a', 'down'))
+  check('a link to a heading in the note on the other side scrolls there', await heading('h-section-30') && await are('notes/linker.md | notes/long-handbook.md*'), await sides())
+  await click(await byText('.prose a', 'up'))
+  check('and so does a [[link#heading]]', await heading('h-section-5'))
+
+  // A web page on each side.
+  await click(await posOf(`${side('notes/linker.md')}.querySelector('.crumb')`)); await openItem('Collections architecture')
+  await click(await posOf(`${side('notes/long-handbook.md')}.querySelector('.crumb')`)); await openItem('Long report'); await sleep(800)
+  const P = 'pages/architecture.html', Q = 'pages/long-report.html', frame = (p) => posOf(`${side(p)}.querySelector('iframe')`)
+  await click(await frame(P)); check('from the bar into a page', await are(`${P}* | ${Q}`), await sides())
+  await click(await frame(Q)); check('and from that page straight into the other', await are(`${P} | ${Q}*`), await sides())
+  await click(await frame(P)); check('and back', await are(`${P}* | ${Q}`), await sides())
+
+  // Drawings take the keyboard late; the side that isn't active must not get it.
+  await click(await posOf(`${side(Q)}.querySelector('.crumb')`)); await openItem('Long handbook')
+  await agentWrites('notes/plan.excalidraw', '{"type":"excalidraw","version":2,"elements":[],"appState":{},"files":{}}'); await sleep(300)
+  await click(await posOf(`${side(P)}.querySelector('.crumb')`)); await openItem('plan')
+  await until(`document.querySelector('.excalidraw canvas.interactive')`, 20000)
+  await click(await posOf(`${side('notes/long-handbook.md')}.querySelector('.stage')`))
+  await js(`const r = ${row('plan')}; r.scrollIntoView({ block: 'nearest' })`)
+  await click(await posOf(`[...document.querySelectorAll('.tree .row')].find((r) => r.querySelector('.name')?.textContent === 'plan')`), 'right')
+  await click(await posOf(`[...document.querySelectorAll('[role=menuitem]')].find((b) => b.textContent.trim().startsWith('Rename'))`))
+  await type('drawn'); await key('Enter')
+  await until(`${side('notes/drawn.excalidraw')}?.querySelector('canvas.interactive')`, 20000); await sleep(1000)
+  check('renaming a drawing on the other side doesn’t give it the keyboard', await are('notes/drawn.excalidraw | notes/long-handbook.md*'), await sides())
+  await click(await posOf(`${side('notes/drawn.excalidraw')}.querySelector('.crumb')`)); await openItem('Collections architecture')
+  await click(await posOf(`${side('notes/long-handbook.md')}.querySelector('.crumb')`))
+
   // The terminal.
   const screen = `[...document.querySelectorAll('.terminal .screen:not(.off) .xterm-rows > div')].map((r) => r.textContent.replace(/\\u00a0/g, ' ').trimEnd()).join('\\n')`
   const says = (t, ms) => until(`${screen}.includes(${JSON.stringify(t)})`, ms)
@@ -208,4 +268,32 @@ export default async ({ send, check, js, until, size, click, key, type, shot, po
   check('a click there opens a shell, beside the page', await says('Mock shell ready', 10000) && await beside() && await js(`return !document.querySelector('.place')`))
   await line('exit')
   check('when the last shell ends the page gets the width', await until(`!document.querySelector('.terminal').offsetWidth && document.querySelector('.body').offsetWidth === document.querySelector('.area').offsetWidth`))
+
+  // Files dropped from the desktop, through the real window's events with the mock behind them.
+  const { result } = await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    globalThis.isTauri = true
+    const heard = new Map(); let n = 0
+    window.__drop = (paths, x, y) => { for (const [e, id] of heard.entries()) if (e === 'tauri://drag-drop') window['_' + id]({ event: e, id: 1, payload: { paths, position: { x, y } } }) }
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
+    window.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
+      transformCallback: (f) => { window['_' + ++n] = f; return n }, unregisterCallback() {}, convertFileSrc: (p) => p,
+      async invoke(cmd, a) {
+        if (cmd === 'plugin:event|listen') { heard.set(a.event, a.handler); return n }
+        if (cmd.startsWith('plugin:')) return null
+        const m = await import('/src/lib/mock.ts')
+        if (cmd === 'import_paths') { window.__mock.write('images/dropped.png', 'x'); return ['images/dropped.png'] }
+        return m.invoke(cmd, a)
+      },
+    }` })
+  await load()
+  await openItem('Note 1'); await key('e', 2); await inTab('Note 2'); await drag(await tab('Note 1'), await leftHalf())
+  if (!(await js(`return !!${side('notes/note-1.md')}.querySelector('.cm-content')`))) await key('e', 2)
+  await click(await posOf(`${side('notes/note-2.md')}.querySelector('.crumb')`))
+  if (!(await js(`return !!${side('notes/note-2.md')}.querySelector('.cm-content')`))) await key('e', 2)
+  await until(`document.querySelectorAll('.doc .cm-content').length === 2`)
+  const over = await posOf(`${side('notes/note-1.md')}.querySelector('.stage')`)
+  await js(`window.__drop(['C:/x/dropped.png'], ${over[0]}, ${over[1]}); return 1`)
+  check('an image goes into the note it is dropped on', await until(`${side('notes/note-1.md')}.querySelector('.cm-content').textContent.includes('dropped.png') || ${side('notes/note-1.md')}.querySelector('.cm-content img')`) && await saved('notes/note-1.md', 'dropped.png') && !(await disk('notes/note-2.md')).includes('dropped'), `${await sides()} ${await error()}`)
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: result.identifier })
 }

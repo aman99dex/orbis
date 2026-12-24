@@ -38,14 +38,16 @@
       ondrag(ev.clientX, ev.clientY)
     }
     const end = (ev: Event) => {
-      const started = !!drag
+      const started = !!drag, to = ev as PointerEvent
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', end)
       window.removeEventListener('pointercancel', end)
       window.removeEventListener('keydown', escape, true)
       drag = null
       if (!started && !off) return
-      // The release of a drag is not a click on the tab.
+      // The release of a drag is not a click, unless the hand only slipped and is still on the tab.
+      const b = tab.getBoundingClientRect()
+      if (started && ev.type === 'pointerup' && to.clientX >= b.left && to.clientX <= b.right && to.clientY >= b.top && to.clientY <= b.bottom) { ondrop(null); return }
       const swallow = (c: Event) => { c.stopPropagation(); c.preventDefault() }
       window.addEventListener('click', swallow, true)
       setTimeout(() => window.removeEventListener('click', swallow, true))

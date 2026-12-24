@@ -47,9 +47,10 @@
   let info = $state<api.FolderInfo | null>(null)
   let tabs = $state<string[]>([])
   // The page has one side or two. A file is open on one of them at most, so it has one editor and
-  // nothing to disagree with. `path` null is Home; `visited` and `spot` are for back and forward.
-  type Side = { id: number; path: string | null; doc: api.Doc | null; mode: Mode; visited: string[]; spot: number }
-  const newSide = (path: string | null = null, doc: api.Doc | null = null): Side => ({ id: ++sideIds, path, doc, mode: 'view', visited: path ? [path] : [], spot: path ? 0 : -1 })
+  // nothing to disagree with. `path` null is Home; `visited` and `spot` are for back and forward;
+  // `shows` counts the times a file was opened here, also the one it already had.
+  type Side = { id: number; path: string | null; doc: api.Doc | null; mode: Mode; visited: string[]; spot: number; shows: number }
+  const newSide = (path: string | null = null, doc: api.Doc | null = null): Side => ({ id: ++sideIds, path, doc, mode: 'view', visited: path ? [path] : [], spot: path ? 0 : -1, shows: 0 })
   let sideIds = 0
   let sides = $state<Side[]>([newSide()])
   let on = $state(1) // the id of the active side: the sidebar, tabs, palette and keys act on it
@@ -210,12 +211,18 @@
   const shown = (s: Side) => sides.some((x) => x.id === s.id)
 
   // Every way out of an editor goes through here, so typed text is on disk first.
-  let goneWarned = new Set<string>(), cardWarned = ''
+  // A second try is what "again" means, not the second event of one press.
+  const warned = new Map<string, number>()
+  function again(what: string) {
+    const at = warned.get(what)
+    if (at === undefined) warned.set(what, Date.now())
+    return at !== undefined && Date.now() - at > 1000
+  }
+  $effect(() => { void current; warned.clear() }) // it was left
   async function leave(s: Side = now) {
     const typed = (await editors[s.id]?.flush()) ?? true, path = s.path
     if (typed && (s.id !== now.id || ((await cardPanel?.flush()) ?? true))) {
-      if (s.id === now.id) cardWarned = ''
-      if (path) goneWarned.delete(path)
+      warned.delete(`card ${path}`); warned.delete(`gone ${path}`)
       return true
     }
     if (!path) return false
@@ -225,14 +232,12 @@
         return false
       }
       // A card that can't be saved (a read-only note, broken properties) must not lock you in.
-      if (cardWarned === path) { cardWarned = ''; return true }
-      cardWarned = path
-      error = `${error.replace(/\.$/, '')}. Leaving again discards what you typed in the info panel.`
+      if (again(`card ${path}`)) return true
+      if (!error.includes('Leaving again')) error = `${error.replace(/\.$/, '')}. Leaving again discards what you typed in the info panel.`
       return false
     }
     // The file is gone, so there is nowhere to save to: warn once, then let go.
-    if (goneWarned.has(path)) return true
-    goneWarned.add(path)
+    if (again(`gone ${path}`)) return true
     error = `${path} was removed on disk. Copy your unsaved text; leaving again discards it.`
     return false
   }
@@ -253,12 +258,14 @@
   }
   /** Something was done on that side. */
   async function from(s: Side, act: () => unknown) { if (await focusSide(s)) await act() }
-  // An editor takes the keyboard when it appears; that must not make its side the active one.
-  async function settle(id: number) {
+  // An editor takes the keyboard when it appears; on the side that isn't active it gives it back.
+  const keyboard = () => document.activeElement as HTMLElement | null
+  async function settle(id: number, had = keyboard()) {
     await tick()
     if (on === id || !sides.some((s) => s.id === id)) return
-    ;(document.activeElement as HTMLElement | null)?.blur()
+    keyboard()?.blur()
     on = id
+    if (had?.isConnected) had.focus({ preventScroll: true })
   }
 
   /** Puts a file (null: Home) on a side of its own. What is open now stays, on the other. */
@@ -281,10 +288,11 @@
         else await from(sides.find((x) => isLeft(x) === left)!, () => open(path))
       } else if (s) {
         // The open file itself moves over. The one before it comes back in its place, or Home to pick one from.
+        const had = keyboard()
         const mate = companion(path, now.visited, tabs, (p) => cards.some((c) => c.path === p))
         const made = await place(mate, !left)
         if (made && !mate) await focusSide(made)
-        else if (made) await settle(s.id)
+        else if (made) await settle(s.id, had)
       } else {
         const made = await place(path, left)
         if (made) await focusSide(made)
@@ -357,11 +365,13 @@
       if (visit !== undefined) side.spot = visit
       else if (side.visited[side.spot] !== path) { side.visited = [...side.visited.slice(0, side.spot + 1), path]; side.spot = side.visited.length - 1 }
       side.mode = m === 'edit' && (!d.text || isCode(path)) ? 'view' : m // code has one view, and it can be typed in
+      side.shows++
       error = ''
       if (left !== path) nameNew(left)
+      if (on !== side.id) await settle(on)
     } catch (e) { fail(e) }
   }
-  const openFile = (path: string, newTab = false) => open(path, { m: mode === 'edit' && (path === current || /\.(md|markdown|txt)$/i.test(path)) ? mode : 'view', newTab })
+  const openFile = (path: string, newTab = false) => open(path, { m: other?.path === path ? undefined : mode === 'edit' && (path === current || /\.(md|markdown|txt)$/i.test(path)) ? mode : 'view', newTab })
 
   async function goHome() {
     if (other && !other.path && reading(other.mode)) return focusSide(other)
@@ -483,7 +493,6 @@
     try {
       // Renaming rewrites links in other notes, maybe the ones being typed in.
       if (!(await leaveAll())) return
-      const active = on
       const held = sides.filter((s) => s.path && within(s.path, from)).map((s) => ({ side: s, at: s.path!, m: s.mode }))
       for (const { side } of held) { side.path = null; side.doc = null } // no editor may save to the old name while it moves
       let now = from
@@ -493,7 +502,6 @@
         await then(now)
       } finally {
         for (const { side, at, m } of held) if (shown(side)) await open(moved(at, from, now), { m, side })
-        if (held.length) await settle(active)
       }
     } catch (e) { fail(e) }
   }
@@ -563,6 +571,13 @@
       await refresh()
       if (ps?.length) await open(ps[0])
     } catch (e) { fail(e) }
+  }
+
+  // What is dropped goes to the side it was dropped on.
+  const sideAt = (el: Element | null | undefined) => { const id = el?.closest<HTMLElement>('[data-side]')?.dataset.side; return sides.find((s) => String(s.id) === id) }
+  async function dropped(paths: string[], x: number, y: number) {
+    const s = sideAt(document.elementFromPoint(x, y))
+    if (!s || (await focusSide(s))) await importDropped(paths)
   }
 
   async function importDropped(paths: string[]) {
@@ -867,9 +882,9 @@
       if (!current) {
         if (last.active) await open(last.active)
         if (last.other && current === last.active && !two) {
-          const was = on
+          const was = on, had = keyboard()
           await place(last.other.path, last.other.left).catch(() => {}) // unreadable by now: one side will do
-          await settle(was)
+          await settle(was, had)
         }
       }
       // Only its place: a shell starts when the person asks.
@@ -887,7 +902,7 @@
       ? getCurrentWebview().onDragDropEvent((e) => {
           const p = e.payload
           dropping = p.type === 'enter' || p.type === 'over'
-          if (p.type === 'drop' && p.paths.length) importDropped(p.paths)
+          if (p.type === 'drop' && p.paths.length) dropped(p.paths, p.position.x / devicePixelRatio, p.position.y / devicePixelRatio)
         })
       : null
     const keys = (e: KeyboardEvent) => {
@@ -912,10 +927,14 @@
     window.addEventListener('keydown', keys)
     const resized = () => (narrow = small.matches)
     // A click in a web page goes to its frame, so all that is seen of it here is where the keyboard went.
+    // From one page straight into another not even that is told, so it is watched while a page has the keyboard.
+    let frame: Element | null = null, watch = 0
     const intoFrame = () => {
-      const id = document.activeElement?.closest('iframe')?.closest<HTMLElement>('[data-side]')?.dataset.side
-      const s = sides.find((s) => String(s.id) === id)
-      if (s) focusSide(s)
+      clearTimeout(watch)
+      const at = document.activeElement
+      if (at?.tagName !== 'IFRAME') { frame = null; return }
+      if (at !== frame) { frame = at; const s = sideAt(at); if (s) focusSide(s) }
+      if (two) watch = window.setTimeout(intoFrame, 200)
     }
     window.addEventListener('blur', intoFrame)
     small.addEventListener('change', resized)
@@ -967,7 +986,7 @@
       if (failed.length) error = `Couldn't update the links in ${failed.join(', ')}`
     }
     window.addEventListener('orbis:links', links)
-    return () => { small.removeEventListener('change', resized); window.removeEventListener('blur', intoFrame); off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('keydown', early, true); window.removeEventListener('mousedown', side, true); window.removeEventListener('mouseup', side, true); window.removeEventListener('orbis:links', links) }
+    return () => { small.removeEventListener('change', resized); window.removeEventListener('blur', intoFrame); clearTimeout(watch); off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('keydown', early, true); window.removeEventListener('mousedown', side, true); window.removeEventListener('mouseup', side, true); window.removeEventListener('orbis:links', links) }
   })
 
   const crumb = (d: api.Doc) => [...d.card.path.split('/').slice(0, -1), d.card.title].join(' / ')
@@ -1038,7 +1057,7 @@
                 <Graph focus={s.path} onopen={(p) => from(s, () => open(p, { m: 'view' }))} />
               {:else if d && isDrawing(d)}
                 {#key d.card.path}
-                  <Draw bind:this={editors[s.id]} doc={d} onsaved={saved} onerror={(e) => (error = e)} onchange={change(s)} />
+                  <Draw bind:this={editors[s.id]} doc={d} active={me} onsaved={saved} onerror={(e) => (error = e)} onchange={change(s)} />
                 {/key}
               {:else if d && (isCodeDoc(d) || s.mode === 'edit')}
                 {#key d.card.path}
@@ -1048,7 +1067,7 @@
               {:else if d && isView(d.card.path)}
                 {#key d.card.path}<ViewPane doc={d} onopen={(p) => from(s, () => open(p, { m: 'view' }))} onerror={fail} />{/key}
               {:else if d}
-                <Viewer doc={d} epoch={policy} onchange={change(s)} onopen={(p) => from(s, () => open(p, { m: 'view' }))} onwiki={(name) => from(s, () => openWiki(name))} onexternal={(u) => api.openExternal(u).catch(fail)} />
+                <Viewer doc={d} epoch={policy} shows={s.shows} onchange={change(s)} onopen={(p) => from(s, () => open(p, { m: 'view' }))} onwiki={(name) => from(s, () => openWiki(name))} onexternal={(u) => api.openExternal(u).catch(fail)} />
               {:else if !s.path}
                 <Home {cards} {changes} onopen={(p, tab) => from(s, () => openFile(p, tab))} onnew={() => from(s, () => create('note'))} onfolder={() => openFolder(null)} onconnect={() => connect?.showModal()} onimport={() => from(s, importFiles)} onbring={() => bringIn?.show()} />
               {/if}
@@ -1128,6 +1147,8 @@
   .tools { display: flex; flex: none; align-items: center; gap: 4px; height: 48px; padding: 0 14px 0 22px; font-size: 15px; color: var(--ink-2); }
   .crumb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tools button { flex: none; }
+  .two, .place { min-width: min(220px, 50%); }
+  .tight.body:not(.short) { min-width: min(220px, 50%); }
   /* With two sides, a line over the active one and a pale name on the other. */
   .two .tools { gap: 2px; padding: 0 6px 0 16px; border-top: 3px solid transparent; }
   .two.on .tools { border-top-color: var(--ink); }
@@ -1138,7 +1159,7 @@
   .tools { container: tools / inline-size; position: relative; z-index: 4; } /* a menu opened from it lies over the page */
   @container tools (max-width: 400px) { .tools .roomy { display: none; } }
   .tight :global(> aside) { position: absolute; z-index: 15; top: 48px; right: var(--panel-right); bottom: 0; height: auto; max-width: 100%; background: var(--sheet); box-shadow: -10px 0 28px #17122b33; }
-  .place { display: flex; align-items: flex-start; order: 2; min-width: 0; padding: 8px 6px 8px 16px; background: var(--term); }
+  .place { display: flex; align-items: flex-start; order: 2; padding: 8px 6px 8px 16px; background: var(--term); }
   .place .open { display: flex; align-items: center; gap: 8px; min-width: 0; margin: auto; border: 1.5px solid var(--line); }
   .place .panel { display: flex; flex: none; }
   .half { position: absolute; z-index: 20; inset: 0 50% 0 0; border: 2.5px dashed var(--agent); border-radius: 12px; background: color-mix(in srgb, var(--agent-soft) 70%, transparent); pointer-events: none; }

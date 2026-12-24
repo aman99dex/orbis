@@ -223,7 +223,7 @@
 
 <style>
   .terminal { position: relative; display: flex; flex: none; flex-direction: column; max-height: 75%; min-height: 0; border-top: 1px solid var(--line); background: var(--term); }
-  .aside { order: 2; max-height: none; min-width: 0; border-top: 0; }
+  .aside { order: 2; max-height: none; min-width: min(220px, 50%); border-top: 0; }
   .aside header { flex-wrap: wrap; height: auto; min-height: 48px; }
   .hidden { display: none; }
   .down :global(svg) { transform: rotate(90deg); }

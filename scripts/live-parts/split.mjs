@@ -8,10 +8,16 @@ export default async ({ A, sleep, check, until, js, shot, mouse, click, btn, typ
   const end = async (p) => { await click(`${side(p)}.querySelector('.cm-line:last-child')`); await key('End', 'End', 2, 35) }
   const edit = async (p) => { if (!(await js(`return !!${side(p)}.querySelector('.cm-content')`))) await key('e', 'KeyE', 2); await until(() => js(`return !!${side(p)}.querySelector('.cm-content')`)) }
 
+  // Picked by its name: the search finds notes with these words too, and lists them first.
+  const command = async (label) => {
+    await key('k', 'KeyK', 2); await until(() => js(`return document.activeElement?.getAttribute('role') === 'combobox'`))
+    await type(label); await click(`[...document.querySelectorAll('[role=option]')].find((o) => o.querySelector('.t')?.textContent === ${JSON.stringify(label)})`)
+  }
+
   writeFileSync(join(A, 'Left.md'), '# Left\n\nleft text\n'); writeFileSync(join(A, 'Right.md'), '# Right\n\nright text\n')
   await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Right')`))
   await jump('Left'); await crumb('Left.md'); await jump('Right'); await crumb('Right.md')
-  await jump('open to the side')
+  await command('Open to the side')
   check('the open file moves to the side and the one before comes back', await shown(2) && await js(`return !!${side('Left.md')} && !!${side('Right.md')}`))
   await edit('Right.md'); await click(`${side('Left.md')}.querySelector('.crumb')`); await edit('Left.md')
   await end('Left.md'); await type(' TYPED-LEFT'); await end('Right.md'); await type(' TYPED-RIGHT')
@@ -28,7 +34,7 @@ export default async ({ A, sleep, check, until, js, shot, mouse, click, btn, typ
   for (let i = 1; i <= 6; i++) await mouse('mouseMoved', tab[0] + ((to[0] - tab[0]) * i) / 6, tab[1] + ((to[1] - tab[1]) * i) / 6, { button: 'left', buttons: 1 })
   await mouse('mouseReleased', ...to, { button: 'left', clickCount: 1 })
   check('dragging its tab to the other half swaps them', await until(() => js(`return ${side('Right.md')}.getBoundingClientRect().x < ${side('Left.md')}.getBoundingClientRect().x`)))
-  await jump('close this side'); await shown(1)
+  await command('Close this side'); await shown(1)
 
   await key('`', 'Backquote', 2, 192); await says('My Vault', 30000)
   await click(`document.querySelector('.terminal .screen:not(.off)')`)

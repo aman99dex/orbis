@@ -1,6 +1,6 @@
 <script module lang="ts">
   // Where to scroll once a followed link's note is on screen; outlives this component.
-  let pending: { from: string; path: string | null; hash: string } | null = null
+  let pending: { from: string; path: string | null; hash: string; at: number } | null = null
 </script>
 
 <script lang="ts">
@@ -11,8 +11,8 @@
   import { bodyOffset, slug, toggleTask } from './changes'
   import Changes from './Changes.svelte'
 
-  let { doc, epoch = 0, onopen, onwiki, onexternal, onchange }: {
-    doc: api.Doc; epoch?: number; onopen: (p: string) => void; onwiki: (name: string) => void; onexternal: (url: string) => void
+  let { doc, epoch = 0, shows = 0, onopen, onwiki, onexternal, onchange }: {
+    doc: api.Doc; epoch?: number; shows?: number; onopen: (p: string) => void; onwiki: (name: string) => void; onexternal: (url: string) => void
     onchange?: (write: () => Promise<unknown>) => Promise<unknown>
   } = $props()
 
@@ -46,15 +46,16 @@
   }
   let last = ''
   $effect(() => {
-    if (path === last) return
-    const p = path
+    void shows // a link on the other side may lead to a heading in the note that is here already
+    const p = path, same = p === last
+    if (same && (!pending || pending.from === p)) return
     last = p
-    error = ''
+    if (!same) error = ''
     tick().then(() => {
-      const go = pending && pending.from !== p && (pending.path === null || pending.path === p) ? pending.hash : ''
+      const go = pending && Date.now() - pending.at < 5000 && pending.from !== p && (pending.path === null || pending.path === p) ? pending.hash : ''
       pending = null
       if (go) jumpTo(go)
-      else root?.scrollIntoView({ block: 'start' })
+      else if (!same) root?.scrollIntoView({ block: 'start' })
     })
   })
 
@@ -100,13 +101,13 @@
     if (/^https?:/i.test(href)) onexternal(href)
     else if (href.startsWith('#')) jumpTo(hash)
     else if (target.startsWith('orbis-wiki:')) {
-      pending = hash ? { from: path, path: null, hash } : null
+      pending = hash ? { from: path, path: null, hash, at: Date.now() } : null
       onwiki(decodeURIComponent(target.slice(11)))
     } else {
       const p = resolvePath(path, href)
       if (!p) return
       if (p === path) { jumpTo(hash); return }
-      pending = hash ? { from: path, path: p, hash } : null
+      pending = hash ? { from: path, path: p, hash, at: Date.now() } : null
       onopen(p)
     }
   }
