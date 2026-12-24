@@ -130,7 +130,7 @@
 <style>
   .who { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font: 600 14.5px/1.3 var(--ui); color: var(--agent); margin-bottom: 8px; }
   .who span { flex: 1; min-width: 12ch; }
-  .who button { padding: 4px 10px; border-radius: 7px; font-weight: 700; color: var(--agent); }
+  .who button { padding: 4px 10px; border-radius: 7px; font-weight: 600; color: var(--agent); }
   .who button:hover { background: var(--sheet); }
   .bar { flex: none; margin: 0; padding: 6px 16px; background: var(--agent-soft); box-shadow: inset 5px 0 0 var(--agent); }
   /* Takes no height, so showing it never moves the text underneath. */

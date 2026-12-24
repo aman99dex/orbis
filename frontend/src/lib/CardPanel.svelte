@@ -181,7 +181,7 @@
 
 <style>
   aside { width: 280px; height: 100%; min-height: 0; overflow-y: auto; overflow-x: hidden; border-left: 1px solid var(--line); padding: 14px 18px 24px; font-size: 15px; scrollbar-width: thin; }
-  h4 { font-size: 15px; font-weight: 750; margin: 20px 0 6px; }
+  h4 { font-size: 15px; font-weight: 700; margin: 20px 0 6px; }
   p { margin: 0; color: var(--ink-2); }
   /* Fields read as text until you touch them. */
   input, textarea { display: block; width: calc(100% + 12px); margin: 0 -6px; padding: 3px 6px; background: transparent; border: 1.5px solid transparent; border-radius: 7px; color: var(--ink-2); }
@@ -189,7 +189,7 @@
   input:focus, textarea:focus { border-color: var(--agent); color: var(--ink); background: var(--sheet); }
   input::placeholder, textarea::placeholder { color: var(--ink-2); opacity: 1; }
   textarea { resize: vertical; line-height: 1.45; field-sizing: content; min-height: 3lh; max-height: 12lh; }
-  .title { font-size: 18px; font-weight: 800; color: var(--ink); }
+  .title { font-size: 18px; font-weight: 700; color: var(--ink); }
   .tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
   .tags input { width: auto; flex: 1; min-width: 9ch; margin: 0; font-size: 14px; }
   .tag { display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px 2px 10px; border-radius: 99px; background: var(--sheet-2); font-weight: 600; font-size: 14px; }

@@ -138,7 +138,7 @@
     const off = api.onVaultChanged(load)
     // Canvas colours are read once, so a theme change means drawing again.
     const theme = new MutationObserver(() => draw())
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-look'] })
     const dark = matchMedia('(prefers-color-scheme: dark)')
     dark.addEventListener('change', draw)
     return () => { off(); theme.disconnect(); dark.removeEventListener('change', draw); renderer?.kill() }
@@ -185,12 +185,12 @@
   .canvas, .rings { position: absolute; left: 0; top: 44px; width: 100%; height: calc(100% - 44px - var(--under)); }
   .rings { pointer-events: none; }
   .rings circle { fill: none; stroke: var(--chrome-2); stroke-width: 2; }
-  h2 { position: absolute; left: 22px; top: 10px; margin: 0; font-size: 24px; font-weight: 800; pointer-events: none; }
+  h2 { position: absolute; left: 22px; top: 10px; margin: 0; font-size: 24px; font-weight: 700; pointer-events: none; }
   .plain { position: absolute; inset: 0; overflow-y: auto; padding: 56px 22px 130px; }
   .plain button { display: block; text-align: left; }
   .bar { position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 14px; background: var(--sheet-2); border-radius: 12px; font-size: 15px; }
   .bar button:not(.primary):hover { background: var(--sheet); }
-  .focus { font-weight: 800; max-width: 32ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .focus { font-weight: 700; max-width: 32ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .hint, label { color: var(--ink-2); }
   label { display: flex; align-items: center; gap: 6px; }
   select { background: var(--sheet); border: 1.5px solid var(--line); border-radius: 7px; padding: 2px 4px; }

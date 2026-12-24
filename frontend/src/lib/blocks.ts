@@ -71,7 +71,7 @@ const dark = matchMedia('(prefers-color-scheme: dark)')
 class Drawn extends WidgetType {
   constructor(readonly kind: Kind | 'inline', readonly source: string, readonly path: string) { super() }
   eq(o: Drawn) { return o.kind === this.kind && o.source === this.source }
-  get key() { return `${document.documentElement.dataset.theme ?? dark.matches}\n${this.kind}\n${this.source}` }
+  get key() { return `${document.documentElement.dataset.theme ?? dark.matches} ${document.documentElement.dataset.look}\n${this.kind}\n${this.source}` }
   get estimatedHeight() { return drawn.get(this.key)?.height ?? -1 }
   ignoreEvent() { return true }
   toDOM(view: EditorView) {

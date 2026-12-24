@@ -1,36 +1,72 @@
-/* Tokens from docs/design/mockup.src.html. Blue (--agent) means an agent did it, or focus. */
+/* Three styles, each light and dark: data-look picks the style (none is Orbit), data-theme light or dark
+   (none follows the computer). --agent means an agent did it, or focus. */
 :root {
-  --chrome: #CDB2FF; --chrome-2: #BC9BF8; --chrome-3: #DCC8FF;
-  --sheet: #FFFFFF; --sheet-2: #F5F0FF; --term: #FBF8FF;
-  --ink: #17122B; --ink-2: #4B4465; --ink-3: #6E6789;
-  --line: #E4DBF6; --agent: #0A469E; --agent-soft: #E3EDFC;
-  --btn: #17122B; --btn-ink: #FFF4D6;
-  --danger: #A4231C; --mark: #DCC8FF; --soft: #BC9BF8;
+  --chrome: #F1ECFB; --chrome-2: #D9CCF5; --chrome-3: #E5DCF8; --sheet: #FFFFFF; --sheet-2: #F6F2FE; --term: #FBF9FF;
+  --ink: #17122B; --ink-2: #4B4465; --ink-3: #6E6789; --line: #E6DFF5; --agent: #0A469E; --agent-soft: #E3EDFC;
+  --btn: #5A35C0; --btn-ink: #FFFFFF; --danger: #A4231C; --mark: #DCC8FF; --soft: #B9A3E8;
   --code-word: #7A2BB8; --code-text: #1C7040; --code-value: #A8420A; --code-call: #0A469E; --code-type: #0B6B7D; --code-name: #7D3B5E;
-  --ui: "Sofia Sans Semi Condensed Variable", "Bahnschrift", system-ui, sans-serif;
+  --ui: "Figtree Variable", system-ui, sans-serif;
   --read: "Literata Variable", Georgia, serif;
-  --mono: "Cascadia Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --mono: "JetBrains Mono Variable", "Cascadia Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 40px;
   color-scheme: light;
 }
+:root[data-look="harbor"] {
+  --chrome: #E6EEEE; --chrome-2: #C9DADA; --chrome-3: #D8E4E4; --sheet: #FCFDFD; --sheet-2: #EFF4F4; --term: #F6FAF9;
+  --ink: #10262D; --ink-2: #3C565D; --ink-3: #52696F; --line: #D6E2E2; --agent: #0B6478; --agent-soft: #DBEEF1;
+  --btn: #F5AC45; --btn-ink: #2A1800; --danger: #A8321F; --mark: #FFE0AE; --soft: #8FB0B3;
+  --code-word: #0B6478; --code-text: #2E6B34; --code-value: #9A4B00; --code-call: #1F5490; --code-type: #6B4A9A; --code-name: #8A3A4A;
+  --ui: "Instrument Sans Variable", system-ui, sans-serif;
+}
+:root[data-look="daylight"] {
+  --chrome: #F1F4F8; --chrome-2: #D8E0EA; --chrome-3: #E4E9F0; --sheet: #FFFFFF; --sheet-2: #F2F5F9; --term: #F8FAFC;
+  --ink: #142033; --ink-2: #45546A; --ink-3: #5B6A80; --line: #DEE4EC; --agent: #1F4FD8; --agent-soft: #E5ECFD;
+  --btn: #1F4FD8; --btn-ink: #FFFFFF; --danger: #B3261E; --mark: #CFDDFF; --soft: #A9B8CC;
+  --code-word: #8A2F7B; --code-text: #1C7040; --code-value: #A8420A; --code-call: #1F4FD8; --code-type: #0B6B7D; --code-name: #6B3FA0;
+  --ui: "Hanken Grotesk Variable", system-ui, sans-serif;
+}
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --chrome: #17122B; --chrome-2: #2C2450; --chrome-3: #221B40;
-    --sheet: #211A3C; --sheet-2: #2A2249; --term: #17122B;
-    --ink: #F1EBFF; --ink-2: #C3B8DF; --ink-3: #9C90BD;
-    --line: #382E5E; --agent: #8DBBFF; --agent-soft: #22345C;
-    --btn: #CDB2FF; --btn-ink: #17122B; --danger: #FF9C93; --mark: #5A479C; --soft: #7A66B8;
+    --chrome: #17122B; --chrome-2: #2C2450; --chrome-3: #251E45; --sheet: #1E1836; --sheet-2: #2A2249; --term: #17122B;
+    --ink: #F1EBFF; --ink-2: #C3B8DF; --ink-3: #A095C0; --line: #30274F; --agent: #8DBBFF; --agent-soft: #22345C;
+    --btn: #CDB2FF; --btn-ink: #17122B; --danger: #FF9C93; --mark: #5A479C; --soft: #6B589F;
     --code-word: #CFA8FF; --code-text: #9CDDAA; --code-value: #FFB98A; --code-call: #8DBBFF; --code-type: #82D8E6; --code-name: #F2B3D0;
+    color-scheme: dark;
+  }
+  :root[data-look="harbor"]:not([data-theme="light"]) {
+    --chrome: #0E1B21; --chrome-2: #1D343D; --chrome-3: #182C34; --sheet: #12232A; --sheet-2: #1B323B; --term: #0E1B21;
+    --ink: #E4EEEE; --ink-2: #B1C4C7; --ink-3: #8FA9AE; --line: #213840; --agent: #7FD1E0; --agent-soft: #1A3C46;
+    --btn: #FFB65C; --btn-ink: #22160A; --danger: #FF9C8F; --mark: #5C4A22; --soft: #4A6B74;
+    --code-word: #7FD1E0; --code-text: #A5D6A0; --code-value: #FFB65C; --code-call: #F0D89A; --code-type: #9CC4FF; --code-name: #F0B7A4;
+    color-scheme: dark;
+  }
+  :root[data-look="daylight"]:not([data-theme="light"]) {
+    --chrome: #11151C; --chrome-2: #262E3B; --chrome-3: #1D2430; --sheet: #171C25; --sheet-2: #212936; --term: #11151C;
+    --ink: #E8EDF5; --ink-2: #B4BFCE; --ink-3: #8B98AB; --line: #2A3342; --agent: #8FB0FF; --agent-soft: #1F2F55;
+    --btn: #8FB0FF; --btn-ink: #0C1730; --danger: #FF9C93; --mark: #2F4A85; --soft: #4A5870;
+    --code-word: #E5A3D6; --code-text: #9CDDAA; --code-value: #FFB98A; --code-call: #8FB0FF; --code-type: #82D8E6; --code-name: #C9B0FF;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --chrome: #17122B; --chrome-2: #2C2450; --chrome-3: #221B40;
-  --sheet: #211A3C; --sheet-2: #2A2249; --term: #17122B;
-  --ink: #F1EBFF; --ink-2: #C3B8DF; --ink-3: #9C90BD;
-  --line: #382E5E; --agent: #8DBBFF; --agent-soft: #22345C;
-  --btn: #CDB2FF; --btn-ink: #17122B; --danger: #FF9C93; --mark: #5A479C; --soft: #7A66B8;
-    --code-word: #CFA8FF; --code-text: #9CDDAA; --code-value: #FFB98A; --code-call: #8DBBFF; --code-type: #82D8E6; --code-name: #F2B3D0;
+  --chrome: #17122B; --chrome-2: #2C2450; --chrome-3: #251E45; --sheet: #1E1836; --sheet-2: #2A2249; --term: #17122B;
+  --ink: #F1EBFF; --ink-2: #C3B8DF; --ink-3: #A095C0; --line: #30274F; --agent: #8DBBFF; --agent-soft: #22345C;
+  --btn: #CDB2FF; --btn-ink: #17122B; --danger: #FF9C93; --mark: #5A479C; --soft: #6B589F;
+  --code-word: #CFA8FF; --code-text: #9CDDAA; --code-value: #FFB98A; --code-call: #8DBBFF; --code-type: #82D8E6; --code-name: #F2B3D0;
+  color-scheme: dark;
+}
+:root[data-look="harbor"][data-theme="dark"] {
+  --chrome: #0E1B21; --chrome-2: #1D343D; --chrome-3: #182C34; --sheet: #12232A; --sheet-2: #1B323B; --term: #0E1B21;
+  --ink: #E4EEEE; --ink-2: #B1C4C7; --ink-3: #8FA9AE; --line: #213840; --agent: #7FD1E0; --agent-soft: #1A3C46;
+  --btn: #FFB65C; --btn-ink: #22160A; --danger: #FF9C8F; --mark: #5C4A22; --soft: #4A6B74;
+  --code-word: #7FD1E0; --code-text: #A5D6A0; --code-value: #FFB65C; --code-call: #F0D89A; --code-type: #9CC4FF; --code-name: #F0B7A4;
+  color-scheme: dark;
+}
+:root[data-look="daylight"][data-theme="dark"] {
+  --chrome: #11151C; --chrome-2: #262E3B; --chrome-3: #1D2430; --sheet: #171C25; --sheet-2: #212936; --term: #11151C;
+  --ink: #E8EDF5; --ink-2: #B4BFCE; --ink-3: #8B98AB; --line: #2A3342; --agent: #8FB0FF; --agent-soft: #1F2F55;
+  --btn: #8FB0FF; --btn-ink: #0C1730; --danger: #FF9C93; --mark: #2F4A85; --soft: #4A5870;
+  --code-word: #E5A3D6; --code-text: #9CDDAA; --code-value: #FFB98A; --code-call: #8FB0FF; --code-type: #82D8E6; --code-name: #C9B0FF;
   color-scheme: dark;
 }
 /* Older names, still used by the document views. */
@@ -44,16 +80,16 @@
 * { box-sizing: border-box; }
 html { scrollbar-color: var(--soft) transparent; } /* inherited everywhere */
 html, body, #app { height: 100%; margin: 0; }
-body { background: var(--chrome); color: var(--ink); font: 500 16px/1.45 var(--ui); -webkit-font-smoothing: antialiased; overflow: hidden; }
+body { background: var(--chrome); color: var(--ink); font: 400 15px/1.5 var(--ui); -webkit-font-smoothing: antialiased; overflow: hidden; }
 button, input, textarea, select { font: inherit; color: inherit; }
-button { cursor: pointer; background: none; border: 0; border-radius: 8px; padding: 6px 12px; font-weight: 600; }
+button { cursor: pointer; background: none; border: 0; border-radius: 8px; padding: 6px 12px; font-weight: 500; }
 button:hover { background: var(--sheet-2); }
 button:disabled { opacity: .45; cursor: default; }
 button[aria-pressed="true"] { background: var(--sheet-2); }
 button.quiet { color: var(--ink-2); }
-button.primary, button.primary:hover { background: var(--btn); color: var(--btn-ink); font-weight: 700; }
+button.primary, button.primary:hover { background: var(--btn); color: var(--btn-ink); font-weight: 600; }
 :focus-visible { outline: 2.5px solid var(--agent); outline-offset: 2px; }
-input, textarea { background: var(--sheet); border: 1.5px solid var(--line); border-radius: 8px; padding: 5px 9px; width: 100%; }
+input, textarea { background: var(--sheet); border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; width: 100%; }
 input:focus, textarea:focus { border-color: var(--agent); }
 input[type="checkbox"] { width: auto; accent-color: var(--agent); }
 kbd { font: inherit; font-size: 13px; color: var(--ink-2); }

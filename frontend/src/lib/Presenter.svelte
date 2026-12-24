@@ -47,6 +47,7 @@
   onMount(() => {
     const app = read('orbis-theme')
     if (app) document.documentElement.dataset.theme = app
+    document.documentElement.dataset.look = read('orbis-look')
     since = Date.now()
     talk = new BroadcastChannel('orbis-talk')
     talk.onmessage = ({ data }) => {
@@ -108,7 +109,7 @@
   main > header { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
   h1 { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 20px; }
   h2 { flex: 1; margin: 0 0 4px; font-size: 16px; color: var(--ink-2); }
-  .timer { font-size: 28px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .timer { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
   time { font-size: 20px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
   nav { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
   .count { font-variant-numeric: tabular-nums; }

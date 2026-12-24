@@ -91,10 +91,10 @@
   .box { display: flex; flex-direction: column; max-height: min(460px, 75vh); padding: 8px; }
   input { flex: none; font-size: 18px; padding: 9px 12px; }
   .list { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
-  p { margin: 10px 10px 4px; font-size: 14px; font-weight: 700; color: var(--ink-2); }
+  p { margin: 10px 10px 4px; font-size: 14px; font-weight: 600; color: var(--ink-2); }
   button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; text-align: left; font-weight: 500; }
   button[aria-selected="true"] { background: var(--sheet-2); box-shadow: inset 0 0 0 2px var(--agent); }
-  .t { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; flex: none; }
+  .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; flex: none; }
   .s { flex: 1; min-width: 0; color: var(--ink-2); font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   kbd { margin-left: auto; }
 </style>

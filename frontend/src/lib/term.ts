@@ -46,6 +46,7 @@ const PATH = /((?:[A-Za-z]:)?[\w@.\-+~/\\]*[\w\-+]\.\w{1,12}|(?:[\w@.\-+]+[/\\])
 
 export async function start(host: HTMLElement, opts: Opts) {
   const size = (scale: number) => Math.round(14 * scale)
+  await document.fonts.load('14px "JetBrains Mono Variable"').catch(() => {}) // measured once, so it has to be there
   const term = new Terminal({
     fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono') + ', "CaskaydiaCove Nerd Font", "CaskaydiaMono Nerd Font", "MesloLGM Nerd Font", "JetBrainsMono Nerd Font", "FiraCode Nerd Font", "Hack Nerd Font", "Symbols Nerd Font Mono"',
     fontSize: size(opts.scale), lineHeight: 1.2, cursorBlink: true, scrollback: 10_000, minimumContrastRatio: 4.5, theme: theme(),

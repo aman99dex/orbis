@@ -13,8 +13,8 @@
 
   // Token colours from the app palette so both themes stay readable.
   const orbisHighlight = HighlightStyle.define([
-    { tag: t.heading, fontWeight: '800', color: 'var(--ink)', fontFamily: 'var(--ui)', fontSize: '1.15em' },
-    { tag: [t.strong], fontWeight: '700' },
+    { tag: t.heading, fontWeight: '700', color: 'var(--ink)', fontFamily: 'var(--ui)', fontSize: '1.15em' },
+    { tag: [t.strong], fontWeight: '600' },
     { tag: [t.emphasis], fontStyle: 'italic' },
     { tag: [t.link, t.url], color: 'var(--agent)' },
     { tag: [t.processingInstruction, t.meta, t.contentSeparator, t.punctuation, t.angleBracket], color: 'var(--ink-2)' },

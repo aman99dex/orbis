@@ -279,7 +279,7 @@
   .cols { flex: 1; display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px; min-height: 220px; }
   .cols.narrow { grid-template-columns: minmax(0, 1fr); }
   .left { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; }
-  .all { display: flex; flex: none; align-items: center; gap: 8px; min-height: 36px; padding: 0 6px; font-weight: 700; }
+  .all { display: flex; flex: none; align-items: center; gap: 8px; min-height: 36px; padding: 0 6px; font-weight: 600; }
   ul { flex: 1; min-height: 60px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
   li { display: flex; align-items: flex-start; gap: 2px; padding-left: 6px; border-radius: 8px; }
   li:hover, li.on { background: var(--sheet-2); }

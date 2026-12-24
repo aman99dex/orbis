@@ -5,6 +5,7 @@
   import * as api from './lib/api'
   import Titlebar from './lib/Titlebar.svelte'
   import Sidebar from './lib/Sidebar.svelte'
+  import { LOOKS } from './lib/scene'
   import Home from './lib/Home.svelte'
   import Palette, { type Command } from './lib/Palette.svelte'
   import Icon from './lib/Icon.svelte'
@@ -45,7 +46,7 @@
   import { os } from './lib/platform'
 
   type Mode = 'view' | 'edit' | 'orbit' | 'memory' | 'find' | 'tags' | 'tasks' | 'git' | 'project'
-  const PANES = { project: 'Project scripts', git: 'Git', find: 'Find in all notes', tags: 'Tags', tasks: 'Tasks', orbit: 'Connections', memory: 'Memory' }
+  const PANES = { project: 'Project scripts', git: 'Git', find: 'Find in all files', tags: 'Tags', tasks: 'Tasks', orbit: 'Connections', memory: 'Memory' }
   let cards = $state<api.Card[]>([])
   let folders = $state<string[]>([])
   let changes = $state<api.AgentChange[]>([])
@@ -138,6 +139,7 @@
   let trust = $state<Trust>()
   let update = $state<Update>()
   let theme = $state(read('orbis-theme'))
+  let look = $state(read('orbis-look')) // the style; '' is Orbit
   let shortcuts = $state<Shortcuts>()
   let focusMode = $state(false)
   let textScale = $state(Number(read('orbis-text-scale')) || 1)
@@ -155,6 +157,10 @@
     if (theme) document.documentElement.dataset.theme = theme
     else delete document.documentElement.dataset.theme
     store('orbis-theme', theme)
+  })
+  $effect(() => {
+    document.documentElement.dataset.look = look
+    store('orbis-look', look)
   })
   $effect(() => store('orbis-panel', panel ? 'on' : 'off'))
   $effect(() => {
@@ -848,6 +854,7 @@
     ] : current ? [{ label: 'Open to the side', icon: 'split' as const, words: 'split view two files beside', run: () => beside(current!) }] : []),
     { label: 'Open another folder', icon: 'folder', run: () => openFolder(null) },
     { label: 'Bring notes in', icon: 'upload', run: () => bringIn?.show() },
+    ...LOOKS.map(([v, name]) => ({ label: `Style: ${name}`, icon: 'settings' as const, words: 'theme colours fonts settings preferences', run: () => (look = v) })),
     { label: 'Theme: System', icon: 'settings', words: 'settings preferences', run: () => (theme = '') },
     { label: 'Theme: Light', icon: 'settings', words: 'settings preferences', run: () => (theme = 'light') },
     { label: 'Theme: Dark', icon: 'settings', words: 'settings preferences', run: () => (theme = 'dark') },
@@ -856,7 +863,7 @@
     { label: 'Smaller text', icon: 'settings', words: 'font zoom settings preferences', hint: `${modKey} -`, run: () => resize(-0.1) },
     { label: 'Normal text size', icon: 'settings', words: 'font zoom settings preferences', hint: `${modKey} 0`, run: () => resize(0) },
     { label: 'Keyboard shortcuts', icon: 'settings', words: 'settings preferences help', hint: `${modKey} /`, run: () => shortcuts?.show() },
-    { label: 'Find and replace in all notes', icon: 'search', hint: `${modKey} Shift F`, run: () => setMode('find') },
+    { label: 'Find and replace in all files', icon: 'search', hint: `${modKey} Shift F`, run: () => setMode('find') },
     { label: 'Show all tags', icon: 'tag', run: () => setMode('tags') },
     { label: 'Show all tasks', icon: 'task', run: () => setMode('tasks') },
     { label: 'Show connections', icon: 'graph', hint: `${modKey} G`, run: () => setMode('orbit') },
@@ -1061,7 +1068,7 @@
     ondrop={(p) => { const to = half; half = null; if (p && to) beside(p, to === 'left') }} onhome={goHome} onselect={(p) => open(p)} onclose={closeTab}
     canBack={back >= 0} canForward={forward >= 0} onstep={go} />
 
-  <Sidebar bind:this={sidebar} {cards} {folders} {changed} {current} {info} {theme} memory={!!memoryMode}
+  <Sidebar bind:this={sidebar} {cards} {folders} {changed} {current} {info} {theme} {look} onlook={(l) => (look = l)} memory={!!memoryMode}
     onopen={openFile} onnew={create} onnewfolder={createFolder} onnewfile={createFile} onimport={importFiles} onrename={rename} ontrash={remove}
     onreveal={reveal} onview={openView} ontoday={openDaily} onfromtemplate={openTemplate} onexportfile={(p, kind) => exportAs(kind, p)} onsize={resize} {blockExternal} onblock={() => (blockExternal = !blockExternal)} onpalette={() => (palette = true)} onfolder={openFolder} ontheme={(t) => (theme = t)}
     {pins} onpin={togglePin} onbeside={toSide} onmove={move} onrenamefolder={renameFolder} ontrashfolder={removeFolder} onduplicate={duplicate}
@@ -1101,7 +1108,7 @@
                   <button class="roomy" aria-pressed={mode === 'orbit'} onclick={() => toggleMode('orbit')} title="{modKey}+G">Connections</button>
                   {#if drawing || code}<button class="roomy" aria-pressed={focusMode} onclick={() => (focusMode = !focusMode)} title="{modKey} .">Focus</button>{/if}
                   <RunButton {doc} />
-                  {#if canPresent}<button class="primary roomy" onclick={present} title="F5">Present</button>{/if}
+                  {#if canPresent}<button class="roomy" onclick={present} title="F5">Present</button>{/if}
                   <button class="panel" aria-pressed={panelShown} aria-label="Info panel" title="Info panel" onclick={togglePanel}><Icon name="panel" /></button>
                 {/if}
                 {#if me}<button class={['panel ask', { asking: asking() }]} aria-pressed={claude} aria-label={asking() ? 'Ask Claude, waiting for your answer' : 'Ask Claude'} title="Ask Claude" onclick={toggleClaude}><Icon name="chat" />{#if asking()}<span class="dot agent"></span>{/if}</button>{/if}
@@ -1215,7 +1222,7 @@
 <style>
   /* Rows and columns are pinned to the window: without that they grow to the content and nothing can scroll. */
   .app { --side: 248px; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-template-rows: 46px minmax(0, 1fr); height: 100vh; overflow: hidden; background: var(--chrome); }
-  .sheet { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--sheet); border-radius: 12px 0 0 0; overflow: hidden; }
+  .sheet { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--sheet); border: solid var(--line); border-width: 1px 0 0 1px; border-radius: 12px 0 0 0; overflow: hidden; }
   /* All that is open, and Claude beside it. */
   .row { position: relative; flex: 1; display: flex; min-width: 0; min-height: 0; }
   /* The page, with the terminal under it or beside it. */
@@ -1231,7 +1238,7 @@
   /* With two sides, a line over the active one and a pale name on the other. */
   .two .tools { gap: 2px; padding: 0 6px 0 16px; border-top: 3px solid transparent; }
   .two.on .tools { border-top-color: var(--ink); }
-  .two.on .crumb { color: var(--ink); font-weight: 700; }
+  .two.on .crumb { color: var(--ink); font-weight: 600; }
   .two:not(.on) .crumb { color: var(--ink-3); }
   .stage:focus { outline: none; }
   :global([data-held] iframe) { pointer-events: none; }
@@ -1255,7 +1262,7 @@
   .connect { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto; padding: 18px 22px 20px; border: 0; border-radius: 14px; background: var(--sheet); color: var(--ink); box-shadow: 0 18px 60px #17122b66; }
   .connect::backdrop { background: #17122b66; }
   .connect header { display: flex; align-items: center; }
-  .connect h2 { flex: 1; margin: 0; font-size: 26px; font-weight: 800; }
+  .connect h2 { flex: 1; margin: 0; font-size: 26px; font-weight: 700; }
   .connect header button { display: flex; padding: 6px; }
   .connect p { margin: 8px 0; color: var(--ink-2); }
   .connect button.other { border: 1px solid var(--line); }
@@ -1266,7 +1273,7 @@
   pre { margin: 0 0 12px; max-height: 40vh; overflow: auto; padding: 12px; border-radius: 10px; background: var(--sheet-2); font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 
   .drop { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 20px; background: #17122b80; pointer-events: none; }
-  .drop span { display: flex; align-items: center; gap: 10px; padding: 22px 30px; border: 2.5px dashed var(--agent); border-radius: 14px; background: var(--sheet); font-size: 20px; font-weight: 700; }
+  .drop span { display: flex; align-items: center; gap: 10px; padding: 22px 30px; border: 2.5px dashed var(--agent); border-radius: 14px; background: var(--sheet); font-size: 20px; font-weight: 600; }
 
   /* Focus mode: the page and nothing else. */
   .app.focus { grid-template-columns: minmax(0, 1fr); }

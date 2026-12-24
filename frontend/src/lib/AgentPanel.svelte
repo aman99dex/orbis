@@ -162,7 +162,7 @@
 <style>
   aside { display: flex; flex-direction: column; width: 380px; flex: none; height: 100%; min-height: 0; border-left: 1px solid var(--line); background: var(--sheet); font-size: 15px; }
   header { display: flex; flex: none; align-items: center; gap: 4px; height: 48px; padding: 0 10px 0 16px; border-bottom: 1px solid var(--line); }
-  h2 { flex: 1; min-width: 0; margin: 0; font-size: 16px; font-weight: 750; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  h2 { flex: 1; min-width: 0; margin: 0; font-size: 16px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   h2 span { font-weight: 500; color: var(--ink-2); }
   header button { flex: none; padding: 5px 8px; }
   .x { display: flex; }
@@ -170,10 +170,10 @@
   .log:focus-visible, .diff:focus-visible { outline-offset: -2.5px; }
   p { margin: 6px 0; }
   .hint, .note, .how, .more, .doing { color: var(--ink-2); }
-  .who { margin: 14px 0 0; font-weight: 750; font-size: 14px; color: var(--ink-2); }
+  .who { margin: 14px 0 0; font-weight: 700; font-size: 14px; color: var(--ink-2); }
   .you { margin: 2px 0; white-space: pre-wrap; }
   .note { padding: 8px 10px; border-radius: 8px; background: var(--sheet-2); }
-  .words :global(:is(h1, h2, h3, h4, h5, h6)) { margin: 12px 0 4px; font-size: 16px; font-weight: 750; }
+  .words :global(:is(h1, h2, h3, h4, h5, h6)) { margin: 12px 0 4px; font-size: 16px; font-weight: 700; }
   .words :global(p) { margin: 6px 0; }
   .words :global(:is(ul, ol)) { margin: 6px 0; padding-left: 22px; }
   .words :global(a) { color: var(--agent); }
@@ -185,7 +185,7 @@
 
   .change { margin: 10px 0; padding: 8px 10px 10px; border: 1.5px solid var(--line); border-radius: 10px; }
   .change.open { border-color: var(--agent); }
-  h3 { display: flex; align-items: baseline; gap: 6px; margin: 0 0 6px; font-size: 15px; font-weight: 750; }
+  h3 { display: flex; align-items: baseline; gap: 6px; margin: 0 0 6px; font-size: 15px; font-weight: 700; }
   .path { flex: 1; min-width: 0; padding: 0 2px; text-align: left; color: var(--agent); overflow-wrap: anywhere; }
   .path:disabled { opacity: 1; color: var(--ink); }
   .count { position: relative; flex: none; font-size: 14px; font-weight: 600; }

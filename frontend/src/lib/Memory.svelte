@@ -47,7 +47,7 @@
 <style>
   .mem { max-width: 72ch; margin: 0 auto; padding: var(--s6) var(--s5) 120px; }
   h1 { font: 800 32px/1.1 var(--ui); margin: 0 0 var(--s2); }
-  h2 { font-size: 20px; font-weight: 750; margin: var(--s5) 0 var(--s2); }
+  h2 { font-size: 20px; font-weight: 700; margin: var(--s5) 0 var(--s2); }
   form { display: flex; gap: var(--s2); margin-top: var(--s4); }
   form button { flex: none; background: var(--btn); color: var(--btn-ink); }
   .text { font: 15px/1.6 var(--read); white-space: pre-wrap; overflow-wrap: anywhere; }

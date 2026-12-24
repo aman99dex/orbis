@@ -69,7 +69,7 @@ export const codeColours = HighlightStyle.define([
   { tag: [t.special(t.variableName), t.meta, t.escape, t.annotation], color: 'var(--code-value)' },
   { tag: [t.comment], color: 'var(--ink-3)', fontStyle: 'italic' },
   { tag: [t.punctuation, t.operator, t.bracket], color: 'var(--ink-2)' },
-  { tag: [t.heading], color: 'var(--code-word)', fontWeight: '700' },
+  { tag: [t.heading], color: 'var(--code-word)', fontWeight: '600' },
   { tag: [t.link, t.url], color: 'var(--agent)' },
   { tag: [t.inserted], color: 'var(--code-text)' },
   { tag: [t.deleted, t.invalid], color: 'var(--danger)' },

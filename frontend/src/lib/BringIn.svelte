@@ -81,7 +81,7 @@
   .bring { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto; padding: 18px 22px 20px; border: 0; border-radius: 14px; background: var(--sheet); color: var(--ink); box-shadow: 0 18px 60px #17122b66; }
   .bring::backdrop { background: #17122b66; }
   header { display: flex; align-items: center; }
-  h2 { flex: 1; margin: 0; font-size: 26px; font-weight: 800; }
+  h2 { flex: 1; margin: 0; font-size: 26px; font-weight: 700; }
   header button { display: flex; padding: 6px; }
   p { margin: 10px 0; color: var(--ink-2); }
   p b { color: var(--ink); }

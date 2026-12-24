@@ -325,20 +325,20 @@
   th { position: sticky; top: 0; z-index: 1; background: var(--sheet); text-align: left; border-bottom: 1.5px solid var(--line); height: 34px; padding: 0; white-space: nowrap; }
   th:first-child, td:first-child { width: 34%; position: sticky; left: 0; background: var(--sheet); }
   th:first-child { z-index: 2; }
-  .sort { font-weight: 750; padding: 3px 6px; }
+  .sort { font-weight: 700; padding: 3px 6px; }
   .hide { padding: 0 6px; color: var(--ink-2); opacity: 0; }
   th:hover .hide, .hide:focus-visible { opacity: 1; }
   td { height: 34px; padding: 0; border-bottom: 1px solid var(--line); overflow: hidden; }
   td input:not([type="checkbox"]) { height: 30px; padding: 2px 6px; }
   td input[type="checkbox"] { margin-left: 6px; }
   .cell, .open { display: block; width: 100%; height: 32px; padding: 0 6px; border-radius: 6px; text-align: left; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .open { font-weight: 650; }
+  .open { font-weight: 600; }
   .cell:focus-visible, .open:focus-visible { outline-offset: -2px; }
   .new { flex: none; margin-top: 8px; }
   .board { flex: 1; min-height: 0; display: flex; gap: 10px; overflow-x: auto; }
   .lane { display: flex; flex-direction: column; flex: 0 0 240px; min-height: 0; padding: 8px; border-radius: 12px; background: var(--sheet-2); border: 2px solid transparent; }
   .lane.over { border-color: var(--agent); }
-  h3 { margin: 0 0 6px; padding: 0 4px; font-size: 15px; font-weight: 750; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  h3 { margin: 0 0 6px; padding: 0 4px; font-size: 15px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   h3 span { color: var(--ink-2); font-weight: 500; }
   .cards { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; overflow-anchor: none; }
   ul { position: absolute; left: 0; right: 0; list-style: none; margin: 0; padding: 0; }
@@ -348,14 +348,14 @@
   .card:focus-visible { outline-offset: -2px; }
   .card.lifted { opacity: .4; }
   .card b, .card small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .card b { font-weight: 650; }
+  .card b { font-weight: 600; }
   .card small { color: var(--ink-2); font-size: 13.5px; font-weight: 500; min-height: 1lh; }
   .lane > input { flex: none; margin-top: 4px; }
-  .ghost { position: fixed; z-index: 50; pointer-events: none; max-width: 220px; padding: 8px 12px; border-radius: 10px; background: var(--btn); color: var(--btn-ink); font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ghost { position: fixed; z-index: 50; pointer-events: none; max-width: 220px; padding: 8px 12px; border-radius: 10px; background: var(--btn); color: var(--btn-ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .month { display: flex; align-items: center; gap: 8px; padding-bottom: 6px; }
   .month b { min-width: 150px; text-align: center; }
   .days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
-  .days > span { color: var(--ink-2); font-weight: 650; }
+  .days > span { color: var(--ink-2); font-weight: 600; }
   .days > div { min-height: 84px; padding: 4px; border-radius: 8px; border: 1px solid var(--line); }
   .days > div.pad { border-color: transparent; }
   time { color: var(--ink-2); font-size: 13.5px; }

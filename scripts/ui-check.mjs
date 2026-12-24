@@ -41,8 +41,10 @@ let fails = 0
 
 async function launch() {
   const dir = mkdtempSync(join(tmpdir(), 'orbis-edge-'))
+  // Without extensions and sync: Edge brings the person's own along, and a tab they open hides this page.
   const child = spawn(exe, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`,
-    '--no-first-run', '--no-default-browser-check', '--enable-unsafe-swiftshader', 'about:blank'], { stdio: 'ignore' })
+    '--no-first-run', '--no-default-browser-check', '--enable-unsafe-swiftshader',
+    '--disable-extensions', '--disable-sync', 'about:blank'], { stdio: 'ignore' })
   let port
   for (let i = 0; i < 200 && !port; i++) {
     await sleep(100)

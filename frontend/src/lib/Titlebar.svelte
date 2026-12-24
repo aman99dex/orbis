@@ -128,7 +128,7 @@
 
 <style>
   header { display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-column: 1 / -1; min-width: 0; user-select: none; }
-  .brand { display: flex; align-items: center; gap: 9px; padding: 0 14px; font-weight: 800; font-size: 19px; }
+  .brand { display: flex; align-items: center; gap: 9px; padding: 0 14px; font-weight: 700; font-size: 19px; }
   .mac .brand { padding-left: 78px; }
   .brand :global(svg) { flex: none; pointer-events: none; }
   .nav { display: flex; margin-left: auto; }
@@ -156,7 +156,7 @@
   .menu { position: fixed; z-index: 30; display: grid; min-width: 180px; padding: 6px; border-radius: 12px; background: var(--sheet); color: var(--ink); box-shadow: 0 10px 34px #17122b55; }
   .menu button { display: flex; align-items: center; gap: 9px; text-align: left; }
   .menu button:hover, .menu button:focus { background: var(--sheet-2); }
-  .ghost { position: fixed; z-index: 50; max-width: 220px; padding: 6px 12px; border-radius: 10px; background: var(--btn); color: var(--btn-ink); font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+  .ghost { position: fixed; z-index: 50; max-width: 220px; padding: 6px 12px; border-radius: 10px; background: var(--btn); color: var(--btn-ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
   .sp { flex: 1; min-width: 40px; align-self: stretch; }
   .win { display: flex; gap: 2px; align-self: center; flex: none; }
   .win button { width: 34px; height: 28px; display: grid; place-items: center; padding: 0; border-radius: 6px; }

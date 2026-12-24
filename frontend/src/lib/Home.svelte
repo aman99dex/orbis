@@ -73,17 +73,17 @@
 <style>
   .homepage { height: 100%; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
   .in { max-width: 860px; margin: 0 auto; padding: 44px 32px 60px; }
-  h1 { font-size: 40px; font-weight: 800; line-height: 1.05; margin: 0 0 20px; }
+  h1 { font-size: 40px; font-weight: 700; line-height: 1.05; margin: 0 0 20px; }
   .lead { margin: -8px 0 20px; color: var(--ink-2); max-width: 60ch; }
-  h2 { font-size: 20px; font-weight: 750; margin: 34px 0 8px; }
+  h2 { font-size: 20px; font-weight: 700; margin: 34px 0 8px; }
   .starts { display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 10px; }
-  .starts button { text-align: left; padding: 16px 18px; border-radius: 14px; background: var(--sheet-2); font-weight: 700; font-size: 17px; }
+  .starts button { text-align: left; padding: 16px 18px; border-radius: 14px; background: var(--sheet-2); font-weight: 600; font-size: 17px; }
   .starts button:first-child { background: var(--btn); color: var(--btn-ink); }
   .starts small { display: block; color: inherit; white-space: normal; font-weight: 500; font-size: 14.5px; opacity: .82; margin-top: 2px; }
   .starts button:hover { box-shadow: inset 0 0 0 2px var(--agent); }
   .add { display: flex; align-items: center; gap: 8px; margin: 14px -10px 0; padding: 8px 10px; }
   .item { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 12px; align-items: center; width: calc(100% + 20px); padding: 10px; margin: 0 -10px; border-radius: 10px; text-align: left; font-size: 16px; font-weight: 500; }
-  b { display: block; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   small { display: block; color: var(--ink-2); font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   time { color: var(--ink-3); font-size: 14.5px; }
   .item:hover time { color: var(--ink-2); }

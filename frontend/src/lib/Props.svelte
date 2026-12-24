@@ -48,7 +48,7 @@
 </form>
 
 <style>
-  h4 { font-size: 15px; font-weight: 750; margin: 20px 0 6px; }
+  h4 { font-size: 15px; font-weight: 700; margin: 20px 0 6px; }
   .prop { display: flex; align-items: center; gap: 6px; min-height: 30px; }
   .key { flex: 0 0 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
   .val { flex: 1; min-width: 0; overflow-wrap: anywhere; }
