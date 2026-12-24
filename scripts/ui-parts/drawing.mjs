@@ -107,7 +107,7 @@ export default async ({ send, check, js, until, click, key, type, shot, at, butt
 
   // Theme.
   await openItem('untitled'); await ready()
-  await click(await at('.gear')); await click(await button('Dark'))
+  await click(await at('.gear')); await click(await button('Dark')); await key('Escape')
   check('the canvas follows the dark theme', await until(`document.querySelector('.excalidraw.theme--dark')`))
   await click(await at('.excalidraw .main-menu-trigger')); await sleep(400)
   const menu = await js(`return document.querySelector('.excalidraw .dropdown-menu-container')?.textContent ?? ''`)
