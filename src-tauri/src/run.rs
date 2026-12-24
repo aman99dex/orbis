@@ -102,10 +102,10 @@ pub fn set_run_command(app: State<App>, ending: String, command: String) -> Cmd<
     text(set(&settings(&app), &app.folder().ix.v.root, &ending, &command))
 }
 
-/// The path of a new file holding a code block, for `terminal_run`. Only for a trusted folder.
+/// The path of a new file holding a code block, for `terminal_run`, which asks about trust: this
+/// only writes, outside the folder.
 #[tauri::command(async)]
-pub fn run_snippet(app: State<App>, ending: String, code: String) -> Cmd<String> {
-    text(app.trusted())?;
+pub fn run_snippet(ending: String, code: String) -> Cmd<String> {
     let path = text(snippets().and_then(|dir| write_snippet(&dir, &ending, &code)))?;
     Ok(path.to_string_lossy().into_owned())
 }

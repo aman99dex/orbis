@@ -4,7 +4,7 @@ import { mount, unmount, type ComponentProps } from 'svelte'
 import * as api from './api'
 import type { Command } from './Palette.svelte'
 import RunDialog from './RunDialog.svelte'
-import { run, trust, type Ended } from './jobs'
+import { run, typed, type Ended } from './jobs'
 import { blockEnding, cargoArgs, endingOf, fill, kindOf, words, type Block } from './runPlan'
 
 /** Whether an open file gets a Run button. */
@@ -45,23 +45,16 @@ async function start(ending: string, file: string | (() => Promise<string>), tit
     }
     const names = [...new Set(tries.map((t) => t[0]))]
     const have = await api.programs(names)
-    const ready = tries.filter((t) => have.includes(t[0]))
-    if (!ready.length) {
+    const found = tries.find((t) => have.includes(t[0]))
+    if (!found) {
       const looked = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]
-      if (mine.length) say(`${names[0]} isn’t installed`, `This folder runs .${ending} files with “${mine.join(' ')}”, and ${names[0]} wasn’t found on this computer.`, ending)
+      if (mine.length) say(`${names[0]} isn’t installed`, `This folder runs .${ending} files with “${typed(mine)}”, and ${names[0]} wasn’t found on this computer.`, ending)
       else say(`${kind.name} isn’t installed`, `Running .${ending} files needs ${kind.name}. Orbis looked for ${looked} on this computer and found none.`, ending)
       return null
     }
-    if (typeof file !== 'string') {
-      if (!(await trust())) return null
-      file = await file()
-    }
-    for (const t of ready) {
-      const ended = await run({ words: fill(t, file), title, slot })
-      // Windows has a "python" that only points at the Microsoft Store: try the next one.
-      if (!ended || ended.code === 0 || !/^Python was not found/m.test(ended.text)) return ended
-    }
-    say('Python isn’t installed', 'The “python” Windows found is only a link to the Microsoft Store. Install Python, then run again.', ending)
+    // A block's file is written first, so the trust question can show the whole command.
+    const at = typeof file === 'string' ? file : await file()
+    return await run({ words: fill(found, at), title, slot })
   } catch (e) { say('Couldn’t run it', String(e)) }
   return null
 }
@@ -79,7 +72,7 @@ const keyOf = (path: string, b: Block) => JSON.stringify([path, b.lang, b.code, 
 
 export type BlockButtons = HTMLSpanElement & { refresh: () => void }
 /** Run, and after a run "Keep output", for one code block. `block` says which it is now (null: gone);
- *  `keep` writes the output into the note and throws if it can't. */
+ *  `keep` writes the output into the note and throws if it can't. Call `refresh` once it is on the page. */
 export function blockButtons(path: string, block: () => Block | null, keep: (b: Block, output: string) => Promise<unknown>) {
   const el = document.createElement('span') as BlockButtons
   el.className = 'run-block'
@@ -111,11 +104,11 @@ export function blockButtons(path: string, block: () => Block | null, keep: (b: 
       refreshAll()
     } catch (e) { say('Couldn’t keep the output', String(e)) }
   })
+  kept.hidden = true
   el.refresh = () => {
     const b = offers.size ? block() : null
     kept.hidden = !b || !offers.has(keyOf(path, b))
   }
-  el.refresh()
   return el
 }
 /** The page may have drawn a block again while it ran, so every button looks for itself. */

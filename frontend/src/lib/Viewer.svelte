@@ -117,7 +117,10 @@
     const add = () => {
       for (const code of blocksOf()) {
         const box = code.parentElement!.parentElement!
-        if (blockEnding(langOf(code)) && !box.querySelector(':scope > .run-block')) box.append(blockButtons(note, () => blockOf(code), keep))
+        if (!blockEnding(langOf(code)) || box.querySelector(':scope > .run-block')) continue
+        const buttons = blockButtons(note, () => blockOf(code), keep)
+        box.append(buttons)
+        buttons.refresh()
       }
     }
     untrack(add)
