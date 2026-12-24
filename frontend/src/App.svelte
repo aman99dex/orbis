@@ -22,13 +22,18 @@
   import Tags from './lib/Tags.svelte'
   import Tasks from './lib/Tasks.svelte'
   import Trust from './lib/Trust.svelte'
-  import Git from './lib/Git.svelte'
+  import Git, { gitBusy } from './lib/Git.svelte'
+  import { stop as stopGit } from './lib/git'
+  import Project from './lib/Project.svelte'
+  import Update from './lib/Update.svelte'
   import RunButton from './lib/RunButton.svelte'
   import SplitEdge from './lib/SplitEdge.svelte'
   import { companion, restore, type Saved } from './lib/split'
   import { serve, type Job } from './lib/jobs'
   import { followRuns, runActions } from './lib/run.svelte'
   import { agentActions } from './lib/agents.svelte'
+  import AgentPanel from './lib/AgentPanel.svelte'
+  import { chat, saveWith, waiting as asking, working } from './lib/acp.svelte'
   import { isMod, modKey } from './lib/platform'
   import { agentName, ago, findFile, frontmatterLength } from './lib/changes'
   import skill from '../../docs/agent-skill/SKILL.md?raw'
@@ -39,8 +44,8 @@
   import { moved, within } from './lib/tree'
   import { os } from './lib/platform'
 
-  type Mode = 'view' | 'edit' | 'orbit' | 'memory' | 'find' | 'tags' | 'tasks' | 'git'
-  const PANES = { git: 'Git', find: 'Find in all notes', tags: 'Tags', tasks: 'Tasks', orbit: 'Connections', memory: 'Memory' }
+  type Mode = 'view' | 'edit' | 'orbit' | 'memory' | 'find' | 'tags' | 'tasks' | 'git' | 'project'
+  const PANES = { project: 'Project scripts', git: 'Git', find: 'Find in all notes', tags: 'Tags', tasks: 'Tasks', orbit: 'Connections', memory: 'Memory' }
   let cards = $state<api.Card[]>([])
   let folders = $state<string[]>([])
   let changes = $state<api.AgentChange[]>([])
@@ -67,7 +72,7 @@
   const doc = $derived(now.doc)
   const mode = $derived(now.mode)
   // Editor, or Draw for a drawing, which takes no pasted images
-  let editors = $state<Record<number, (Pick<Editor, 'flush' | 'sync' | 'unsaved' | 'conflicted'> & Partial<Pick<Editor, 'addImages' | 'goto'>>) | null | undefined>>({})
+  let editors = $state<Record<number, (Pick<Editor, 'flush' | 'sync' | 'unsaved' | 'conflicted'> & Partial<Pick<Editor, 'addImages' | 'goto' | 'codeHelp'>>) | null | undefined>>({})
   const editor = $derived(editors[now.id])
   let sidebar = $state<Sidebar>()
   let presenting = $state(false)
@@ -89,7 +94,21 @@
   // With something beside the page the panel lies over it too, whatever the window's width.
   const tight = $derived(narrow || two || terminalBeside)
   const panelShown = $derived(tight ? over : drawing || code ? widePanel : panel)
+  let claude = $state(false) // the agent panel; its chat lives on while it is hidden
+  const toggleClaude = () => { claude = !claude; if (claude) focusMode = false }
+  /** In a narrow window the panel lies over the page, so it goes when something opens there. */
+  const aroundClaude = () => { if (innerWidth <= 1100) claude = false }
+  /** Its button gets the keyboard back, or the page where there is no button. */
+  async function hideClaude() {
+    claude = false
+    await tick()
+    const button = document.querySelector<HTMLElement>('.tools .ask')
+    if (button?.offsetHeight) button.focus()
+    else focusPage()
+  }
+  saveWith(async () => (await saveAll('Nothing was done')) && ((await cardPanel?.flush()) ?? true))
   async function togglePanel() {
+    if (claude && innerWidth <= 1500) { claude = false; if (panelShown) return } // it took this one's place
     if (panelShown && !((await cardPanel?.flush()) ?? true)) return
     if (tight) over = !over
     else if (drawing || code) widePanel = !widePanel
@@ -117,6 +136,7 @@
   let terminals = $state<Terminals>()
   let shells = $state.raw<api.TerminalSetup | null>(null) // set once a terminal is asked for
   let trust = $state<Trust>()
+  let update = $state<Update>()
   let theme = $state(read('orbis-theme'))
   let shortcuts = $state<Shortcuts>()
   let focusMode = $state(false)
@@ -418,10 +438,18 @@
   }
   const toggleMode = (m: Mode) => setMode(mode === m ? 'view' : m)
 
-  async function openAt(path: string, line: number) {
+  async function openAt(path: string, line: number, column?: number) {
     await open(path, { m: 'edit' })
     await tick()
-    if (current === path) editor?.goto?.(line)
+    if (current === path) editor?.goto?.(line, column)
+  }
+
+  // Where code help says something is defined; false if this folder doesn't list it. Servers may write
+  // a name in another letter case than the disk has, and tabs go by the disk's.
+  function openDefinition(path: string, line: number, column: number) {
+    const low = path.toLowerCase(), card = cards.find((c) => c.path === path) ?? cards.find((c) => c.path.toLowerCase() === low)
+    if (card) openAt(card.path, line, column)
+    return !!card
   }
 
   async function present() {
@@ -669,12 +697,13 @@
   async function run(job: Job) {
     try {
       if (!(await saveAll('Nothing was run')) || !(await trust!.ask(job.words))) return null
+      aroundClaude()
       await showTerminal()
       await tick()
       return await terminals!.run(job)
     } catch (e) { fail(e); return null }
   }
-  serve({ run, trust: () => trust!.ask(), fail })
+  serve({ run, trust: (words) => trust!.ask(words), fail })
   function hideTerminal() {
     terminalShown = false
     document.querySelector<HTMLElement>('.doc.on .cm-content')?.focus()
@@ -688,11 +717,21 @@
   const toggleTerminal = () => (terminalShown && terminals?.focused() ? hideTerminal() : openTerminal())
   // Programs still running in a terminal are worth one warning before they are ended.
   let endWarned = '', warnedAt = 0
+  // An update restarts Orbis: first, typed text goes to disk and running programs get a warning.
+  const beforeUpdate = async () => (await leaveAll()) && mayEnd('Click Restart to install again')
   async function mayEnd(again: string) {
-    const names = [...new Set((shells ? await api.terminalBusy().catch(() => []) : []).map((b) => b.name))].join(', ')
-    if (!names || (endWarned === again && Date.now() - warnedAt < 15_000)) { endWarned = ''; return true }
+    const busy = (shells ? await api.terminalBusy().catch(() => []) : []).map((b) => b.name)
+    const names = [...new Set([...busy, ...(working() ? ['Claude Code'] : []), ...(gitBusy() ? ['Git'] : [])])].join(', ')
+    if (!names || (endWarned === again && Date.now() - warnedAt < 15_000)) {
+      endWarned = ''
+      if (gitBusy()) { // stopped by us, it leaves no lock behind
+        await stopGit().catch(() => {})
+        for (let i = 0; gitBusy() && i < 50; i++) await new Promise((r) => setTimeout(r, 100))
+      }
+      return true
+    }
     endWarned = again; warnedAt = Date.now()
-    error = `${names} is still running in the terminal. ${again} to end it.`
+    error = `${names} is still running${busy.length && !working() && !gitBusy() ? ' in the terminal' : ''}. ${again} to end it.`
     return false
   }
 
@@ -790,6 +829,7 @@
 
   const canPresent = $derived(!!doc?.text && /\.(md|markdown|html?)$/i.test(doc.card.path))
 
+  const codeHelp = $derived(code ? editor?.codeHelp?.() : null)
   const commands = $derived<Command[]>([
     { label: 'New note', icon: 'note', hint: `${modKey} N`, run: () => create('note') },
     { label: 'New drawing', icon: 'drawing', run: () => create('drawing') },
@@ -798,6 +838,7 @@
     ...(current ? [{ label: pins.includes(current) ? 'Unpin this file' : 'Pin this file', icon: 'file' as const, run: () => togglePin(current!) }] : []),
     ...(back >= 0 ? [{ label: 'Go back', icon: 'undo' as const, hint: os === 'mac' ? '⌘ [' : 'Alt ←', run: () => go(-1) }] : []),
     ...(forward >= 0 ? [{ label: 'Go forward', icon: 'chevron' as const, hint: os === 'mac' ? '⌘ ]' : 'Alt →', run: () => go(1) }] : []),
+    ...(codeHelp ? [{ label: codeHelp.on ? 'Turn off code help' : 'Turn on code help', icon: 'file' as const, words: 'autocomplete completion errors definition language server', run: codeHelp.toggle }] : []),
     { label: 'Show or hide the terminal', icon: 'terminal', words: 'shell console command line powershell bash', hint: 'Ctrl `', run: toggleTerminal },
     { label: 'New terminal', icon: 'terminal', words: 'shell console command line powershell bash', hint: 'Ctrl Shift `', run: () => openTerminal(true) },
     { label: aside ? 'Terminal to the bottom' : 'Terminal to the side', icon: 'split', words: 'split view shell console beside', run: () => moveTerminal() },
@@ -828,14 +869,17 @@
     ...(templates(cards).length ? [] : [{ label: 'New template', icon: 'note' as const, run: newTemplate }]),
     { label: 'Export everything as a zip', icon: 'file', words: 'export download backup', run: exportZip },
     { label: 'Import a zip', icon: 'upload', run: importZip },
-    { label: 'Show Git changes', icon: 'git', words: 'commit branch diff source control', run: () => setMode('git') },
-    ...runActions(doc),
-    ...agentActions(),
     { label: 'New table view', icon: 'file', run: () => openView('table') },
     { label: 'New board view', icon: 'file', run: () => openView('board') },
     { label: 'New calendar view', icon: 'file', run: () => openView('calendar') },
+    { label: 'Show Git changes', icon: 'git', words: 'commit branch diff source control', run: () => setMode('git') },
+    ...runActions(doc),
+    { label: 'Project scripts and preview', icon: 'run', words: 'npm pnpm yarn bun cargo make go dev server localhost website', run: () => setMode('project') },
+    ...agentActions(),
+    { label: 'Ask Claude', icon: 'chat', words: 'agent panel chat claude code', run: () => { claude = false; tick().then(toggleClaude) } },
     { label: `Block external loads in HTML pages: ${blockExternal ? 'on' : 'off'}`, icon: 'settings', words: 'settings preferences', run: () => (blockExternal = !blockExternal) },
     ...(memoryMode ? [{ label: 'Memory', icon: 'file' as const, run: () => setMode('memory') }] : []),
+    ...(update?.commands() ?? []),
   ])
 
   async function otherSide() { if (other && (await focusSide(other))) await focusPage() }
@@ -1029,6 +1073,9 @@
     {#if missing && missing.from === current}<p class="bar notice" role="status"><span>No file named “{missing.name}” yet.</span><button onclick={createMissing}>Create it</button><button onclick={() => (missing = null)}>Dismiss</button></p>{/if}
     {#if notice}<p class="bar notice" role="status"><span>{notice}</span><button onclick={() => (notice = '')}>Dismiss</button></p>{/if}
 
+    {#if home && !two && !claude && asking()}<p class="bar notice"><span>Claude is waiting for your answer.</span><button onclick={toggleClaude}>Show it</button></p>{/if}
+
+    <div class="row">
     <div class="area" bind:this={area}>
       <div class={['body', { tight, short: !terminalBeside }]} style:--panel-right={two && isLeft(now) ? `${(1 - share) * 100}%` : '0px'}
         style:flex={terminalBeside ? `${share} 1 0` : undefined}>
@@ -1057,6 +1104,7 @@
                   {#if canPresent}<button class="primary roomy" onclick={present} title="F5">Present</button>{/if}
                   <button class="panel" aria-pressed={panelShown} aria-label="Info panel" title="Info panel" onclick={togglePanel}><Icon name="panel" /></button>
                 {/if}
+                {#if me}<button class={['panel ask', { asking: asking() }]} aria-pressed={claude} aria-label={asking() ? 'Ask Claude, waiting for your answer' : 'Ask Claude'} title="Ask Claude" onclick={toggleClaude}><Icon name="chat" />{#if asking()}<span class="dot agent"></span>{/if}</button>{/if}
                 {#if two}<button class="panel shut" aria-label="Close the {left ? 'left' : 'right'} side" title="Close this side" onclick={() => closeSide(s)}><Icon name="close" /></button>{/if}
               </div>
             {/if}
@@ -1071,6 +1119,8 @@
                 <Tasks {cards} onopen={(p, line) => from(s, () => openAt(p, line))} />
               {:else if s.mode === 'git'}
                 <Git onopen={(p) => from(s, () => open(p, { m: 'view' }))} saveTyped={async () => (await saveAll('Nothing was done')) && ((await cardPanel?.flush()) ?? true)} />
+              {:else if s.mode === 'project'}
+                <Project onerror={fail} />
               {:else if s.mode === 'memory'}
                 <Memory mode={memoryMode} />
               {:else if s.mode === 'orbit'}
@@ -1082,6 +1132,7 @@
               {:else if d && (isCodeDoc(d) || s.mode === 'edit')}
                 {#key d.card.path}
                   <Editor bind:this={editors[s.id]} doc={d} onsaved={saved} onerror={(e) => (error = e)} onchange={change(s)} split={split && !two && !terminalBeside}
+                    ondefinition={(...at) => s.id !== now.id || openDefinition(...at)}
                     links={{ open: (p) => from(s, () => open(p)), wiki: (name) => from(s, () => openWiki(name)), external: (u) => api.openExternal(u).catch(fail) }} />
                 {/key}
               {:else if d && isView(d.card.path)}
@@ -1115,12 +1166,18 @@
       {/if}
       {#if half}<div class={['half', half]}></div>{/if}
     </div>
+    {#if claude}<AgentPanel folder={info?.name ?? ''} onopen={(p) => { aroundClaude(); open(p) }} onclose={hideClaude} />{/if}
+    </div>
+    <Update bind:this={update} before={beforeUpdate} />
   </main>
 </div>
 
 {#if palette}
   <Palette {cards} {commands} onopen={openFile} onclose={() => (palette = false)} />
 {/if}
+
+<!-- What Claude does is said even while its panel is hidden. -->
+<span class="sr" role="status" data-claude>{chat.said}</span>
 
 <Shortcuts bind:this={shortcuts} {capture} />
 
@@ -1133,7 +1190,7 @@
     <h2 id="connect-title">Connect an agent</h2>
     <button aria-label="Close" onclick={() => connect?.close()}><Icon name="close" /></button>
   </header>
-  <p>The agent can then search and read this folder, and every change it makes is marked so you can undo it.</p>
+  <p>The agent can then search and read this folder, and changes it makes through Orbis are marked so you can undo them. Files it edits directly aren’t marked.</p>
   <div class="which" role="group" aria-label="Agent">
     {#each setups as s, i (s.name)}
       <button aria-pressed={setup === i} onclick={() => { setup = i; copied = '' }}>{s.name}</button>
@@ -1159,6 +1216,8 @@
   /* Rows and columns are pinned to the window: without that they grow to the content and nothing can scroll. */
   .app { --side: 248px; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-template-rows: 46px minmax(0, 1fr); height: 100vh; overflow: hidden; background: var(--chrome); }
   .sheet { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--sheet); border-radius: 12px 0 0 0; overflow: hidden; }
+  /* All that is open, and Claude beside it. */
+  .row { position: relative; flex: 1; display: flex; min-width: 0; min-height: 0; }
   /* The page, with the terminal under it or beside it. */
   .area { position: relative; flex: 1; display: flex; min-height: 0; min-width: 0; }
   .area:has(> .short) { flex-direction: column; }
@@ -1179,6 +1238,7 @@
   /* A narrow side keeps what has no key of its own; the rest is a key or the palette away. */
   .tools { container: tools / inline-size; position: relative; z-index: 4; } /* a menu opened from it lies over the page */
   @container tools (max-width: 400px) { .tools .roomy { display: none; } }
+  @container tools (max-width: 300px) { .tools .ask:not(.asking) { display: none; } }
   .tight :global(> aside) { position: absolute; z-index: 15; top: 48px; right: var(--panel-right); bottom: 0; height: auto; max-width: 100%; background: var(--sheet); box-shadow: -10px 0 28px #17122b33; }
   .place { display: flex; align-items: flex-start; order: 2; padding: 8px 6px 8px 16px; background: var(--term); }
   .place .open { display: flex; align-items: center; gap: 8px; min-width: 0; margin: auto; border: 1.5px solid var(--line); }
@@ -1210,7 +1270,8 @@
 
   /* Focus mode: the page and nothing else. */
   .app.focus { grid-template-columns: minmax(0, 1fr); }
-  .app.focus :global(aside), .app.focus .panel { display: none; }
+  .app.focus :global(aside:not(.asking)), .app.focus .panel:not(.asking) { display: none; } /* a question from Claude stays */
+  .sr { position: absolute; top: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .app.focus .sheet { border-radius: 0; }
 
   @media (max-width: 900px) { .app { --side: 208px; } }

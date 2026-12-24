@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "lsp",
+  "description": "Code help from a language server, for the app's own window only. See src/lsp.rs.",
+  "windows": ["main"],
+  "permissions": ["allow-lsp-start", "allow-lsp-send", "allow-lsp-stop"]
+}

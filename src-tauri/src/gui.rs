@@ -22,6 +22,7 @@ use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use crate::acp;
 use crate::capture;
 use crate::folders::{self, Folder, Saves};
 use crate::terminal;
@@ -682,6 +683,9 @@ fn open_folder(handle: AppHandle, window: WebviewWindow, app: State<App>, path: 
         sync_behind(&handle, next);
     }
     handle.state::<terminal::Terminals>().close_all(); // the page starts over, and so does its panel
+    handle.state::<crate::lsp::Servers>().close_all();
+    handle.state::<acp::Agent>().close();
+    handle.state::<crate::project::Preview>().close();
     if let Err(e) = folders::remember(&app.recents, &dir) {
         eprintln!("orbis: {e:#}");
     }
@@ -928,10 +932,18 @@ pub(crate) fn is_app_url(url: &Url) -> bool {
 }
 
 /// What the main window may navigate to. Windows reports only top-level navigations here.
-/// WebKit reports frames too and can't be told apart, so the vault frame has to pass;
-/// if the window itself ever lands on a vault page, `trusted` refuses its commands.
+/// WebKit reports frames too and can't be told apart, so the vault frame and the preview of a
+/// local site have to pass; if the window itself ever lands on one, `trusted` refuses its commands.
 fn may_navigate(url: &Url) -> bool {
-    is_app_url(url) || (cfg!(not(windows)) && matches!(url.scheme(), "vault" | "about" | "blob"))
+    is_app_url(url) || (cfg!(not(windows)) && (matches!(url.scheme(), "vault" | "about" | "blob") || is_local_site(url)))
+}
+
+/// A site the preview may show: served by this computer, under its own names only.
+pub(crate) fn is_local_site(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
+        && url.username().is_empty()
+        && url.password().is_none()
 }
 
 /// True if the window is showing the app and the request (when it says) came from it.
@@ -1010,6 +1022,9 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
         eprintln!("orbis: {e:#}");
     }
     handle.manage(terminal::Terminals::default());
+    handle.manage(crate::lsp::Servers::default());
+    handle.manage(acp::Agent::default());
+    handle.manage(crate::project::Preview::default());
     handle.manage(App { current: RwLock::new(folder.clone()), mem: Memory::from_env(), recents });
 
     let window = WebviewWindowBuilder::new(handle, "main", WebviewUrl::App("index.html".into()))
@@ -1026,6 +1041,7 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
     #[cfg(target_os = "macos")]
     let window = window.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
     capture::init(handle); // before the page can ask for a shortcut
+    crate::update::init(handle);
     let main = window.build()?;
     // The other windows are no use alone and must not keep the app running.
     let others = handle.clone();
@@ -1033,6 +1049,8 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
         if matches!(e, tauri::WindowEvent::Destroyed) {
             capture::capture_close(others.clone());
             others.state::<terminal::Terminals>().close_all();
+            others.state::<crate::lsp::Servers>().close_all();
+            others.state::<acp::Agent>().close();
             if let Some(p) = others.get_webview_window("presenter") {
                 let _ = p.destroy();
             }
@@ -1060,6 +1078,17 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
         // git (git.rs)
         crate::git::git_here, crate::git::git_state, crate::git::git_compare, crate::git::git_commit, crate::git::git_switch, crate::git::git_init, crate::git::git_stop,
 
+        // code help (lsp.rs)
+        crate::lsp::lsp_start, crate::lsp::lsp_send, crate::lsp::lsp_stop,
+
+        // agent panel (acp.rs)
+        acp::acp_need, acp::acp_start, acp::acp_prompt, acp::acp_answer, acp::acp_stop, acp::acp_always,
+
+        // updates (update.rs)
+        crate::update::update_offered, crate::update::update_check, crate::update::update_download, crate::update::update_others, crate::update::update_install,
+
+        // project scripts (project.rs)
+        crate::project::project_scripts, crate::project::preview_open,
     ]
 }
 
@@ -1089,6 +1118,10 @@ pub fn run(root: Option<PathBuf>) -> tauri::Result<()> {
         .register_asynchronous_uri_scheme_protocol("vault", |ctx, request, responder| {
             let vault = ctx.app_handle().try_state::<App>().map(|a| a.folder().ix.v.clone());
             let ours = ctx.webview_label() == "main";
+            let preview = ctx.app_handle().try_state::<crate::project::Preview>().filter(|_| ours);
+            if let Some(page) = preview.and_then(|p| p.take(request.uri().path())) {
+                return responder.respond(page);
+            }
             tauri::async_runtime::spawn_blocking(move || {
                 responder.respond(match vault.filter(|_| ours) {
                     Some(v) => crate::files::serve(&v, &request, app_origin()),
@@ -1161,6 +1194,16 @@ mod tests {
         assert!(is_app_url(&url(app_origin())));
         for bad in ["http://vault.localhost/a.html", "vault://localhost/a.html", "https://example.com/", "null:"] {
             assert!(!is_app_url(&url(bad)), "{bad}");
+        }
+        for good in ["http://localhost:3000/", "https://127.0.0.1:8443/a?b#c"] {
+            assert!(is_local_site(&url(good)), "{good}");
+            assert!(cfg!(windows) || may_navigate(&url(good)), "{good}");
+        }
+        for bad in [
+            "http://localhost.example.com:3000/", "http://vault.localhost:1/", "http://ipc.localhost/create", "http://127.0.0.2/", "http://0.0.0.0/",
+            "http://[::1]/", "http://user:pass@localhost:3000/", "http://user@127.0.0.1:1/", "http://localhost:80@example.com/", "ws://localhost:1/", "file://localhost/x",
+        ] {
+            assert!(!is_local_site(&url(bad)), "{bad}");
         }
         assert!(is_web("https://x.dev/a"));
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "HTTPx://a", "calc", "vault://localhost/a"] {

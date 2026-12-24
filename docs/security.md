@@ -1,6 +1,7 @@
 # What can start a program
 
-Opening a file never runs it. Notes and HTML pages can't use the terminal, Run, Git or agents.
+Opening a file never runs it. Notes and HTML pages can't use the terminal, Run, Git, agents, code help
+or updates.
 
 ## Asking about a folder
 
@@ -23,6 +24,41 @@ A plain terminal tab is your own shell and doesn't ask: what you type there runs
   monitor and diff programs, but not clean filters (git-crypt, Git LFS). A commit or a switch is your
   click, and runs your hooks, filters and signing. In a partial clone, git downloads the
   files it needs.
+- **Code help:** your press of *Turn on code help* under a code file, each time the app starts. It runs
+  a language server you installed, for that one language, until you turn it off, close the folder or
+  leave no such file open for five minutes. Servers read the whole folder, and many run its build
+  scripts. A project can also choose the server itself: rustup's rust-analyzer is the one
+  `rust-toolchain.toml` names. Edits a server asks for are refused.
+- **Project scripts:** your click on one. Listing them only reads files.
+- **Ask Claude:** your first message. See below.
+
+## The preview
+
+It opens only addresses on this computer, when you ask; an address printed in the terminal is only
+offered. The page is sealed: it can't reach Orbis, open windows or downloads, or keep cookies or
+storage. Its scripts do run, and it can still use the network. HTML pages in your folder can't open such
+an address inside Orbis. A link in a PDF can ask for one, so the server gets a request, but the page is
+never shown. Some development servers refuse a sealed page; **Open in browser** is outside the seal.
+
+## Ask Claude
+
+Your messages, and what Claude reads to answer them, go to Anthropic, as with Claude Code in a
+terminal. That can be any file in the folder, hidden ones included, except the old
+versions Orbis keeps in `.orbis`.
+
+The panel gives Claude no way to run commands. Each change is shown first and written only when you
+accept it, unless you tick **Always accept in this folder**. The folder's own Claude settings and
+hooks are ignored. Yours still apply, but whatever they allow, Claude gets a no for files outside the
+folder.
+
+This isn't a locked box: Claude Code writes the file itself, and Orbis relies on it to ask. If it
+changes a file without asking, Orbis ends it and tells you, after the fact.
+
+## Updates
+
+Builds with a signing key ask GitHub for a newer version once a day, by default. To stop that: palette,
+*Check for updates automatically*. Nothing is installed without your click, and only a file signed
+with that key is accepted. [More](updates.md).
 
 ## Agents over MCP
 

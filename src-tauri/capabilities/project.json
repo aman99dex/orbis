@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "project",
+  "description": "The project's own scripts: reading their names, and the preview of a local site. See src/project.rs.",
+  "windows": ["main"],
+  "permissions": ["allow-project-scripts", "allow-preview-open"]
+}

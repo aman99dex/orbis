@@ -102,7 +102,8 @@ fn collect(batch: &mut Batch, e: &Event, root: &Path) {
         return;
     }
     let structural = matches!(e.kind, EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_)));
-    for p in &e.paths {
+    let built = |p: &Path| p.ancestors().take_while(|a| *a != root).any(orbis_vault::is_build);
+    for p in e.paths.iter().filter(|p| !built(p)) {
         if let Some(rel) = p.strip_prefix(root).ok().and_then(content_path) {
             *batch.paths.entry(rel).or_default() |= structural;
         }

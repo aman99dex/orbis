@@ -5,8 +5,10 @@
 //! asks `App::trusted` first, and the answer is kept with the app's settings, never in the folder.
 
 use std::ffi::{OsStr, OsString};
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
@@ -201,6 +203,62 @@ pub fn piped(name: &str, args: &[&str], folder: &Path) -> Result<Command> {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
     Ok(cmd)
+}
+
+/// A program and all it starts, to end it all at once. Dropping this ends nothing.
+#[cfg(windows)]
+pub struct Tree {
+    /// Following parents (`taskkill /T`) misses what outlives the shell that started it; a job doesn't.
+    job: Option<OwnedHandle>,
+    /// For when it can't be put in one: then it ends alone.
+    itself: OwnedHandle,
+}
+#[cfg(unix)]
+pub struct Tree(i32);
+
+impl Tree {
+    #[cfg(windows)]
+    pub fn start(cmd: &mut Command) -> std::io::Result<(Child, Self)> {
+        use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle};
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        let child = cmd.spawn()?;
+        let itself = child.as_handle().try_clone_to_owned()?;
+        // SAFETY: plain calls with handles that are open; a new job's is ours alone.
+        let job = unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            (!job.is_null()).then(|| {
+                AssignProcessToJobObject(job, child.as_raw_handle());
+                OwnedHandle::from_raw_handle(job)
+            })
+        };
+        Ok((child, Self { job, itself }))
+    }
+
+    #[cfg(unix)]
+    pub fn start(cmd: &mut Command) -> std::io::Result<(Child, Self)> {
+        std::os::unix::process::CommandExt::process_group(cmd, 0);
+        let child = cmd.spawn()?;
+        let group = child.id() as i32;
+        Ok((child, Self(group)))
+    }
+
+    /// At once and without a word. The `Child` still has to be waited for.
+    pub fn kill(&self) {
+        #[cfg(windows)]
+        // SAFETY: our own handles, open until drop.
+        unsafe {
+            use std::os::windows::io::AsRawHandle;
+            if let Some(job) = &self.job {
+                windows_sys::Win32::System::JobObjects::TerminateJobObject(job.as_raw_handle(), 1);
+            }
+            windows_sys::Win32::System::Threading::TerminateProcess(self.itself.as_raw_handle(), 1);
+        }
+        #[cfg(unix)]
+        // SAFETY: a signal to a process group; the worst outcome is "no such group".
+        unsafe {
+            libc::killpg(self.0, libc::SIGKILL)
+        };
+    }
 }
 
 /// Which of these programs are installed.

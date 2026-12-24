@@ -19,6 +19,13 @@
       ]
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true,
+      "endpoints": ["https://github.com/aman99dex/orbis/releases/latest/download/latest.json"]
+    }
+  },
   "bundle": {
     "active": true,
     "targets": [

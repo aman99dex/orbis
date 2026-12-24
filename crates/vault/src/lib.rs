@@ -130,7 +130,6 @@ impl Vault {
 
     /// Every visible folder, empty ones included.
     pub fn folders(&self) -> Result<Vec<String>> {
-        let visible = |e: &walkdir::DirEntry| e.depth() == 0 || !is_hidden(&e.file_name().to_string_lossy());
         let dirs = walkdir::WalkDir::new(&self.root).min_depth(1).sort_by_file_name().into_iter().filter_entry(visible).flatten();
         dirs.filter(|e| e.file_type().is_dir()).map(|e| self.rel(e.path())).collect()
     }
@@ -180,7 +179,6 @@ impl Vault {
     /// Calls `f` for every content file; hidden files and folders are skipped,
     /// and so are entries the OS won't let us stat.
     pub fn walk(&self, mut f: impl FnMut(String, fs::Metadata) -> Result<()>) -> Result<()> {
-        let visible = |e: &walkdir::DirEntry| e.depth() == 0 || !is_hidden(&e.file_name().to_string_lossy());
         for e in walkdir::WalkDir::new(&self.root).sort_by_file_name().into_iter().filter_entry(visible).flatten() {
             if e.file_type().is_file()
                 && let Ok(meta) = e.metadata()
@@ -702,6 +700,15 @@ pub fn is_text(rel: &str) -> bool {
 /// Names Orbis never lists: hidden ones, and folders a package manager or interpreter fills.
 pub fn is_hidden(name: &str) -> bool {
     name.starts_with('.') || matches!(name, "node_modules" | "__pycache__")
+}
+
+/// The folder Rust builds a project into: thousands of files nobody reads.
+pub fn is_build(p: &Path) -> bool {
+    p.file_name().is_some_and(|n| n == "target") && p.with_file_name("Cargo.toml").is_file()
+}
+
+fn visible(e: &walkdir::DirEntry) -> bool {
+    e.depth() == 0 || !(is_hidden(&e.file_name().to_string_lossy()) || is_build(e.path()))
 }
 
 /// PDFs, images (not SVG) and common binary formats.

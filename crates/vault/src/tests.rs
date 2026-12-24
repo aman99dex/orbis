@@ -144,13 +144,17 @@ fn walk_skips_hidden() {
     fs::write(v.root.join("notes/.hidden"), "x").unwrap();
     fs::create_dir_all(v.root.join("web/node_modules/x")).unwrap();
     fs::write(v.root.join("web/node_modules/x/a.js"), "x").unwrap();
+    v.write_raw("crab/target/debug/a.txt", b"x").unwrap();
+    v.write_raw("crab/Cargo.toml", b"").unwrap();
+    v.write_raw("plans/target/b.md", b"x").unwrap();
     let mut seen = vec![];
     v.walk(|r, _| {
         seen.push(r);
         Ok(())
     })
     .unwrap();
-    assert_eq!(seen, ["notes/a.md"]);
+    assert_eq!(seen, ["crab/Cargo.toml", "notes/a.md", "plans/target/b.md"]);
+    assert!(!v.folders().unwrap().contains(&"crab/target".to_string()));
 }
 
 #[test]

@@ -26,7 +26,7 @@ use tauri::{AppHandle, State};
 
 use crate::folders::Folder;
 use crate::gui::{App, Cmd, changed, lock, text};
-use crate::programs;
+use crate::programs::{self, Tree};
 
 /// Changed files shown at most, and the largest file compared.
 const MAX_FILES: usize = 2000;
@@ -108,57 +108,21 @@ fn git(folder: &Path, args: &[&str]) -> Result<Command> {
     Ok(cmd)
 }
 
-/// Everything a git has started (hooks, filters, a signer), to end it all at once.
-#[cfg(windows)]
-struct Tree(windows_sys::Win32::Foundation::HANDLE);
-
-#[cfg(windows)]
-impl Tree {
-    /// A job, because following parents misses what a hook starts: the shell in between is gone by then.
-    fn of(child: &Child) -> Self {
-        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
-        // SAFETY: plain calls; the handle of a child we hold is open. If they fail, `end` ends git alone.
-        unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            AssignProcessToJobObject(job, std::os::windows::io::AsRawHandle::as_raw_handle(child));
-            Self(job)
-        }
-    }
-    fn end(&self, child: &mut Child) {
-        // SAFETY: our own handle, open until drop.
-        unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
-        let _ = child.kill();
-    }
-}
-
-#[cfg(windows)]
-impl Drop for Tree {
-    fn drop(&mut self) {
-        // SAFETY: closed once. What is still in the job goes on.
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
-    }
-}
-
-#[cfg(unix)]
-struct Tree;
-
-#[cfg(unix)]
-impl Tree {
-    fn of(_: &Child) -> Self {
-        Self
-    }
-    fn end(&self, child: &mut Child) {
-        // SAFETY: signals to the group `until` made, whose leader isn't waited for yet.
-        let tell = |child: &Child, signal| unsafe { libc::killpg(child.id() as i32, signal) };
-        tell(child, libc::SIGTERM); // git takes its lock files away on this one
+/// Ends git and all it has started (hooks, filters, a signer).
+fn end(tree: &Tree, child: &mut Child) {
+    #[cfg(unix)]
+    {
+        // SAFETY: a signal to the group of a leader that isn't waited for yet.
+        unsafe { libc::killpg(child.id() as i32, libc::SIGTERM) }; // git takes its lock files away on this one
         for _ in 0..100 {
             if !matches!(child.try_wait(), Ok(None)) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        tell(child, libc::SIGKILL);
     }
+    tree.kill();
+    let _ = child.kill();
 }
 
 /// Reads a pipe in the background: what came so far, and a word at each piece.
@@ -184,10 +148,7 @@ fn run(cmd: Command, input: &str) -> Result<Output> {
 /// Runs git to its end, or until `stop` is set, which ends all it has started.
 fn until(mut cmd: Command, input: &str, stop: &AtomicBool) -> Result<Output> {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    let mut child = cmd.spawn().context("git didn't start")?;
-    let tree = Tree::of(&child);
+    let (mut child, tree) = Tree::start(&mut cmd).context("git didn't start")?;
     let (to, input) = (child.stdin.take(), input.to_string());
     std::thread::spawn(move || {
         if let Some(mut to) = to {
@@ -201,7 +162,7 @@ fn until(mut cmd: Command, input: &str, stop: &AtomicBool) -> Result<Output> {
             break s;
         }
         if stop.load(Relaxed) {
-            tree.end(&mut child);
+            end(&tree, &mut child);
             break child.wait()?;
         }
         std::thread::sleep(Duration::from_millis(nap));
