@@ -7,6 +7,7 @@ mod files;
 mod folders;
 mod git;
 mod gui;
+mod lsp;
 mod programs;
 mod run;
 mod project;

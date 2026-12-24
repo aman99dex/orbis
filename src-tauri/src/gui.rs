@@ -682,6 +682,7 @@ fn open_folder(handle: AppHandle, window: WebviewWindow, app: State<App>, path: 
         sync_behind(&handle, next);
     }
     handle.state::<terminal::Terminals>().close_all(); // the page starts over, and so does its panel
+    handle.state::<crate::lsp::Servers>().close_all();
     if let Err(e) = folders::remember(&app.recents, &dir) {
         eprintln!("orbis: {e:#}");
     }
@@ -1018,6 +1019,7 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
         eprintln!("orbis: {e:#}");
     }
     handle.manage(terminal::Terminals::default());
+    handle.manage(crate::lsp::Servers::default());
     handle.manage(App { current: RwLock::new(folder.clone()), mem: Memory::from_env(), recents });
 
     let window = WebviewWindowBuilder::new(handle, "main", WebviewUrl::App("index.html".into()))
@@ -1042,6 +1044,7 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
         if matches!(e, tauri::WindowEvent::Destroyed) {
             capture::capture_close(others.clone());
             others.state::<terminal::Terminals>().close_all();
+            others.state::<crate::lsp::Servers>().close_all();
             if let Some(p) = others.get_webview_window("presenter") {
                 let _ = p.destroy();
             }
@@ -1068,6 +1071,9 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
 
         // git (git.rs)
         crate::git::git_here, crate::git::git_state, crate::git::git_compare, crate::git::git_commit, crate::git::git_switch, crate::git::git_init, crate::git::git_stop,
+
+        // code help (lsp.rs)
+        crate::lsp::lsp_start, crate::lsp::lsp_send, crate::lsp::lsp_stop,
 
         // updates (update.rs)
         crate::update::update_offered, crate::update::update_check, crate::update::update_download, crate::update::update_others, crate::update::update_install,

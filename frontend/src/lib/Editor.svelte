@@ -43,11 +43,12 @@
   import { follow, type Follow } from './follow'
   import { fixRefs, headings, render, stripFrontmatter, type Heading } from './md'
   import { bodyOffset, keepEndings } from './changes'
+  import type { State as HelpState, codeHelp as helpFor } from './lsp'
 
-  let { doc, onsaved, onerror, onchange, links, split = false }: {
+  let { doc, onsaved, onerror, onchange, links, split = false, ondefinition }: {
     doc: api.Doc; onsaved: (path: string, content: string, revision: string) => void; onerror: (e: string) => void
     onchange?: (write: () => Promise<unknown>) => Promise<unknown>
-    links: Follow; split?: boolean
+    links: Follow; split?: boolean; ondefinition?: (path: string, line: number, column: number) => boolean
   } = $props()
 
   // Keep and Undo rewrite the file: typed text goes to disk first, then the editor catches up.
@@ -77,6 +78,8 @@
   const isNote = /\.(md|markdown)$/i.test(path)
   const code = isCode(path)
   let place = $state('') // line and column, in code
+  let help: ReturnType<typeof helpFor> = null // a language server's, once asked for
+  let helping = $state.raw<{ state: HelpState; server: string } | null>(null)
   let counts = $state.raw({ words: 0, chars: 0, picked: false })
   let counting: ReturnType<typeof setTimeout>
   let outline = $state.raw<Heading[]>([])
@@ -147,12 +150,15 @@
     else follow(path, href, links)
   }
 
-  /** Puts the cursor on a line of the file (0-based) and scrolls to it. */
-  export function goto(line: number) {
+  /** Puts the cursor on a line of the file (0-based), at its end or a column, and scrolls to it. */
+  export function goto(line: number, column = Infinity) {
     const at = view.state.doc.line(Math.min(view.state.doc.lines, line + 1))
-    view.dispatch({ selection: { anchor: at.to }, effects: EditorView.scrollIntoView(at.from, { y: 'center' }) })
+    view.dispatch({ selection: { anchor: Math.min(at.to, at.from + column) }, effects: EditorView.scrollIntoView(at.from, { y: 'center' }) })
     view.focus()
   }
+
+  /** For the command palette: null where there is no code help. */
+  export const codeHelp = () => helping && { on: helping.state !== 'off', toggle: () => help?.toggle() }
 
   /** Links images that are now in the folder at the cursor. */
   export function addImages(paths: string[]) { linkImages(view, path, paths) }
@@ -177,6 +183,7 @@
       base = content
       status = dirty() ? 'unsaved' : 'saved'
       onsaved(path, content, revision)
+      help?.saved()
       return true
     } catch (e) {
       status = 'unsaved'
@@ -314,7 +321,7 @@
           noteView, live(path, links), drawnBlocks(path), completions, alignOnLeave, inserting(path, onerror),
         ] : /\.(html?|svg)$/.test(p) ? htmlLanguage() : [],
         EditorView.domEventObservers({ scroll: () => follower() }),
-        keymap.of([{ key: 'Mod-s', run: () => { flush(); return true } }]),
+        keymap.of([{ key: 'Mod-s', run: () => { flush().then((ok) => { if (ok) help?.check() }); return true } }]),
         EditorView.updateListener.of((u) => {
           if (code) { if (u.docChanged || u.selectionSet) where() } else
           if (u.docChanged) { clearTimeout(later); later = setTimeout(summarise, 300) }
@@ -346,12 +353,15 @@
     if (code) {
       where()
       language(path).then((l) => { if (view.dom.isConnected) view.dispatch({ effects: colours.reconfigure(l) }) }).catch((e) => console.warn(path, e))
+      import('./lsp').then((lsp) => {
+        if (view.dom.isConnected) help = lsp.codeHelp(view, path, { onstate: (state, server) => (helping = { state, server }), onerror, open: (p, line, column) => !!ondefinition?.(p, line, column) })
+      })
     }
     if (md) view.dispatch({ selection: { anchor: startOfText(view.state) } })
     view.focus()
     summarise()
     // App flushes before it switches away, so nothing is left to save here.
-    return () => { clearTimeout(timer); clearTimeout(later); clearTimeout(counting); view.destroy() }
+    return () => { clearTimeout(timer); clearTimeout(later); clearTimeout(counting); help?.close(); view.destroy() }
   })
 </script>
 
@@ -374,7 +384,8 @@
     {/if}
     <Outline items={outline} onjump={jump} />
   </div>
-  <div class="status">{#if code}<span class="words">{languageName(path)}</span><span class="more">{place}</span>{:else}<span class="words">{many(counts.words, 'word')}</span><span class="more">{many(counts.chars, 'character')}{counts.picked ? ' selected' : counts.words ? ` · ${Math.ceil(counts.words / 230)} min read` : ''}</span>{/if}<span aria-live="polite">{status === 'saved' ? 'Saved' : status === 'saving' ? 'Saving…' : 'Unsaved'}</span></div>
+  <div class="status">{#if code}<span class="words">{languageName(path)}</span><span class="more">{place}</span>{#if helping}<button class="help" aria-pressed={helping.state === 'on'} onclick={() => help?.toggle()}
+      title={helping.state === 'on' ? `From ${helping.server}. Press to turn it off.` : helping.state === 'off' ? 'Suggests names and underlines mistakes as you type. Uses a free helper program on this computer.' : 'Press to stop'}>{helping.state === 'on' ? 'Code help: on' : helping.state === 'off' ? 'Turn on code help' : 'Starting code help…'}</button><span class="sr" role="status">Code help is {helping.state}</span>{/if}{:else}<span class="words">{many(counts.words, 'word')}</span><span class="more">{many(counts.chars, 'character')}{counts.picked ? ' selected' : counts.words ? ` · ${Math.ceil(counts.words / 230)} min read` : ''}</span>{/if}<span aria-live="polite">{status === 'saved' ? 'Saved' : status === 'saving' ? 'Saving…' : 'Unsaved'}</span></div>
 </div>
 
 <style>
@@ -383,8 +394,10 @@
   .panes.split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .host { min-height: 0; }
   .preview { overflow: auto; border-left: 1px solid var(--line); position: relative; }
-  .words, .more { margin-right: 10px; }
+  .words, .more, .help { margin-right: 10px; }
+  .help { padding: 0 4px; border-radius: 6px; font-weight: inherit; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
   @media (max-width: 900px) { .more { display: none; } }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; background: var(--sheet-2); border-bottom: 1px solid var(--line); font-weight: 600; }
   .conflict span { flex: 1; min-width: 20ch; }
   .conflict button { border: 1.5px solid var(--line); background: var(--sheet); }

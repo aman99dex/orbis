@@ -21,6 +21,7 @@
       [`${m} D`, 'Select the next match'], [`${m} Z`, 'Undo'], [os === 'mac' ? '⌘ Shift Z' : 'Ctrl Y', 'Redo'], [`${m} Shift V`, 'Paste as plain text'],
       ['Alt ↑ ↓', 'Move the line'], [os === 'mac' ? '⌘ Alt [  /  ]' : 'Ctrl Shift [  /  ]', 'Fold or unfold the section'], ['Tab', 'Next table cell'], ['/', 'Insert menu'], ['[[', 'Link a note'], [`${m} click`, 'Follow a link'],
     ]],
+    ['Code, with code help on', [[`F12  /  ${m} click`, 'Go to where a name is defined'], ['F8', 'Next mistake']]],
     ['Terminal', [
       ...(os === 'mac' ? [['⌘ C  /  ⌘ V', 'Copy and paste']] : os === 'windows' ? [['Ctrl C', 'Copy what is selected; otherwise stop the program'], ['Ctrl V', 'Paste']] : [['Ctrl Shift C  /  V', 'Copy and paste']]) as [string, string][],
       [os === 'mac' ? '⌘ F' : 'Ctrl Shift F', 'Find in the output'], [`${m} click`, 'Open a file or link that was printed'],

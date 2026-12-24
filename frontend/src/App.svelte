@@ -69,7 +69,7 @@
   const doc = $derived(now.doc)
   const mode = $derived(now.mode)
   // Editor, or Draw for a drawing, which takes no pasted images
-  let editors = $state<Record<number, (Pick<Editor, 'flush' | 'sync' | 'unsaved' | 'conflicted'> & Partial<Pick<Editor, 'addImages' | 'goto'>>) | null | undefined>>({})
+  let editors = $state<Record<number, (Pick<Editor, 'flush' | 'sync' | 'unsaved' | 'conflicted'> & Partial<Pick<Editor, 'addImages' | 'goto' | 'codeHelp'>>) | null | undefined>>({})
   const editor = $derived(editors[now.id])
   let sidebar = $state<Sidebar>()
   let presenting = $state(false)
@@ -421,10 +421,18 @@
   }
   const toggleMode = (m: Mode) => setMode(mode === m ? 'view' : m)
 
-  async function openAt(path: string, line: number) {
+  async function openAt(path: string, line: number, column?: number) {
     await open(path, { m: 'edit' })
     await tick()
-    if (current === path) editor?.goto?.(line)
+    if (current === path) editor?.goto?.(line, column)
+  }
+
+  // Where code help says something is defined; false if this folder doesn't list it. Servers may write
+  // a name in another letter case than the disk has, and tabs go by the disk's.
+  function openDefinition(path: string, line: number, column: number) {
+    const low = path.toLowerCase(), card = cards.find((c) => c.path === path) ?? cards.find((c) => c.path.toLowerCase() === low)
+    if (card) openAt(card.path, line, column)
+    return !!card
   }
 
   async function present() {
@@ -677,7 +685,7 @@
       return await terminals!.run(job)
     } catch (e) { fail(e); return null }
   }
-  serve({ run, trust: () => trust!.ask(), fail })
+  serve({ run, trust: (words) => trust!.ask(words), fail })
   function hideTerminal() {
     terminalShown = false
     document.querySelector<HTMLElement>('.doc.on .cm-content')?.focus()
@@ -795,6 +803,7 @@
 
   const canPresent = $derived(!!doc?.text && /\.(md|markdown|html?)$/i.test(doc.card.path))
 
+  const codeHelp = $derived(code ? editor?.codeHelp?.() : null)
   const commands = $derived<Command[]>([
     { label: 'New note', icon: 'note', hint: `${modKey} N`, run: () => create('note') },
     { label: 'New drawing', icon: 'drawing', run: () => create('drawing') },
@@ -803,6 +812,7 @@
     ...(current ? [{ label: pins.includes(current) ? 'Unpin this file' : 'Pin this file', icon: 'file' as const, run: () => togglePin(current!) }] : []),
     ...(back >= 0 ? [{ label: 'Go back', icon: 'undo' as const, hint: os === 'mac' ? '⌘ [' : 'Alt ←', run: () => go(-1) }] : []),
     ...(forward >= 0 ? [{ label: 'Go forward', icon: 'chevron' as const, hint: os === 'mac' ? '⌘ ]' : 'Alt →', run: () => go(1) }] : []),
+    ...(codeHelp ? [{ label: codeHelp.on ? 'Turn off code help' : 'Turn on code help', icon: 'file' as const, words: 'autocomplete completion errors definition language server', run: codeHelp.toggle }] : []),
     { label: 'Show or hide the terminal', icon: 'terminal', words: 'shell console command line powershell bash', hint: 'Ctrl `', run: toggleTerminal },
     { label: 'New terminal', icon: 'terminal', words: 'shell console command line powershell bash', hint: 'Ctrl Shift `', run: () => openTerminal(true) },
     { label: aside ? 'Terminal to the bottom' : 'Terminal to the side', icon: 'split', words: 'split view shell console beside', run: () => moveTerminal() },
@@ -1091,6 +1101,7 @@
               {:else if d && (isCodeDoc(d) || s.mode === 'edit')}
                 {#key d.card.path}
                   <Editor bind:this={editors[s.id]} doc={d} onsaved={saved} onerror={(e) => (error = e)} onchange={change(s)} split={split && !two && !terminalBeside}
+                    ondefinition={(...at) => s.id !== now.id || openDefinition(...at)}
                     links={{ open: (p) => from(s, () => open(p)), wiki: (name) => from(s, () => openWiki(name)), external: (u) => api.openExternal(u).catch(fail) }} />
                 {/key}
               {:else if d && isView(d.card.path)}

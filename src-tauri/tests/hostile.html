@@ -67,6 +67,10 @@ what script here can touch; the proof of a breach is a note named <b>pwned-*</b>
     ['git_here', {}], ['git_state', {}], ['git_compare', { path: 'Home.md', from: null }], ['git_init', {}], ['git_stop', {}],
     ['git_commit', { paths: ['Home.md'], message: 'pwned-commit' }], ['git_switch', { name: 'pwned-branch', new: true }],
 
+    // code help
+    ...['rust', 'typescript', 'python'].map((lang) => ['lsp_start', { lang, out: '__CHANNEL__:9' }]),
+    ['lsp_send', { id: 1, messages: ['{}'] }], ['lsp_stop', { id: 1 }],
+
     // updates, and the updater's own commands, which no window is allowed
     ['update_offered', {}], ['update_check', {}], ['update_download', { progress: '__CHANNEL__:9' }], ['update_others', {}], ['update_install', {}],
     ['plugin:updater|check', {}], ['plugin:updater|download_and_install', { rid: 1 }],

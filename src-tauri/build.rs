@@ -20,6 +20,9 @@ const COMMANDS: &[&str] = &[
     // git (git.rs, capabilities/git.json)
     "git_here", "git_state", "git_compare", "git_commit", "git_switch", "git_init", "git_stop",
 
+    // code help (lsp.rs, capabilities/lsp.json)
+    "lsp_start", "lsp_send", "lsp_stop",
+
     // updates (update.rs, capabilities/update.json)
     "update_offered", "update_check", "update_download", "update_others", "update_install",
 

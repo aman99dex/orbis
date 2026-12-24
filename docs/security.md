@@ -1,6 +1,6 @@
 # What can start a program
 
-Opening a file never runs it. Notes and HTML pages can't use the terminal, Run, Git or agents.
+Opening a file never runs it. Notes and HTML pages can't use the terminal, Run, Git, code help or agents.
 
 ## Asking about a folder
 
@@ -23,6 +23,11 @@ A plain terminal tab is your own shell and doesn't ask: what you type there runs
   monitor and diff programs, but not clean filters (git-crypt, Git LFS). A commit or a switch is your
   click, and runs your hooks, filters and signing. In a partial clone, git downloads the
   files it needs.
+- **Code help:** your press of *Turn on code help* under a code file, each time the app starts. It runs
+  a language server you installed, for that one language, until you turn it off, close the folder or
+  leave no such file open for five minutes. Servers read the whole folder, and many run its build
+  scripts. A project can also choose the server itself: rustup's rust-analyzer is the one
+  `rust-toolchain.toml` names. Edits a server asks for are refused.
 
 ## Agents over MCP
 
