@@ -31,7 +31,7 @@
     if (a.kind === 'big' || b.kind === 'big') return `This file is too big to compare here. ${sizes}`
     if (!a.text && !b.text) return 'The file is empty.'
     if (a.text === b.text) return file.kind === 'renamed' ? 'Only the name changed.' : 'The text is the same.'
-    if (!parts.some((p) => p.rows.some((r) => !r.same))) return 'Only the line endings changed.'
+    if (!differs) return 'Only the line endings changed.'
     return a.kind === 'odd' || b.kind === 'odd' ? 'This file isn’t UTF-8 text, so some characters show as �.' : ''
   })
   const all = $derived.by(() => {
@@ -39,6 +39,7 @@
     const a = lines(cur.old.text), b = lines(cur.new.text)
     return rows(a, b, diffLines(a, b))
   })
+  const differs = $derived(all.some((r) => !r.same))
   const parts = $derived(fold(all.slice(0, MOST)))
   const hidden = $derived(file.path.split('/').some((p) => p.startsWith('.') || p === 'node_modules' || p === '__pycache__'))
 </script>
@@ -52,10 +53,11 @@
   {#if file.why}<p>{file.why}.</p>{/if}
   {#if error}<p class="bad" role="alert">{error}</p>{/if}
   {#if note}<p>{note}</p>{/if}
-  {#if all.length}
+  {#if differs}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (so that the keyboard can scroll it) -->
     <div class="scroll" tabindex="0" role="region" aria-label="Before and now, side by side">
       <table>
+        <colgroup><col class="num" /><col /><col class="num" /><col /></colgroup>
         <thead><tr><th colspan="2">{file.kind === 'new' ? 'Not in Git yet' : 'Last commit'}</th><th colspan="2">{file.kind === 'removed' ? 'Removed' : 'Now'}</th></tr></thead>
         {#each parts as p, i (i)}
           <tbody>
@@ -89,9 +91,9 @@
   .scroll p { padding: 0 10px; }
   table { width: 100%; table-layout: fixed; border-collapse: collapse; font: 13px/1.55 var(--mono); }
   thead th { position: sticky; top: 0; z-index: 1; padding: 4px 10px; background: var(--sheet-2); color: var(--ink-2); font: 700 14px/1.4 var(--ui); text-align: left; }
-  th:nth-child(1), th:nth-child(2) { width: 50%; }
+  .num { width: 44px; }
   td { padding: 0 8px; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
-  .n { width: 44px; padding: 0 4px; color: var(--ink-3); text-align: right; user-select: none; white-space: nowrap; overflow-wrap: normal; }
+  .n { padding: 0 4px; color: var(--ink-3); text-align: right; user-select: none; white-space: nowrap; overflow-wrap: normal; }
   td:nth-child(3) { border-left: 1.5px solid var(--line); }
   .none { background: var(--sheet-2); }
   /* The sign is there for those who don't see the colours apart. */

@@ -101,6 +101,7 @@
   }
   async function choose(path: string) {
     chosen = path
+    error = notice = ''
     await tick()
     if (narrow) pane?.querySelector<HTMLElement>('.diff button')?.focus()
   }
@@ -163,7 +164,7 @@
           <button type="button" onclick={() => (naming = false)}>Cancel</button>
         </form>
       {/if}
-      <button class="line again" onclick={load}>Refresh</button>
+      <button class="line again" onclick={() => { error = notice = ''; load() }}>Refresh</button>
     </div>
 
     {#if repo.busy}
@@ -192,7 +193,7 @@
                   <button data-path={f.path} aria-current={shown === f} title={f.path} onclick={() => choose(f.path)}>
                     <span class={['file', { gone: f.kind === 'removed' }]}>{base(f.path)}</span><small>{f.why?.includes('conflict') ? 'conflict' : KINDS[f.kind]}</small>
                     {#if folder(f.path)}<small class="in">{folder(f.path)}</small>{/if}
-                    {#if f.staged === 'part' && !f.why}<small class="in">Partly staged. All of it is committed.</small>{/if}
+                    {#if f.staged === 'part' && !f.why}<small class="in">Partly staged. All of it will be committed.</small>{/if}
                   </button>
                 </li>
               {/each}

@@ -325,6 +325,7 @@
     <button onclick={() => onpane('find')} title="Find in all notes ({modKey}+Shift+F)"><Icon name="search" />Find</button>
     <button onclick={() => onpane('tags')}><Icon name="tag" />Tags</button>
     <button onclick={() => onpane('tasks')}><Icon name="task" />Tasks</button>
+    {#if $inGit}<button class="git" aria-label="Git changes" title="Git changes" onclick={() => onpane('git')}><Icon name="git" /></button>{/if}
   </div>
 
   <div class="tree" class:droproot={drag?.over === ''} role="tree" tabindex="0" aria-label="Files and folders" aria-activedescendant={sel ? uid(sel) : undefined}
@@ -368,7 +369,6 @@
       <Icon name="folder" /><span>{info?.name ?? 'Orbis'}<small>{info?.root ?? ''}</small></span><Icon name="updown" />
     </button>
     <button class="shell" aria-label="Terminal" title="Terminal (Ctrl `)" onclick={onterminal}><Icon name="terminal" /></button>
-    {#if $inGit}<button class="shell" aria-label="Git changes" title="Git changes" onclick={() => onpane('git')}><Icon name="git" /></button>{/if}
     <button class="gear" aria-label="Settings" aria-haspopup="menu" aria-expanded={open === 'settings'} title="Settings" onclick={() => show('settings')}><Icon name="settings" /></button>
   </div>
   {#if open === 'dir'}
@@ -465,6 +465,9 @@
   @media (max-width: 900px) { .find .wide { display: none; } .find .slim { display: inline; } }
   .panes { display: flex; flex: none; gap: 4px; margin-bottom: 8px; }
   .panes button { display: flex; flex: 1; align-items: center; justify-content: center; gap: 5px; padding: 4px; font-size: 14.5px; color: var(--ink-2); }
+  .panes .git { flex: none; width: 30px; }
+  .panes:has(.git) { gap: 0; }
+  @media (max-width: 900px) { .panes:has(.git) button:not(.git) :global(.i) { display: none; } }
   .panes button:hover { background: var(--chrome-3); color: var(--ink); }
   .tree { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; scrollbar-width: thin; overflow-anchor: none; }
   .tree:focus-visible { outline-offset: -2px; border-radius: 8px; }
