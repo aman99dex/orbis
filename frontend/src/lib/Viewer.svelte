@@ -11,6 +11,8 @@
   import { bodyOffset, frontmatterLength, slug, toggleTask } from './changes'
   import { blockButtons } from './run.svelte'
   import { blockEnding, keepOutput, type Block } from './runPlan'
+  import { hideComments } from './obsidian'
+  import { markUnseen } from './enhance'
   import Changes from './Changes.svelte'
 
   let { doc, epoch = 0, onopen, onwiki, onexternal, onchange }: {
@@ -103,7 +105,7 @@
     let done = false
     await onchange!(async () => {
       const d = await api.openDoc(path)
-      const next = keepOutput(d.content, frontmatterLength(d.content), b, output)
+      const next = keepOutput(d.content, frontmatterLength(d.content), b, output, hideComments)
       if (next === null) throw 'The code block has changed since it ran. Run it again.'
       await api.saveContent(path, next, d.revision)
       done = true
@@ -164,7 +166,7 @@
 {:else if kind === 'text'}
   <div bind:this={root}>
     <Changes {doc} {onchange} />
-    <pre class="text">{doc.content}</pre>
+    <pre class="text" {@attach (el) => { el.textContent = doc.content.replace(/^\uFEFF/, ''); markUnseen(el, /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g) }}></pre>
   </div>
 {:else}
   <div class="column" bind:this={root}>

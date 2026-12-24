@@ -1,6 +1,7 @@
 // Asserts for running code (frontend/src/lib/runPlan.ts).
 import assert from 'node:assert/strict'
-import { blockEnding, cargoArgs, endingOf, fences, fill, keepOutput, kindOf, words } from '../../frontend/src/lib/runPlan.ts'
+import { blockEnding, cargoArgs, endingOf, fences, fill, keepOutput, kindOf, misread, words } from '../../frontend/src/lib/runPlan.ts'
+import { hideComments } from '../../frontend/src/lib/obsidian.ts'
 
 assert.deepEqual(words('uv run {file}'), ['uv', 'run', '{file}'])
 assert.deepEqual(words(`  "my tool" --x='a b' C:\\bin\\x ""  `), ['my tool', '--x=a b', 'C:\\bin\\x', ''])
@@ -27,6 +28,26 @@ const front = '---\r\ntitle: T\r\n---\r\n```js\r\n1\r\n```'
 assert.equal(keepOutput(front, front.indexOf('```'), { lang: 'js', code: '1\n', nth: 0 }, 'a\r\nb  '), front + '\r\n```output\r\na\r\nb\r\n```\r\n')
 assert.equal(keepOutput('\uFEFF```js\n1\n```\n', 0, { lang: 'js', code: '1\n', nth: 0 }, 'o'), '\uFEFF```js\n1\n```\n```output\no\n```\n')
 assert.equal(keepOutput('```js\n1\n```\n', 0, { lang: 'js', code: '1\n', nth: 0 }, '\n  \n  a\n\n'), '```js\n1\n```\n```output\n  a\n```\n')
+// PowerShell: a scripts-allowed-if-local policy (not Bypass), pwsh first, and 5.1 never reads what it would misread.
+assert.deepEqual(kindOf('ps1').tries, ['pwsh -ExecutionPolicy RemoteSigned -File {file}', 'powershell -ExecutionPolicy RemoteSigned -File {file}'])
+assert.equal(misread('powershell', 'Write-Output "a \u2014"'), true)
+assert.equal(misread('PowerShell.exe', 'caf\u00e9'), true)
+assert.equal(misread('powershell', '\uFEFFWrite-Output "a \u2014"'), false)
+assert.equal(misread('powershell', 'Write-Output 1'), false)
+assert.equal(misread('pwsh', '\u2014'), false)
+// An example or a second program is run by name.
+assert.deepEqual(cargoArgs('examples/x.rs', ['Cargo.toml']), ['--example', 'x'])
+assert.deepEqual(cargoArgs('a/src/bin/y/main.rs', ['a/Cargo.toml']), ['--manifest-path', './a/Cargo.toml', '--bin', 'y'])
+assert.deepEqual(cargoArgs('src/bin/y/util.rs', ['Cargo.toml']), [])
+assert.deepEqual(cargoArgs('examples/x.rs', ['examples/Cargo.toml']), ['--manifest-path', './examples/Cargo.toml'])
+// A lone \r ends a line, as it does for markdown-it.
+assert.equal(keepOutput('a\rb\r```js\n1\n```\ntail\n', 0, { lang: 'js', code: '1\n', nth: 0 }, 'o'), 'a\rb\r```js\n1\n```\n```output\no\n```\ntail\n')
+assert.equal(keepOutput('```js\r1\r```\r', 0, { lang: 'js', code: '1\n', nth: 0 }, 'o'), '```js\r1\r```\r```output\no\n```\n')
+// Never into a comment the page hides.
+for (const [open, shut] of [['%%', '%%'], ['<!--', '-->']]) {
+  const hidden = `${open}\n\`\`\`js\n1\n\`\`\`\n${shut}\n\n\`\`\`js\n1\n\`\`\`\n`
+  assert.equal(keepOutput(hidden, 0, { lang: 'js', code: '1\n', nth: 0 }, 'o', hideComments), hidden + '```output\no\n```\n', open)
+}
 // Never closed: nothing is written.
 assert.equal(keepOutput('```js\n1\n', 0, { lang: 'js', code: '1\n', nth: 0 }, 'o'), null)
 // In a list and a quote the output keeps their depth; tildes work too.

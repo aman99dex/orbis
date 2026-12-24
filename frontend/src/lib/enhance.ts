@@ -9,11 +9,35 @@ const once = (e: Element, job: () => Promise<void>) => runs.get(e) ?? (runs.set(
 export function enhance(el: HTMLElement): Promise<void> {
   const jobs: Promise<void>[] = []
   for (const m of el.querySelectorAll<HTMLElement>('.math')) jobs.push(once(m, () => maths(m)))
-  for (const c of el.querySelectorAll<HTMLElement>('pre > code[class^="language-"]')) {
-    const lang = c.className.slice(9).split(/\s/)[0]
-    jobs.push(once(c, () => (lang === 'mermaid' ? diagram(c) : colour(c, lang))))
+  for (const c of el.querySelectorAll<HTMLElement>('pre > code')) {
+    const lang = c.className.startsWith('language-') ? c.className.slice(9).split(/\s/)[0] : ''
+    jobs.push(once(c, async () => {
+      markUnseen(c) // at once: colouring waits for its language to load, and draws the text anew
+      if (lang === 'mermaid') await diagram(c)
+      else if (lang) await colour(c, lang).finally(() => markUnseen(c))
+    }))
   }
   return Promise.all(jobs).then(() => {})
+}
+
+const UNSEEN = /[\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g
+
+/** Characters that hide, or turn the text around, are shown by number, so code reads as it runs. The
+ *  character stays in the page, out of sight, so Run and Copy still get the text as it is. */
+export function markUnseen(el: HTMLElement, chars = UNSEEN) {
+  const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), texts: Text[] = []
+  while (walk.nextNode()) if (!walk.currentNode.parentElement!.closest('.unseen')) texts.push(walk.currentNode as Text)
+  for (const t of texts) {
+    for (const m of [...t.data.matchAll(chars)].reverse()) {
+      const char = t.splitText(m.index)
+      char.splitText(1)
+      const mark = document.createElement('span')
+      mark.className = 'unseen'
+      mark.dataset.u = `U+${m[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`
+      char.replaceWith(mark)
+      mark.appendChild(Object.assign(document.createElement('span'), { hidden: true })).append(char)
+    }
+  }
 }
 
 export async function maths(el: HTMLElement) {

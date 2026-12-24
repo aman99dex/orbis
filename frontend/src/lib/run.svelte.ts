@@ -5,7 +5,7 @@ import * as api from './api'
 import type { Command } from './Palette.svelte'
 import RunDialog from './RunDialog.svelte'
 import { run, typed, type Ended } from './jobs'
-import { blockEnding, cargoArgs, endingOf, fill, kindOf, words, type Block } from './runPlan'
+import { blockEnding, cargoArgs, endingOf, fill, kindOf, misread, words, type Block } from './runPlan'
 
 /** Whether an open file gets a Run button. */
 export const runnable = (doc: api.Doc | null): doc is api.Doc => !!doc?.text && !!kindOf(endingOf(doc.card.path))
@@ -50,6 +50,12 @@ async function start(ending: string, file: string | (() => Promise<string>), tit
       const looked = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]
       if (mine.length) say(`${names[0]} isn’t installed`, `This folder runs .${ending} files with “${typed(mine)}”, and ${names[0]} wasn’t found on this computer.`, ending)
       else say(`${kind.name} isn’t installed`, `Running .${ending} files needs ${kind.name}. Orbis looked for ${looked} on this computer and found none.`, ending)
+      return null
+    }
+    // A block's file is written with the mark; the person's own file is left as it is.
+    // ponytail: reads the saved file, so text typed within the autosave delay isn't looked at
+    if (typeof file === 'string' && misread(found[0], (await api.openDoc(path)).content)) {
+      say('PowerShell would misread this file', `${nameOf(path)} has characters such as dashes or accents and no byte-order mark, so Windows PowerShell could run something other than what you see. Save it as “UTF-8 with BOM”, or install PowerShell 7 (pwsh).`, ending)
       return null
     }
     // A block's file is written first, so the trust question can show the whole command.

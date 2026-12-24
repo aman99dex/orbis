@@ -75,7 +75,23 @@ fn shell_path() -> Option<OsString> {
 /// The program called `name`, by its whole path. `folder` is the open one: a program lying in it
 /// never stands in for the person's own.
 pub fn find(name: &str, folder: &Path) -> Option<PathBuf> {
+    // On Windows, Git's own bash comes before whatever else is called that.
+    #[cfg(windows)]
+    if name == "bash" {
+        let beside = find_in(search_path(), "git", folder).and_then(|git| Some(git.parent()?.parent()?.join(r"bin\bash.exe")));
+        if let Some(bash) = in_git(r"bin\bash.exe").chain(beside).find(|p| runnable(p)) {
+            return Some(bash);
+        }
+    }
     find_in(search_path(), name, folder)
+}
+
+/// `exe` inside Git for Windows, in the places its installer uses.
+#[cfg(windows)]
+pub fn in_git(exe: &str) -> impl Iterator<Item = PathBuf> + '_ {
+    [("ProgramFiles", "Git"), ("LOCALAPPDATA", r"Programs\Git")]
+        .into_iter()
+        .filter_map(move |(var, git)| Some(PathBuf::from(std::env::var_os(var)?).join(git).join(exe)))
 }
 
 fn find_in(path: &OsStr, name: &str, folder: &Path) -> Option<PathBuf> {
@@ -104,6 +120,11 @@ fn runnable(p: &Path) -> bool {
 /// Without Python, Windows has a python.exe that only offers the Store. A real one from there has its folder beside it.
 #[cfg(windows)]
 fn is_placeholder(p: &Path) -> bool {
+    // Windows' own bash.exe only starts Linux (WSL), which can't read a Windows path.
+    let lower = p.to_string_lossy().to_lowercase();
+    if lower.ends_with(r"\system32\bash.exe") || lower.ends_with(r"\windowsapps\bash.exe") {
+        return true;
+    }
     let starts = |n: &OsStr, with: &str| n.to_string_lossy().to_lowercase().starts_with(with);
     let Some(dir) = p.parent().filter(|d| d.ends_with(r"Microsoft\WindowsApps")) else { return false };
     p.file_name().is_some_and(|n| starts(n, "python"))
@@ -216,6 +237,17 @@ mod tests {
         #[cfg(unix)]
         std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         p
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wsls_bash_is_not_bash() {
+        let tmp = tempfile::tempdir().unwrap();
+        for stand_in in ["System32", r"Microsoft\WindowsApps"] {
+            let wsl = program(&tmp.path().join(stand_in), "bash");
+            assert!(!runnable(&wsl), "{wsl:?}");
+        }
+        assert!(runnable(&program(&tmp.path().join("bin"), "bash")));
     }
 
     #[test]

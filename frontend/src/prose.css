@@ -20,7 +20,10 @@
 .prose .embed > div > :first-child { margin-top: 4px; }
 .prose .embed > div > :last-child { margin-bottom: 0; }
 .prose code { font: .86em var(--mono); background: var(--sheet-2); padding: 1px 5px; border-radius: 5px; }
-.prose .code { position: relative; margin: 0 0 16px; }
+/* Above, and maths in a line clipped to its box: nothing drawn elsewhere may paint over code that can run. */
+.prose .code { position: relative; z-index: 1; margin: 0 0 16px; }
+.prose span.math:not(.block) { display: inline-block; contain: paint; }
+.unseen::before { content: attr(data-u); padding: 0 2px; border: 1px solid var(--danger); border-radius: 3px; color: var(--danger); font: .75em var(--mono); }
 .prose pre { margin: 0; background: var(--sheet-2); padding: 14px 16px; border-radius: 10px; overflow-x: auto; line-height: 1.55; }
 .prose pre code { background: none; padding: 0; }
 .prose .copy { position: absolute; top: 6px; right: 6px; padding: 2px 10px; font: 600 13.5px/1.5 var(--ui); color: var(--ink-2); background: var(--sheet); border: 1px solid var(--line); border-radius: 7px; opacity: 0; }

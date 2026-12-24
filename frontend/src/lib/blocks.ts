@@ -7,13 +7,15 @@ import { frontmatterLength } from './changes'
 import { draw, maths, watch } from './enhance'
 import { noSpell } from './live'
 import { fixRefs, render } from './md'
+import { fences } from './runPlan'
 
 type Kind = 'math' | 'mermaid' | 'table'
 export type Block = { from: number; to: number; kind: Kind; source: string }
 
 const DELIMITER = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/
 
-/** `$$` blocks, mermaid fences and tables, by line. Other fences are stepped over. */
+/** `$$` blocks, mermaid fences and tables, by line. Nothing is found in or across code: the line scan
+ *  only knows fences that start a line, and a fence in a list would have its code drawn as maths. */
 export function findBlocks(doc: Text): Block[] {
   const out: Block[] = []
   // ponytail: reads every line after each edit (~1 ms for 5,000); use the syntax tree if notes get much longer.
@@ -23,15 +25,16 @@ export function findBlocks(doc: Text): Block[] {
   const add = (a: number, b: number, kind: Kind, source: string) => out.push({ from: at[a], to: at[b + 1] - 1, kind, source })
   // The card at the top folds on its own (noteView.ts).
   const body = frontmatterLength(text)
-  for (let i = body ? doc.lineAt(Math.min(body, doc.length)).number - 1 : 0; i < lines.length; i++) {
-    const line = lines[i]
-    const fence = /^ {0,3}(`{3,}|~{3,})[ \t]*([^`\s]*)/.exec(line)
+  const above = body ? doc.lineAt(Math.min(body, doc.length)).number - 1 : 0
+  // Where code starts and ends is markdown-it's to say: the line scan only knows fences that start a line.
+  const code = /```|~~~/.test(text) ? fences(text.slice(body).replace(/^\uFEFF/, '')) : []
+  const starts = new Map(code.map((f) => [f.from + above, f]))
+  for (let i = above; i < lines.length; i++) {
+    const line = lines[i], fence = starts.get(i)
     if (fence) {
-      let j = i + 1
-      const closes = new RegExp(`^ {0,3}${fence[1][0]}{${fence[1].length},}[ \\t]*$`)
-      while (j < lines.length && !closes.test(lines[j])) j++
-      if (fence[2] === 'mermaid' && j < lines.length) add(i, j, 'mermaid', lines.slice(i + 1, j).join('\n'))
-      i = j
+      // A diagram is drawn over its own fence, when that starts its line and is closed.
+      if (fence.lang === 'mermaid' && fence.prefix !== null && /^ {0,3}[`~]/.test(line)) add(i, above + fence.to - 1, 'mermaid', fence.code.replace(/\n$/, ''))
+      i = above + fence.to - 1
     } else if (/^ {0,3}\$\$/.test(line)) {
       const first = line.trim().slice(2)
       let j = i, body: string | null = null
@@ -48,7 +51,12 @@ export function findBlocks(doc: Text): Block[] {
       i = j - 1
     }
   }
-  return out
+  // Maths or a table that starts outside code must not reach into it either.
+  return out.filter((b) => {
+    if (b.kind === 'mermaid') return true
+    const first = doc.lineAt(b.from).number - 1 - above, last = doc.lineAt(b.to).number - 1 - above
+    return !code.some((f) => first < f.to && last >= f.from)
+  })
 }
 
 /** `$x$` within one line. As in the reader, "$5 and $10" is money. */
@@ -167,6 +175,7 @@ export function drawnBlocks(path: string) {
     Prec.high(keymap.of([{ key: 'ArrowDown', run: into(1) }, { key: 'ArrowUp', run: into(-1) }])),
     EditorView.theme({
       '.cm-drawn': { cursor: 'text' },
+      '.cm-drawn-inline': { display: 'inline-block', contain: 'paint' }, // nothing paints over code (see prose.css)
       '.cm-drawn-math, .cm-drawn-mermaid, .cm-drawn-table': { padding: '4px 0', overflowX: 'auto' },
       '.cm-drawn .math.block': { textAlign: 'center' },
       '.cm-drawn .diagram': { textAlign: 'center' },

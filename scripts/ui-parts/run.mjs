@@ -141,6 +141,65 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   check('a failed run is marked (failed)', await until(`[...document.querySelectorAll('.terminal [role=tab]')].some((t) => t.textContent.includes('(failed)'))`))
   await set(`window.__mock.runCommands = {}`)
 
+  // A .ps1 with no byte-order mark: Windows PowerShell would read a dash as a closing quote, so it isn't run.
+  await set(`window.__mock.programs.push('powershell')`)
+  await agentWrites('src/report.ps1', 'Write-Output "Report \u2014; Write-Output INJECTED"\n'); await sleep(500)
+  await openItem('report.ps1'); let n0 = await count()
+  await click(await at('.tools .run > button'))
+  check('a .ps1 that PowerShell would misread is not run, and why is said', (await until(`document.querySelector('dialog.run-dialog[open]')`)) && (await dialog()).includes('misread') && (await count()) === n0, await dialog())
+  await shot('misread')
+  await key('Escape')
+  await set(`window.__mock.programs.push('pwsh')`); await click(await at('.tools .run > button'))
+  check('with PowerShell 7 it runs, only local scripts allowed', (await until(`window.__mock.ran.length === ${n0 + 1}`)) && (await last()) === 'pwsh -ExecutionPolicy RemoteSigned -File ./src/report.ps1', await last())
+
+  // Code in a list that looks like maths or a table is code, in the editor too.
+  await agentWrites('notes/hidden.md', '# Hidden\n\n- ```sh\n  $$\n  \\phantom{rm -rf}\n  $$\n  | a |\n  |---|\n  ```\n\n$$\nx^2\n$$\n\nend\n'); await sleep(600)
+  await openItem('Hidden'); await click(await button('Edit')); await sleep(600)
+  check('the editor draws no maths or table over code in a list', (await until(`document.querySelectorAll('.cm-content .cm-drawn-math').length === 1`)) && !(await js(`return !!document.querySelector('.cm-content .cm-drawn-table')`)) && (await drawn()).includes('\\phantom{rm -rf}'), await drawn())
+  await shot('list-code')
+
+  // Maths in a line that lifts itself over the block above stays in its own box.
+  await agentWrites('notes/over.md', '# Over\n\n```sh\necho the real command\necho second\n```\n\n$\\smash{\\raisebox{50px}{\\colorbox{yellow}{\\texttt{echo fake}}}}$ after\n\nend\n'); await sleep(600)
+  await openItem('Over'); await click(await button('Read')); await sleep(700)
+  // Where the lifted words would be, and what is really on top there.
+  const onTop = (math, code) => js(`const m = document.querySelector('${math} .katex .texttt'), r = m.getBoundingClientRect(), c = ${code}.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2
+    return { over: y < c.bottom && y > c.top, maths: !!document.elementFromPoint(x, y)?.closest('.math, .cm-drawn-inline') }`)
+  await until(`document.querySelector('.prose span.math .texttt')`, 8000)
+  const read = await onTop('.prose span.math', `document.querySelector('.prose .code')`)
+  const loose = (where) => set(`document.head.append(Object.assign(document.createElement('style'), { id: 'loose', textContent: '${where} { display: inline !important; contain: none !important } .prose .code { z-index: auto !important }' }))`)
+  const tight = () => set(`document.getElementById('loose').remove()`)
+  await loose('.prose span.math'); await sleep(200)
+  const before1 = await onTop('.prose span.math', `document.querySelector('.prose .code')`); await tight()
+  check('inline maths can’t paint over a code block', before1.over && before1.maths && !(read.over && read.maths), JSON.stringify({ before1, read }))
+  await shot('over')
+  await click(await button('Edit')); await sleep(700)
+  await until(`document.querySelector('.cm-drawn-inline .texttt')`, 8000)
+  const edit = await onTop('.cm-drawn-inline', `[...document.querySelectorAll('.cm-line')].find((l) => l.textContent.includes('the real command'))`)
+  await loose('.cm-drawn-inline'); await sleep(200)
+  const before2 = await onTop('.cm-drawn-inline', `[...document.querySelectorAll('.cm-line')].find((l) => l.textContent.includes('the real command'))`); await tight()
+  check('nor over code in the editor', before2.over && before2.maths && !(edit.over && edit.maths), JSON.stringify({ before2, edit }))
+
+  // Characters that turn text around or hide are shown in code, and still run as they are.
+  const sly = 'x = "a\u202eb\u200dc"  # \u2066\n'
+  await agentWrites('notes/sly.md', `# Sly\n\n\`\`\`python\n${sly}\`\`\`\n\nand \u200d here\n\n%%\n\`\`\`js\n1\n\`\`\`\n%%\n\n\`\`\`js\n1\n\`\`\`\n`); await sleep(600)
+  await openItem('Sly'); await click(await button('Read')); await sleep(700)
+  const marks = (where) => js(`return [...document.querySelectorAll('${where} .unseen')].map((e) => e.dataset.u).join()`)
+  check('the reader shows them by number, in code only', (await until(`document.querySelectorAll('.prose .code .unseen').length === 3`)) && (await marks('.prose')) === 'U+202E,U+200D,U+2066', await marks('.prose'))
+  await shot('unseen')
+  n0 = await count()
+  await click(await blockRun(0)); await until(`window.__mock.ran.length === ${n0 + 1}`)
+  check('and what runs is the text as it is', (await js(`return window.__mock.snippets.at(-1).code`)) === sly)
+  await click(await blockRun(1)); await until(`window.__mock.ran.length === ${n0 + 2}`)
+  await click(await keepAt(1))
+  check('Keep output never writes into a hidden comment', await until(`window.__mock.read('notes/sly.md').includes('%%\\n\`\`\`js\\n1\\n\`\`\`\\n%%\\n\\n\`\`\`js\\n1\\n\`\`\`\\n\`\`\`output\\n')`), await disk('notes/sly.md'))
+  await click(await button('Edit')); await sleep(600)
+  check('the editor marks the turning ones', await js(`return document.querySelectorAll('.cm-content .cm-specialChar').length >= 2`), String(await js(`return document.querySelectorAll('.cm-content .cm-specialChar').length`)))
+  await click(await button('Read')); await agentWrites('src/sly.txt', sly); await sleep(500)
+  await openItem('sly.txt'); await sleep(500)
+  check('and so does a file read as it is, but for the joiners', (await marks('.text')) === 'U+202E,U+2066', await marks('.text'))
+  await openItem('Blocks'); await sleep(400)
+  if (await js(`return [...document.querySelectorAll('button')].every((b) => b.textContent.trim() !== 'Read')`)) await click(await button('Edit'))
+
   // Dark, and the smallest window.
   await set(`document.documentElement.dataset.theme = 'dark'`); await click(await button('Read')); await sleep(500)
   await click(await blockRun(0)); await until(`document.querySelector('.prose .run-block button:nth-child(2):not([hidden])')`); await sleep(300)

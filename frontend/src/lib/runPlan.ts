@@ -7,7 +7,14 @@ export type Kind = { name: string; tries: string[] }
 
 const node: Kind = { name: 'Node.js', tries: ['node {file}'] }
 const python: Kind = { name: 'Python', tries: ['python3 {file}', 'python {file}', 'py {file}'] }
-const powershell: Kind = { name: 'PowerShell', tries: ['powershell -File {file}', 'pwsh -File {file}'] }
+// RemoteSigned, not Bypass: a default Windows refuses every script, and one marked as downloaded stays refused.
+const shellArgs = ' -ExecutionPolicy RemoteSigned -File {file}'
+const powershell: Kind = { name: 'PowerShell', tries: [`pwsh${shellArgs}`, `powershell${shellArgs}`] }
+
+/** Windows PowerShell 5.1 reads a script without a byte-order mark in the old Windows code page, where
+ *  the last byte of a dash is a closing quote: what runs would not be what is shown. */
+export const misread = (program: string, text: string) =>
+  /^powershell(\.exe)?$/i.test(program) && !text.startsWith('\uFEFF') && /[^\x00-\x7f]/.test(text)
 
 /** By file ending. `{file}` stands for the file. */
 export const KINDS: Record<string, Kind> = {
@@ -56,7 +63,10 @@ export function cargoArgs(path: string, files: string[]): string[] | null {
   const parts = path.split('/').slice(0, -1)
   for (let n = parts.length; n >= 0; n--) {
     const toml = [...parts.slice(0, n), 'Cargo.toml'].join('/')
-    if (have.has(toml)) return n ? ['--manifest-path', `./${toml}`] : []
+    if (!have.has(toml)) continue
+    // An example or a second program is run by its name, not the default one.
+    const one = path.split('/').slice(n).join('/').match(/^(examples|src\/bin)\/([^/]+?)(?:\/main)?\.rs$/)
+    return [...(n ? ['--manifest-path', `./${toml}`] : []), ...(one ? [one[1] === 'examples' ? '--example' : '--bin', one[2]] : [])]
   }
   return null
 }
@@ -91,16 +101,18 @@ export function fences(body: string): Fence[] {
 const MAX_KEPT = 100_000
 
 /** `content` with `output` in an ```output block under `block`, in place of one already there.
- *  Null if the block isn't there as it ran, or is never closed. `bodyStart` is the frontmatter's length. */
-export function keepOutput(content: string, bodyStart: number, block: Block, output: string): string | null {
+ *  Null if the block isn't there as it ran, or is never closed. `bodyStart` is the frontmatter's length.
+ *  `hide` blanks what the page doesn't show (comments), keeping the lines, so a block is never found there. */
+export function keepOutput(content: string, bodyStart: number, block: Block, output: string, hide = (body: string) => body): string | null {
   const body = content.slice(bodyStart).replace(/^\uFEFF/, '')
-  const all = fences(body)
+  const all = fences(hide(body))
   const i = all.findIndex((f) => f.lang === block.lang && f.code === block.code && f.nth === block.nth)
   const f = all[i]
   if (!f || f.prefix === null) return null
 
-  const lines = content.match(/[^\n]*\n|[^\n]+$/g) ?? []
-  const above = content.slice(0, bodyStart).split('\n').length - 1
+  // Lines as markdown-it counts them: a lone \r ends one too.
+  const lines = content.match(/[^\r\n]*(?:\r\n?|\n)|[^\r\n]+$/g) ?? []
+  const above = content.slice(0, bodyStart).match(/\r\n?|\n/g)?.length ?? 0
   const eol = content.includes('\r\n') ? '\r\n' : '\n'
   // Windows' terminal puts an empty line before what a program prints.
   let text = output.replace(/\r/g, '').replace(/[ \t]+$/gm, '').replace(/^\n+|\n+$/g, '')
@@ -115,6 +127,6 @@ export function keepOutput(content: string, bodyStart: number, block: Block, out
   const old = next && next.lang === 'output' && next.level === f.level && lines.slice(above + f.to, above + next.from).every(blank) ? next : null
   const from = above + (old ? old.from : f.to), to = above + (old ? old.to : f.to)
   let head = lines.slice(0, from).join('')
-  if (head && !head.endsWith('\n')) head += eol
+  if (head && !/[\r\n]$/.test(head)) head += eol
   return head + kept + lines.slice(to).join('')
 }

@@ -70,7 +70,9 @@ fn write_snippet(dir: &Path, ending: &str, code: &str) -> Result<PathBuf> {
     let mut hash = DefaultHasher::new();
     code.hash(&mut hash);
     let path = dir.join(format!("snippet-{:016x}.{ending}", hash.finish()));
-    std::fs::write(&path, code).with_context(|| format!("write {}", path.display()))?;
+    // Without the mark Windows PowerShell 5.1 reads the script in the old code page (see runPlan.ts).
+    let mark = if ending.eq_ignore_ascii_case("ps1") && !code.starts_with('\u{FEFF}') { "\u{FEFF}" } else { "" };
+    std::fs::write(&path, format!("{mark}{code}")).with_context(|| format!("write {}", path.display()))?;
     Ok(path)
 }
 
@@ -144,6 +146,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "print(1)\n");
         assert_eq!(write_snippet(tmp.path(), "py", "print(1)\n").unwrap(), path);
         assert_ne!(write_snippet(tmp.path(), "py", "print(2)\n").unwrap(), path);
+        for code in ["\"—\"", "\u{FEFF}\"—\""] {
+            let ps = write_snippet(tmp.path(), "ps1", code).unwrap();
+            assert_eq!(std::fs::read_to_string(ps).unwrap(), "\u{FEFF}\"—\"");
+        }
         for bad in ["", "..", "py/../x", r"py\x", "p:y"] {
             assert!(write_snippet(tmp.path(), bad, "").is_err(), "{bad:?}");
         }
