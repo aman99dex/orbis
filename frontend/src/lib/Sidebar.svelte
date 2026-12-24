@@ -6,8 +6,9 @@
   import { buildTree, flatten, moved as renamed, parentOf, within, type Row, type Sort } from './tree'
   import { fileManager, modKey } from './platform'
   import { templates } from './notes'
+  import { here as inGit, lookHere } from './git'
 
-  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onnewfile, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, pins, onpin, onmove, onrenamefolder, ontrashfolder, onduplicate, ontheme, ontoday, onfromtemplate, onexportfile, onsize, onexport, onimportzip, onmemory, onconnect, onbring, onpane, onterminal }: {
+  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onnewfile, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, pins, onpin, onbeside, onmove, onrenamefolder, ontrashfolder, onduplicate, ontheme, ontoday, onfromtemplate, onexportfile, onsize, onexport, onimportzip, onmemory, onconnect, onbring, onpane, onterminal }: {
     cards: Card[]; folders: string[]; changed: Set<string>; current: string | null
     info: FolderInfo | null; theme: string; memory: boolean
     onopen: (path: string, newTab?: boolean) => void
@@ -26,6 +27,7 @@
     capture: string; captureNote: string; oncapture: (shortcut: string) => void
     onpalette: () => void
     pins: string[]; onpin: (path: string) => void
+    onbeside: (path: string) => void
     onmove: (path: string, folder: string, isFolder: boolean) => void
     onrenamefolder: (path: string, name: string) => void
     ontrashfolder: (path: string) => void
@@ -34,11 +36,14 @@
     ontheme: (t: string) => void
     onexport: () => void; onimportzip: () => void; onmemory: () => void; onconnect: () => void; onbring: () => void
     onterminal: () => void
-    onpane: (pane: 'find' | 'tags' | 'tasks') => void
+    onpane: (pane: 'find' | 'tags' | 'tasks' | 'git') => void
   } = $props()
 
   const ROW = 32
   const uid = (key: string) => 'row-' + key.replace(/\s/g, '_')
+
+  // Git is offered only in a folder that has it. Looking for that runs nothing.
+  $effect(() => { if (info?.root) lookHere() })
 
   // Which folders are closed, remembered per vault.
   let closed = $state(new Set<string>())
@@ -189,7 +194,7 @@
     if (r.key === 'pins' || r.key === 'new') return
     sel = r.key
     target = r
-    at = { x: Math.min(x, innerWidth - 232), y: Math.max(8, Math.min(y, innerHeight - (r.folder ? 325 : r.card?.type === 'note' ? 445 : 335))) }
+    at = { x: Math.min(x, innerWidth - 232), y: Math.max(8, Math.min(y, innerHeight - (r.folder ? 325 : r.card?.type === 'note' ? 481 : 371))) }
     tree?.focus()
     open = 'row'
   }
@@ -321,6 +326,7 @@
     <button onclick={() => onpane('find')} title="Find in all notes ({modKey}+Shift+F)"><Icon name="search" />Find</button>
     <button onclick={() => onpane('tags')}><Icon name="tag" />Tags</button>
     <button onclick={() => onpane('tasks')}><Icon name="task" />Tasks</button>
+    {#if $inGit}<button class="only" aria-label="Git changes" title="Git changes" onclick={() => onpane('git')}><Icon name="git" /></button>{/if}
   </div>
 
   <div class="tree" class:droproot={drag?.over === ''} role="tree" tabindex="0" aria-label="Files and folders" aria-activedescendant={sel ? uid(sel) : undefined}
@@ -426,6 +432,7 @@
     {@const t = target}
     <div class="menu float" role="menu" aria-label="Actions for {t.name}" style="left:{at.x}px; top:{at.y}px" use:menu={close}>
       <button role="menuitem" onclick={pick(() => startRename(t))}><Icon name="edit" />Rename</button>
+      {#if !t.folder}<button role="menuitem" onclick={pick(() => onbeside(t.path))}><Icon name="split" />Open to the side</button>{/if}
       {#if !t.folder}<button role="menuitem" onclick={pick(() => pin(t))}><Icon name="tag" />{pins.includes(t.path) ? 'Unpin' : 'Pin'}</button>{/if}
       <button role="menuitem" onclick={pick(() => { tree?.focus(); open = 'move' })}><Icon name="folder" />Move to…</button>
       {#if !t.folder && !['pdf', 'image'].includes(t.card?.type ?? '')}<button role="menuitem" onclick={pick(() => onduplicate(t.path))}><Icon name="file" />Duplicate</button>{/if}
@@ -460,6 +467,9 @@
   @media (max-width: 900px) { .find .wide { display: none; } .find .slim { display: inline; } }
   .panes { display: flex; flex: none; gap: 4px; margin-bottom: 8px; }
   .panes button { display: flex; flex: 1; align-items: center; justify-content: center; gap: 5px; padding: 4px; font-size: 14.5px; color: var(--ink-2); }
+  .panes .only { flex: none; width: 30px; }
+  .panes:has(.only) { gap: 0; }
+  @media (max-width: 900px) { .panes:has(.only) button:not(.only) :global(.i) { display: none; } }
   .panes button:hover { background: var(--chrome-3); color: var(--ink); }
   .tree { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; scrollbar-width: thin; overflow-anchor: none; }
   .tree:focus-visible { outline-offset: -2px; border-radius: 8px; }

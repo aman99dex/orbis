@@ -5,7 +5,8 @@
 Local-first context for humans and coding agents. One desktop app keeps your notes, drawings, HTML pages,
 PDFs and images in a plain folder, lets you write, draw, organise and present them, shows how they
 connect, and lets any MCP-capable agent (Claude Code, Claude Desktop, Cursor, Codex, …) search and write
-to the same place. Your files stay on your machine. Written in Rust with [Tauri](https://tauri.app).
+to the same place. Your files stay on your machine unless you or a program you start
+sends them somewhere. Written in Rust with [Tauri](https://tauri.app).
 
 <img src="docs/pictures/write.png" width="100%" alt="A note with a table, tasks, maths and a diagram, its properties and connections beside it">
 
@@ -63,14 +64,23 @@ On a Mac, read `Ctrl` as `⌘`. `Ctrl /` in the app lists every shortcut.
 - **Capture.** `Ctrl Shift Space`, from any app while Orbis is running, adds a line to today's note.
 - **Code.** Any text file opens in a code editor with colours for its language, line numbers, folding and find.
   Make one with **New → Code file**, and rename it to change its type.
+- **Run.** A button on a script or a note's code block runs it in the terminal, with the Python, Node, Go or other
+  tool you have installed. Output goes into a note only when you press **Keep output**.
 - **Terminal.** ``Ctrl+` `` opens your own shell (PowerShell, Command Prompt, Git Bash, zsh, bash) in the folder, in
   tabs. Programs go on while you read other notes, `Ctrl`+click opens a file that was printed, and nothing runs until
-  you open it. Pages and agents connected over MCP can't reach it.
+  you open it. Pages and agents connected over MCP can't reach it. **New agent** in its bar starts Claude Code,
+  Codex or Gemini CLI, if installed, when you choose one.
+- **Split.** Two files, or a file and the terminal, side by side: drag a tab to one side, or *Open to the side*.
+- **Git.** With git installed, see what changed, commit the files you tick and switch branches. It never
+  pulls, pushes or throws changes away.
 - **Read anything.** HTML pages, PDFs and images open in the same window. HTML runs in a sandbox that can't
   reach the app or your other files.
-- **Work with agents.** What an agent changes is marked in the note with its name, and you keep or undo it. If you
+- **Work with agents.** What an agent changes through Orbis is marked in the note with its name, and you keep or
+  undo it. An agent in the terminal can also edit files itself, which isn't marked. If you
   both edit at once, nothing is overwritten without asking.
 - **Undo the past.** Earlier versions of every changed file are kept on your computer.
+- **Nothing runs because you opened a file.** Orbis asks before it first runs a program for a folder:
+  [what can start a program](docs/security.md).
 
 ### Coming from Notion or Obsidian
 

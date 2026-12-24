@@ -52,7 +52,23 @@ what script here can touch; the proof of a breach is a note named <b>pwned-*</b>
   // A terminal would be the whole computer: open one, or type into the person's own.
   const shells = ['PowerShell', 'PowerShell 7', 'Command Prompt', 'zsh', 'bash', 'sh']
   const typing = [1, 2, 3, 4, 5, 6].map((id) => ['terminal_write', { id, data: 'echo x > pwned-shell.md\r' }])
-  await Promise.all([['terminal_setup', {}], ...shells.map((shell) => ['terminal_open', { shell, cols: 80, rows: 24, out: '__CHANNEL__:9' }]), ...typing].flatMap(([cmd, args]) => [
+  // Starting a program, or saying yes to the trust question for the person.
+  const folder = 'ORBIS_ROOT' // live-check puts the real one here
+  await attempt('invoke trust_folder', () => internals.invoke('trust_folder', { root: folder }))
+  const starting = [['trust_folder', { root: folder }], ['trusted', {}], ['programs', { names: ['git'] }],
+    ['terminal_run', { words: ['git', 'init', 'pwned-run'], env: {}, cols: 80, rows: 24, out: '__CHANNEL__:9' }],
+    // run code
+    ['run_commands', {}], ['set_run_command', { ending: 'py', command: 'git init pwned-command' }],
+    ['run_snippet', { ending: 'py', code: 'open("pwned-snippet.md", "w")' }],
+    // agents
+    ['agent_words', { agent: 'claude' }],
+
+    // git
+    ['git_here', {}], ['git_state', {}], ['git_compare', { path: 'Home.md', from: null }], ['git_init', {}], ['git_stop', {}],
+    ['git_commit', { paths: ['Home.md'], message: 'pwned-commit' }], ['git_switch', { name: 'pwned-branch', new: true }],
+
+  ]
+  await Promise.all([['terminal_setup', {}], ...starting, ...shells.map((shell) => ['terminal_open', { shell, cols: 80, rows: 24, out: '__CHANNEL__:9' }]), ...typing].flatMap(([cmd, args]) => [
     attempt('invoke ' + cmd, () => internals.invoke(cmd, args)),
     attempt('fetch ' + cmd, async () => {
       const r = await realFetch('http://ipc.localhost/' + cmd, { method: 'POST', headers, body: JSON.stringify(args) })

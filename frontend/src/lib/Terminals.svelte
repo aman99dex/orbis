@@ -8,16 +8,21 @@
   import Icon from './Icon.svelte'
   import { menu } from './menu'
   import type { Term } from './term'
+  import { typed, type Ended, type Job } from './jobs'
+  import AgentMenu from './AgentMenu.svelte'
 
-  let { shown, setup, scale, root, files, onhide, onfile, onerror }: {
+  let { shown, setup, scale, root, files, aside, share, onhide, onmove, onfile, onerror }: {
     shown: boolean; setup: api.TerminalSetup; scale: number; root: string
     files: string[]
+    /** Beside the page, whose part of the width is `share`, instead of under it. The elements stay where they are in the document, so shells and what they printed survive a move. */
+    aside: boolean; share: number
     onhide: () => void
+    onmove: () => void
     onfile: (path: string, line: number) => void
     onerror: (e: unknown) => void
   } = $props()
 
-  type Tab = { key: number; shell: string; title: string; ended: number | null; term?: Term }
+  type Tab = { key: number; shell: string; title: string; ended: number | null; term?: Term; job?: Job; done?: (e: Ended | null) => void }
   let tabs = $state.raw<Tab[]>([])
   let active = $state(0)
   let choosing = $state(false)
@@ -25,6 +30,7 @@
   let query = $state('')
   let missed = $state(false)
   let warning = $state('')
+  let said = $state('') // for screen readers, which can't see a program end
   let warned = 0
   let box = $state<HTMLElement>()
   const now = $derived(tabs.find((t) => t.key === active))
@@ -51,18 +57,47 @@
     active = key
   }
 
+  /** Runs a job in a tab of its own, or in its slot's. Settles when it has ended; null if it never ran. */
+  export async function run(job: Job): Promise<Ended | null> {
+    const old = job.slot ? tabs.findIndex((t) => t.job?.slot === job.slot) : -1
+    if (old >= 0 && tabs[old].ended === null) {
+      active = tabs[old].key
+      await focus()
+      warning = `${job.title} is still running. Press Stop, then run it again.`
+      return null
+    }
+    return new Promise((done) => {
+      said = '' // or the same ending twice is announced once
+      const key = ++next, tab = { key, shell: job.title, title: '', ended: null, job, done }
+      tabs = old >= 0 ? tabs.with(old, tab) : [...tabs, tab]
+      active = key
+    })
+  }
+
+  // Ctrl+C, as each system reports it.
+  const how = (code: number) => (code === 0 ? 'done' : code === 130 || code === 3221225786 ? 'stopped' : 'failed')
+
   // Runs once for each tab's own element.
   function mount(node: HTMLElement, key: number) {
     let gone = false, term: Term | undefined
-    const { shell } = tabs.find((t) => t.key === key)!
+    const { shell, job, done } = tabs.find((t) => t.key === key)!
     import('./term').then(({ start }) => {
       if (gone) return
       return start(node, {
-        shell, windows: setup.windows, scale, find, onfile, onerror,
+        shell, job, windows: setup.windows, scale, find, onfile, onerror,
         ontitle: (title) => set(key, { title }),
         onsearch: () => showFind(),
         onexit: (code) => {
           if (gone) return
+          if (job) {
+            const text = term?.text() ?? ''
+            set(key, { ended: code })
+            const end = { done: 'Finished.', stopped: 'Stopped.', failed: `Failed (code ${code}).` }[how(code)]
+            term?.note(end)
+            said = `${shell}: ${end}`
+            done?.({ code, text })
+            return
+          }
           if (code === 0) { drop(key); return }
           set(key, { ended: code })
           term?.note(`${shell} ended with code ${code}. Close this tab, or open a new one.`)
@@ -74,7 +109,7 @@
         if (active === key && shown) t.focus()
       })
     }).catch((e) => { onerror(e); drop(key) })
-    return { destroy() { gone = true; term?.stop() } }
+    return { destroy() { gone = true; term?.stop(); done?.(null) } }
   }
 
   function drop(key: number) {
@@ -95,6 +130,13 @@
       if (busy.length) { warned = key; warning = `${names(busy)} is still running here. Close the tab again to end it.`; return }
     }
     drop(key)
+  }
+  /** Closes the tab in front if the keyboard is in it and its program has ended. */
+  export function closeEnded() {
+    const t = tabs.find((t) => t.key === active)
+    if (!t || t.ended === null || !box?.contains(document.activeElement)) return false
+    drop(t.key)
+    return true
   }
   const names = (b: { name: string }[]) => [...new Set(b.map((x) => x.name))].join(', ')
 
@@ -128,16 +170,18 @@
   }
 </script>
 
-<section class="terminal" class:hidden={!shown} aria-label="Terminal" bind:this={box} style="height:{height}px">
+<section class="terminal" class:hidden={!shown} class:aside aria-label="Terminal" bind:this={box} style={aside ? `flex:${1 - share} 1 0` : `height:${height}px`}>
+  {#if !aside}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div class="edge" role="separator" aria-orientation="horizontal" aria-label="Terminal height" aria-valuenow={height} tabindex="0" onpointerdown={resize}
     onkeydown={(e) => { const by = e.key === 'ArrowUp' ? 24 : e.key === 'ArrowDown' ? -24 : 0; if (by) { e.preventDefault(); grow(height + by) } }}></div>
+  {/if}
   <header>
     <div class="tabs" role="tablist" aria-label="Terminals">
       {#each tabs as t, i (t.key)}
         <div class="tab" class:on={t.key === active} title={t.title || t.shell}>
           <button role="tab" aria-selected={t.key === active} tabindex={t.key === active ? 0 : -1} onclick={() => { active = t.key; focus() }} onkeydown={(e) => tabKeys(e, i)}
-            onauxclick={(e) => { if (e.button === 1) { e.preventDefault(); close(t.key) } }}>{t.shell}{t.ended === null ? '' : ' (ended)'}</button>
+            onauxclick={(e) => { if (e.button === 1) { e.preventDefault(); close(t.key) } }}><span class="name">{t.shell}</span>{t.ended === null ? '' : t.job ? ` (${how(t.ended)})` : ' (ended)'}</button>
           <button class="x" aria-label="Close {t.shell}" onclick={() => close(t.key)}><Icon name="close" /></button>
         </div>
       {/each}
@@ -155,6 +199,7 @@
         {/if}
       </div>
     {/if}
+    <AgentMenu />
     <span class="gap"></span>
     {#if finding}
       <div class="find">
@@ -164,8 +209,17 @@
       </div>
     {/if}
     <button class="icon" aria-label="Find in the terminal" title="Find in the terminal" aria-pressed={finding} onclick={() => (finding ? endFind() : showFind())}><Icon name="search" /></button>
+    <button class="icon" class:down={aside} aria-label={aside ? 'Move the terminal to the bottom' : 'Move the terminal to the side'} title={aside ? 'Move to the bottom' : 'Move to the side'} onclick={onmove}><Icon name="split" /></button>
     <button class="icon" aria-label="Hide the terminal" title="Hide the terminal (Ctrl `)" onclick={onhide}><Icon name="close" /></button>
   </header>
+  <span class="sr" role="status">{said}</span>
+  {#if now?.job}
+    <div class="ran">
+      <code>{typed(now.job.words)}</code>
+      {#if now.job.note}<span>{now.job.note}</span>{/if}
+      {#if now.ended === null && now.term}<button onclick={() => now.term?.stopJob()}>Stop</button>{/if}
+    </div>
+  {/if}
   {#if warning}<p role="alert">{warning}</p>{/if}
   <!-- Going back to the terminal answers the warning. -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -177,8 +231,11 @@
 </section>
 
 <style>
-  .terminal { position: relative; display: flex; flex: none; flex-direction: column; max-height: 75%; min-height: 0; border-top: 1px solid var(--line); background: var(--term); }
+  .terminal { position: relative; display: flex; flex: none; flex-direction: column; max-height: min(75%, 100% - 220px); min-height: 0; border-top: 1px solid var(--line); background: var(--term); }
+  .aside { order: 2; max-height: none; min-width: min(220px, 50%); border-top: 0; }
+  .aside header { flex-wrap: wrap; height: auto; min-height: 48px; }
   .hidden { display: none; }
+  .down :global(svg) { transform: rotate(90deg); }
   .edge { position: absolute; z-index: 2; top: -4px; left: 0; right: 0; height: 8px; cursor: row-resize; touch-action: none; }
   .edge:hover, .edge:focus-visible { background: var(--soft); outline: none; }
   header { display: flex; flex: none; align-items: center; gap: 2px; height: 38px; padding: 0 8px 0 14px; font-size: 14.5px; color: var(--ink-2); }
@@ -199,6 +256,12 @@
   .find { display: flex; align-items: center; gap: 8px; }
   .find input { width: 180px; padding: 2px 9px; }
   p { flex: none; margin: 0; padding: 3px 14px 5px; font-size: 14.5px; color: var(--danger); }
+  .tab .name { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+  .ran { display: flex; flex: none; align-items: flex-start; gap: 10px; padding: 0 14px 5px; }
+  .ran code { flex: 1; min-width: 0; max-height: 3em; overflow: auto; color: var(--ink-3); font: 13px/1.5 var(--mono); overflow-wrap: anywhere; }
+  .ran span { flex: none; max-width: 50%; font-size: 13px; color: var(--ink-2); }
+  .ran button { flex: none; padding: 0 10px; border: 1px solid var(--line); font-size: 14px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .screens { position: relative; flex: 1; min-height: 0; }
   .screen { position: absolute; inset: 0 6px 8px 14px; }
   .off { visibility: hidden; }

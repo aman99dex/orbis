@@ -76,6 +76,10 @@
     "allow-terminal-drawn",
     "allow-terminal-resize",
     "allow-terminal-close",
-    "allow-terminal-busy"
+    "allow-terminal-busy",
+    "allow-terminal-run",
+    "allow-programs",
+    "allow-trusted",
+    "allow-trust-folder"
   ]
 }

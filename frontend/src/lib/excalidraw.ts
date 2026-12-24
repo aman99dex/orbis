@@ -49,7 +49,7 @@ const padded = (s: Scene, extra = {}) => ({
 export const toSVG = async (s: Scene, extra = {}) => new XMLSerializer().serializeToString(await exportToSvg(padded(s, extra) as any))
 export const toPNG = (s: Scene) => exportToBlob({ ...padded(s), mimeType: 'image/png' } as any)
 
-export function mount(host: HTMLElement, initial: Scene, opts: { dark: boolean; menu: [string, () => void][]; onChange: () => void; onLink: (url: string) => void }) {
+export function mount(host: HTMLElement, initial: Scene, opts: { dark: boolean; focus: boolean; menu: [string, () => void][]; onChange: () => void; onLink: (url: string) => void }) {
   let api: any = null
   let dark = opts.dark
   const root = createRoot(host)
@@ -58,7 +58,7 @@ export function mount(host: HTMLElement, initial: Scene, opts: { dark: boolean; 
     excalidrawAPI: (a: any) => (api = a),
     initialData: { ...initial, scrollToContent: true },
     theme: dark ? 'dark' : 'light',
-    autoFocus: true,
+    autoFocus: opts.focus,
     aiEnabled: false,
     validateEmbeddable: false, // no web pages inside a drawing: the app stays offline
     onChange: opts.onChange,

@@ -35,7 +35,7 @@ export default async ({ send, check, js, until, click, key, type, shot, at, butt
   const over = await spot('long-handbook')
   for (const dx of [0, 3]) { await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: over[0] + dx, y: over[1] }); await sleep(150) }
   await click(over, 'left', 2)
-  check('Ctrl+click opens the file at its line', await until(`document.querySelector('.crumb')?.dataset.path === 'notes/long-handbook.md' && document.querySelector('.stage .cm-content')?.innerText.includes('THE-END-MARKER')`), await crumb())
+  check('Ctrl+click opens the file at its line', await until(`document.querySelector('.crumb')?.dataset.path === 'notes/long-handbook.md' && document.querySelector('.stage .cm-content')?.querySelector('.cm-activeLine')?.textContent.startsWith('Paragraph 40.')`), await js(`return document.querySelector('.cm-activeLine')?.textContent.slice(0, 40)`))
 
   await click(await at('.terminal .screen:not(.off)'))
   await line('echo copied text'); await says('\ncopied text')

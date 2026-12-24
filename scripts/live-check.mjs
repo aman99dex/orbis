@@ -288,14 +288,24 @@ try {
     await key('`', 'Backquote', 2, 192) // hides it, and gives the keyboard back
   })
 
+  // Each scripts/live-parts/<name>.mjs adds a part: `export default async (tools) => {...}`.
+  const dir = new URL('./live-parts/', import.meta.url)
+  for (const f of existsSync(dir) ? readdirSync(dir) : []) {
+    const { default: checks } = await import(new URL(f, dir))
+    await part(f.replace(/\.mjs$/, ''), () => checks({ A, B, exe, sleep, check, until, js, shot, mouse, click, btn, type, key, wheel, jump, crumb, text, disk, screen, says, line, agent }))
+  }
+
   // The page tries every way it knows to call the app; docs in the file itself.
   await part('hostile page', async () => {
-    writeFileSync(join(A, 'Projects/hostile.html'), readFileSync(new URL('../src-tauri/tests/hostile.html', import.meta.url)))
+    writeFileSync(join(A, 'Projects/hostile.html'), readFileSync(new URL('../src-tauri/tests/hostile.html', import.meta.url), 'utf8').replace("'ORBIS_ROOT'", JSON.stringify(A)))
+    const yes = join(process.env.APPDATA, 'dev.orbis.test', 'trusted.json') // the test app's own; earlier parts may have said yes
+    rmSync(yes, { force: true })
     await js(`window.__said = []; onmessage = (e) => e.data?.hostile && window.__said.push(e.data.hostile + ': ' + e.data.value)`)
     await sleep(1500); await jump('Hostile page'); if (!(await crumb('Projects/hostile.html'))) throw new Error('it did not open')
     const ran = await until(() => js(`return window.__said.some((s) => s.startsWith('done'))`), 30000)
     await sleep(2500); await shot('hostile')
     const made = readdirSync(A, { recursive: true }).filter((f) => f.includes('pwned'))
+    check('nor say yes to running programs', ran && !existsSync(yes))
     check('nor type into an open terminal', ran && !/pwned/.test(await screen()) && (await js(`return document.querySelectorAll('.terminal [role=tab]').length`)) === 1)
     check('a hostile page cannot reach the app', ran && !made.length && (await js(`return !!document.querySelector('.crumb')`)), made.join() || (await js(`return window.__said.filter((s) => /EVENT|parent access|another vault/.test(s)).join(' | ')`)))
   })

@@ -1,10 +1,14 @@
 //! Orbis: a local-first context store for humans and coding agents.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agents;
 mod capture;
 mod files;
 mod folders;
+mod git;
 mod gui;
+mod programs;
+mod run;
 mod terminal;
 
 use std::ffi::OsString;

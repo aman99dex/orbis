@@ -3,9 +3,10 @@
 //! A shell can do whatever the person can, so nothing but the app's own window may reach these
 //! commands: they are named in the `main` capability only, `gui::trusted` refuses vault pages,
 //! and the MCP server (a separate process) has nothing like them. Nothing here starts by itself.
+//! A tab holds a shell, or one program (`terminal_run`), which needs a trusted folder.
 
 use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -13,13 +14,14 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::Serialize;
 use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
 
 use crate::gui::{App, Cmd, text};
+use crate::programs;
 
 /// Output the page hasn't drawn yet; past this the program waits, so Ctrl+C still gets through a flood.
 const MAX_BEHIND: usize = 1 << 20;
@@ -67,6 +69,8 @@ struct Term {
     killer: Box<dyn ChildKiller + Send + Sync>,
     flow: Arc<Flow>,
     pid: Option<u32>,
+    /// The program it was opened for, when that isn't a shell.
+    runs: Option<String>,
 }
 
 #[derive(Default, Clone)]
@@ -76,7 +80,7 @@ pub struct Terminals {
 }
 
 impl Terminals {
-    fn start(&self, mut cmd: CommandBuilder, dir: &Path, cols: u16, rows: u16, out: impl Fn(Out) + Send + Sync + 'static) -> Result<u32> {
+    fn start(&self, mut cmd: CommandBuilder, runs: Option<String>, dir: &Path, cols: u16, rows: u16, out: impl Fn(Out) + Send + Sync + 'static) -> Result<u32> {
         let size = PtySize { rows: rows.max(1), cols: cols.max(2), pixel_width: 0, pixel_height: 0 };
         let pty = native_pty_system().openpty(size)?;
         cmd.cwd(dir);
@@ -92,7 +96,7 @@ impl Terminals {
         let flow = Arc::new(Flow::default());
         let last = flow.clone();
         let id = self.last.fetch_add(1, Ordering::Relaxed) + 1;
-        let term = Term { master: pty.master, keys, killer: child.clone_killer(), flow: flow.clone(), pid: child.process_id() };
+        let term = Term { master: pty.master, keys, killer: child.clone_killer(), flow: flow.clone(), pid: child.process_id(), runs };
         lock(&self.open).insert(id, term);
 
         // A program that isn't reading blocks its writer, so each terminal has its own.
@@ -164,8 +168,10 @@ impl Terminals {
     /// What runs in the terminals besides the shells themselves.
     fn busy(&self) -> Vec<Busy> {
         let open = lock(&self.open);
+        let mut found: Vec<Busy> = open.iter().filter_map(|(id, t)| Some(Busy { id: *id, name: t.runs.clone()? })).collect();
         let shells: Vec<(u32, u32, Option<i32>)> = open
             .iter()
+            .filter(|(_, t)| t.runs.is_none())
             .filter_map(|(id, t)| {
                 #[cfg(unix)]
                 let front = t.master.process_group_leader();
@@ -175,7 +181,8 @@ impl Terminals {
             })
             .collect();
         drop(open);
-        running(&shells)
+        found.extend(running(&shells));
+        found
     }
 }
 
@@ -271,8 +278,8 @@ fn shells() -> Vec<Shell> {
         let system = var("SystemRoot").join("System32");
         add("PowerShell", system.join(r"WindowsPowerShell\v1.0\powershell.exe"), &["-NoLogo"]);
         add("Command Prompt", system.join("cmd.exe"), &[]);
-        for base in [var("ProgramFiles"), var("LOCALAPPDATA").join("Programs")] {
-            add("Git Bash", base.join(r"Git\usr\bin\bash.exe"), &["--login", "-i"]);
+        for exe in programs::in_git(r"usr\bin\bash.exe") {
+            add("Git Bash", exe, &["--login", "-i"]);
         }
     }
     #[cfg(unix)]
@@ -287,21 +294,11 @@ fn shells() -> Vec<Shell> {
     found
 }
 
-/// An AppImage puts its own libraries in these variables, which would break the person's programs.
-fn without(value: &OsStr, mount: &Path) -> Option<OsString> {
-    let kept: Vec<PathBuf> = std::env::split_paths(value).filter(|p| !p.starts_with(mount)).collect();
-    std::env::join_paths(kept).ok().filter(|v| !v.is_empty())
-}
-
-fn command(shell: &Shell) -> CommandBuilder {
-    let mut cmd = CommandBuilder::new(&shell.exe);
-    cmd.args(shell.args);
-    if let Some(mount) = std::env::var_os("APPDIR").filter(|d| cfg!(target_os = "linux") && !d.is_empty()) {
-        for (k, v) in std::env::vars_os().filter(|(_, v)| v.to_string_lossy().contains(&*mount.to_string_lossy())) {
-            match without(&v, Path::new(&mount)) {
-                Some(v) => cmd.env(k, v),
-                None => cmd.env_remove(k),
-            }
+fn prepare(cmd: &mut CommandBuilder, env: Vec<(OsString, Option<OsString>)>) {
+    for (k, v) in env {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
         }
     }
     cmd.env("TERM", "xterm-256color");
@@ -310,6 +307,50 @@ fn command(shell: &Shell) -> CommandBuilder {
     if cfg!(target_os = "macos") && std::env::var_os("LANG").is_none() {
         cmd.env("LANG", "en_US.UTF-8");
     }
+}
+
+/// A program of the person's own, given its words as they are: no shell reads them, so a file's
+/// name can't turn into a command.
+fn program(words: &[String], env: HashMap<String, String>, dir: &Path) -> Result<CommandBuilder> {
+    let (name, args) = words.split_first().context("nothing to run")?;
+    let exe = programs::find(name, dir).with_context(|| format!("{name} isn't installed on this computer. If you just installed it, restart Orbis"))?;
+    programs::check_args(&exe, args.iter().map(String::as_str))?;
+    programs::check_folder(&exe, dir)?;
+    started(&exe, args, env, dir)
+}
+
+fn started(exe: &Path, args: &[String], env: HashMap<String, String>, dir: &Path) -> Result<CommandBuilder> {
+    // First, so it can't replace what is set for safety after it.
+    let asked = |cmd: &mut CommandBuilder| env.iter().for_each(|(k, v)| cmd.env(k, v));
+    let mut cmd = if programs::is_batch(exe) {
+        // Given a batch file, Windows starts its command prompt, which would take a & in an argument for
+        // the end of the command. A variable is put in before the line is read, so the quotes hold.
+        let words = std::iter::once(exe.to_string_lossy().into_owned()).chain(args.iter().cloned());
+        let line: Vec<String> = words.map(|w| format!("\"{w}{}\"", "\\".repeat(w.len() - w.trim_end_matches('\\').len()))).collect();
+        let line = line.join(" ");
+        if line.encode_utf16().count() > 7800 {
+            bail!("that is more than Windows can hand to {}", exe.display()); // it would do nothing and call that a success
+        }
+        let prompt = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join(r"System32\cmd.exe");
+        let mut cmd = CommandBuilder::new(prompt);
+        cmd.args(["/d", "/v:off", "/c", "%ORBIS_LINE%"]);
+        asked(&mut cmd);
+        cmd.env("ORBIS_LINE", line);
+        cmd
+    } else {
+        let mut cmd = CommandBuilder::new(exe);
+        cmd.args(args);
+        asked(&mut cmd);
+        cmd
+    };
+    prepare(&mut cmd, programs::env(dir));
+    Ok(cmd)
+}
+
+fn command(shell: &Shell) -> CommandBuilder {
+    let mut cmd = CommandBuilder::new(&shell.exe);
+    cmd.args(shell.args);
+    prepare(&mut cmd, programs::scrubbed());
     if shell.name == "Git Bash" {
         cmd.env("MSYSTEM", "MINGW64");
         cmd.env("CHERE_INVOKING", "1"); // stay in this folder
@@ -348,14 +389,34 @@ pub fn terminal_setup(terms: State<Terminals>) -> Setup {
 #[tauri::command(async)]
 pub fn terminal_open(app: State<App>, terms: State<Terminals>, shell: String, cols: u16, rows: u16, out: Channel<InvokeResponseBody>) -> Cmd<u32> {
     let shell = shells().into_iter().find(|s| s.name == shell).ok_or("that shell isn't on this computer")?;
-    let send = move |o| {
+    let dir = app.folder().ix.v.root.clone();
+    text(terms.start(command(&shell), None, &dir, cols, rows, sender(out)).with_context(|| format!("couldn't start {}", shell.name)))
+}
+
+/// Starts one program in the open folder, in a terminal of its own that ends with it. The folder
+/// has to be trusted: Run, agents and project tasks all go through this.
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+pub fn terminal_run(app: State<App>, terms: State<Terminals>, words: Vec<String>, env: HashMap<String, String>, cols: u16, rows: u16, out: Channel<InvokeResponseBody>) -> Cmd<u32> {
+    let folder = text(app.trusted())?;
+    let dir = &folder.ix.v.root;
+    let cmd = text(program(&words, env, dir))?;
+    let id = text(terms.start(cmd, Some(words[0].clone()), dir, cols, rows, sender(out)).with_context(|| format!("couldn't start {}", words[0])))?;
+    // Another folder was opened meanwhile, and its page knows nothing of this one.
+    if !Arc::ptr_eq(&folder, &app.folder()) {
+        terms.close(id);
+        return Err("another folder was opened".into());
+    }
+    Ok(id)
+}
+
+fn sender(out: Channel<InvokeResponseBody>) -> impl Fn(Out) + Send + Sync + 'static {
+    move |o| {
         let _ = out.send(match o {
             Out::Data(bytes) => InvokeResponseBody::Raw(bytes),
             Out::Exit(code) => InvokeResponseBody::Json(format!(r#"{{"exit":{code}}}"#)),
         });
-    };
-    let dir = app.folder().ix.v.root.clone();
-    text(terms.start(command(&shell), &dir, cols, rows, send).with_context(|| format!("couldn't start {}", shell.name)))
+    }
 }
 
 /// The page sends one of these at a time, so what is typed stays in order.
@@ -407,11 +468,14 @@ mod tests {
 
     impl Run {
         fn new(dir: &Path) -> Run {
-            let all = Terminals::default();
             let shell = shells().into_iter().find(|s| s.name == if cfg!(windows) { "Command Prompt" } else { "sh" }).expect("a shell");
+            Self::of(command(&shell), None, dir)
+        }
+        fn of(cmd: CommandBuilder, runs: Option<String>, dir: &Path) -> Run {
+            let all = Terminals::default();
             let (tx, out) = channel();
             let tx = Mutex::new(tx);
-            let id = all.start(command(&shell), dir, 100, 30, move |o| drop(lock(&tx).send(o))).unwrap();
+            let id = all.start(cmd, runs, dir, 100, 30, move |o| drop(lock(&tx).send(o))).unwrap();
             let run = Run { all, id, out, seen: String::new() };
             if cfg!(windows) {
                 run.key("\x1b[1;1R"); // it asks where the cursor is before it says anything
@@ -477,6 +541,35 @@ mod tests {
     }
 
     #[test]
+    fn runs_a_program_with_its_words_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let words = ["git", "-c", "alias.say=!f() { echo \"[$1]\"; exit 3; }; f", "say", "a & b; $(x) 'q'"].map(String::from);
+        let cmd = program(&words, HashMap::new(), dir.path()).unwrap();
+        let mut r = Run::of(cmd, Some("git".into()), dir.path());
+        assert_eq!(r.all.busy().first().map(|b| b.name.as_str()), Some("git"));
+        assert_eq!(r.until(""), Some(3), "{:?}", r.seen);
+        assert!(r.seen.contains("[a & b; $(x) 'q']"), "{:?}", r.seen);
+        assert!(program(&["no-such-program".into()], HashMap::new(), dir.path()).unwrap_err().to_string().contains("isn't installed"));
+    }
+
+    /// npm, and agents installed with it, are batch files.
+    #[test]
+    #[cfg(windows)]
+    fn runs_a_batch_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let bat = dir.path().join("a tool & more.cmd");
+        // As in what npm installs: the words go on through `%*`.
+        std::fs::write(&bat, "@git -c alias.say=\"!f() { printf '<%%s>' \\\"$@\\\"; }; f\" say %*\r\n@exit /b 4\r\n").unwrap();
+        let args = ["x y & z", "a&echo.>pwned", r"C:\dir\"].map(String::from);
+        assert!(started(&bat, &["x".repeat(8000)], HashMap::new(), dir.path()).is_err(), "too long to arrive");
+        let theirs = HashMap::from([("orbis_line".to_string(), "exit 3".to_string())]);
+        let mut r = Run::of(started(&bat, &args, theirs, dir.path()).unwrap(), Some("tool".into()), dir.path());
+        assert_eq!(r.until(""), Some(4), "{:?}", r.seen);
+        assert!(r.seen.contains(r"<x y & z><a&echo.>pwned><C:\dir\>"), "{:?}", r.seen);
+        assert!(!dir.path().join("pwned").exists());
+    }
+
+    #[test]
     fn a_flood_waits_for_the_page() {
         let f = Arc::new(Flow::default());
         f.sent(MAX_BEHIND);
@@ -494,13 +587,5 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
         f.close();
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn appimage_paths_are_left_out() {
-        let keep = |v: &str| without(OsStr::new(v), Path::new("/tmp/.mount_x")).map(|v| v.into_string().unwrap());
-        assert_eq!(keep("/tmp/.mount_x/usr/bin:/usr/bin").as_deref(), Some("/usr/bin"));
-        assert_eq!(keep("/tmp/.mount_x/usr/lib"), None);
     }
 }
