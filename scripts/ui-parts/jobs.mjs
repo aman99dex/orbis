@@ -16,6 +16,8 @@ export default async ({ check, js, until, click, key, shot, at, button, load }) 
 
   await start({ words: ['python', './a b.py'], title: 'a b.py', slot: 'x', env: { A: '1' } })
   await until(asking); await click(await button('Yes, I trust it'))
+  check('a double click on what asked does not answer yes', (await ran()) === 0 && await js(`return !!${asking}`))
+  await until(`!document.querySelector('dialog[open] button:disabled')`); await click(await button('Yes, I trust it'))
   check('yes runs it, its words as they are', await until(`window.__got?.code === 0`, 10000) && JSON.stringify(await js(`return window.__mock.ran`)) === '[{"words":["python","./a b.py"],"env":{"A":"1"}}]', JSON.stringify(await got()))
   check('and gives back what it printed', (await got()).text === 'ran python ./a b.py', JSON.stringify(await got()))
   check('the tab says so and shows what ran', (await tabs()) === 'a b.py (done)' && (await js(`return document.querySelector('.terminal .ran').innerText.trim()`)) === 'python "./a b.py"')

@@ -100,11 +100,17 @@ pub fn remember(file: &Path, dir: &Path) -> Result<()> {
 /// Remembers that programs may run for `dir`. `file` is with the app's settings: a folder can't vouch for itself.
 pub fn trust(file: &Path, dir: &Path) -> Result<()> {
     let mut all = load(file);
-    if !all.iter().any(|p| p == dir) {
-        all.push(dir.to_path_buf());
+    let dir = fs::canonicalize(dir)?;
+    if !all.contains(&dir) {
+        all.push(dir);
     }
     fs::create_dir_all(file.parent().context("no config folder")?)?;
     fs::write(file, serde_json::to_vec_pretty(&all)?).with_context(|| format!("save {}", file.display()))
+}
+
+/// By where the folder really is: a link or a drive letter can come to mean another one.
+pub fn is_trusted(file: &Path, dir: &Path) -> bool {
+    fs::canonicalize(dir).is_ok_and(|d| load(file).contains(&d))
 }
 
 /// -root, then ORBIS_ROOT, then the last folder if it is still there, then the default.
@@ -151,12 +157,23 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("config/trusted.json");
         assert!(load(&file).is_empty());
-        for dir in ["/a", "/a", "/b"] {
-            trust(&file, Path::new(dir)).unwrap();
+        let [a, b, link] = ["a", "b", "link"].map(|n| tmp.path().join(n));
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        trust(&file, &a).unwrap();
+        trust(&file, &a).unwrap();
+        assert_eq!(load(&file).len(), 1);
+        assert_eq!([&a, &b, &link].map(|d| is_trusted(&file, d)), [true, false, false]);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&a, &link).unwrap();
+            assert!(is_trusted(&file, &link));
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&b, &link).unwrap();
+            assert!(!is_trusted(&file, &link), "the same path, another folder");
         }
-        assert_eq!(load(&file), [PathBuf::from("/a"), "/b".into()]);
         fs::write(&file, "broken").unwrap();
-        assert!(load(&file).is_empty(), "a damaged list trusts nothing");
+        assert!(!is_trusted(&file, &a), "a damaged list trusts nothing");
     }
 
     #[test]

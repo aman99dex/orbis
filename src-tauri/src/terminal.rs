@@ -14,7 +14,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::Serialize;
 use tauri::State;
@@ -315,30 +315,36 @@ fn program(words: &[String], env: HashMap<String, String>, dir: &Path) -> Result
     let (name, args) = words.split_first().context("nothing to run")?;
     let exe = programs::find(name, dir).with_context(|| format!("{name} isn't installed on this computer. If you just installed it, restart Orbis"))?;
     programs::check_args(&exe, args.iter().map(String::as_str))?;
-    Ok(started(&exe, args, env))
+    programs::check_folder(&exe, dir)?;
+    started(&exe, args, env, dir)
 }
 
-fn started(exe: &Path, args: &[String], env: HashMap<String, String>) -> CommandBuilder {
+fn started(exe: &Path, args: &[String], env: HashMap<String, String>, dir: &Path) -> Result<CommandBuilder> {
+    // First, so it can't replace what is set for safety after it.
+    let asked = |cmd: &mut CommandBuilder| env.iter().for_each(|(k, v)| cmd.env(k, v));
     let mut cmd = if programs::is_batch(exe) {
         // Given a batch file, Windows starts its command prompt, which would take a & in an argument for
         // the end of the command. A variable is put in before the line is read, so the quotes hold.
         let words = std::iter::once(exe.to_string_lossy().into_owned()).chain(args.iter().cloned());
         let line: Vec<String> = words.map(|w| format!("\"{w}{}\"", "\\".repeat(w.len() - w.trim_end_matches('\\').len()))).collect();
+        let line = line.join(" ");
+        if line.encode_utf16().count() > 7800 {
+            bail!("that is more than Windows can hand to {}", exe.display()); // it would do nothing and call that a success
+        }
         let prompt = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join(r"System32\cmd.exe");
         let mut cmd = CommandBuilder::new(prompt);
         cmd.args(["/d", "/v:off", "/c", "%ORBIS_LINE%"]);
-        cmd.env("ORBIS_LINE", line.join(" "));
+        asked(&mut cmd);
+        cmd.env("ORBIS_LINE", line);
         cmd
     } else {
         let mut cmd = CommandBuilder::new(exe);
         cmd.args(args);
+        asked(&mut cmd);
         cmd
     };
-    prepare(&mut cmd, programs::env());
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    cmd
+    prepare(&mut cmd, programs::env(dir));
+    Ok(cmd)
 }
 
 fn command(shell: &Shell) -> CommandBuilder {
@@ -555,7 +561,9 @@ mod tests {
         // As in what npm installs: the words go on through `%*`.
         std::fs::write(&bat, "@git -c alias.say=\"!f() { printf '<%%s>' \\\"$@\\\"; }; f\" say %*\r\n@exit /b 4\r\n").unwrap();
         let args = ["x y & z", "a&echo.>pwned", r"C:\dir\"].map(String::from);
-        let mut r = Run::of(started(&bat, &args, HashMap::new()), Some("tool".into()), dir.path());
+        assert!(started(&bat, &["x".repeat(8000)], HashMap::new(), dir.path()).is_err(), "too long to arrive");
+        let theirs = HashMap::from([("orbis_line".to_string(), "exit 3".to_string())]);
+        let mut r = Run::of(started(&bat, &args, theirs, dir.path()).unwrap(), Some("tool".into()), dir.path());
         assert_eq!(r.until(""), Some(4), "{:?}", r.seen);
         assert!(r.seen.contains(r"<x y & z><a&echo.>pwned><C:\dir\>"), "{:?}", r.seen);
         assert!(!dir.path().join("pwned").exists());
