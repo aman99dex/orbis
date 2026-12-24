@@ -44,7 +44,7 @@ Order follows SPEC.md build order. Each task: tests green (`go test ./...`) befo
 - [x] Quick capture from a global shortcut
 - [x] Import from Notion and Obsidian; agent skill
 - [x] Four fresh reviews (interface, security, data safety, first use), findings fixed
-- [x] Release 0.2.0, then 0.2.1 (code editor, drawing fixes)
+- [x] Release 0.2.0, then 0.2.1 (code editor, drawing fixes) and 0.3.0 (terminal)
 - [x] Terminal: real shells in tabs (portable-pty + xterm.js), out of reach of pages and MCP
 - [ ] Use it by hand on a Mac and on Linux (only automatic checks so far)
 - [ ] By hand: drop files on the window, a real second screen, print and save dialogs, the capture shortcut, a real Notion export
