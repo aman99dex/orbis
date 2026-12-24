@@ -34,16 +34,16 @@
     if (!differs) return endings(a.text, b.text, true)
     return a.kind === 'odd' || b.kind === 'odd' ? 'This file isn’t UTF-8 text, so some characters show as �.' : ''
   })
-  const extra = $derived([
-    cur && differs && cur.old.text && cur.new.text ? endings(cur.old.text, cur.new.text, false) : '',
-    file.mode ? `${file.mode}.` : '',
-  ].filter(Boolean).join(' '))
   const all = $derived.by(() => {
     if (!cur || !readable(cur.old) && cur.old.kind !== 'none' || !readable(cur.new) && cur.new.kind !== 'none') return []
     const a = lines(cur.old.text), b = lines(cur.new.text)
     return rows(a, b, diffLines(a, b))
   })
   const differs = $derived(all.some((r) => !r.same))
+  const extra = $derived([
+    cur && differs && cur.old.text && cur.new.text ? endings(cur.old.text, cur.new.text, false) : '',
+    file.mode ? `${file.mode}.` : '',
+  ].filter(Boolean).join(' '))
   const parts = $derived(fold(all.slice(0, MOST)))
   const hidden = $derived(file.path.split('/').some((p) => p.startsWith('.') || p === 'node_modules' || p === '__pycache__'))
 </script>
@@ -106,8 +106,8 @@
   .gone { background: color-mix(in srgb, var(--danger) 14%, transparent); }
   .added { background: color-mix(in srgb, var(--code-text) 16%, transparent); }
   .gone::before, .added::before { position: absolute; left: 7px; }
-  .gone::before { content: '−' / 'removed: '; color: var(--danger); }
-  .added::before { content: '+' / 'added: '; color: var(--code-text); }
+  .gone::before { content: '−'; content: '−' / 'removed: '; color: var(--danger); }
+  .added::before { content: '+'; content: '+' / 'added: '; color: var(--code-text); }
   .gap td { padding: 0; }
   .gap button { width: 100%; border-radius: 0; padding: 3px 10px; background: var(--sheet-2); color: var(--ink-2); font: 600 14px/1.4 var(--ui); text-align: left; }
   .gap button:focus-visible { outline-offset: -2px; }
