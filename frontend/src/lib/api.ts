@@ -6,10 +6,14 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 
 export type Card = {
   path: string; type: string; title: string; summary: string
-  tags?: string[]; project?: string; links?: string[]; created_by?: string; session?: string
+  tags?: string[]; aliases?: string[]; project?: string; links?: string[]; created_by?: string; session?: string
   updated: string
 }
-export type Doc = { card: Card; content: string; text: boolean; size: number; revision: string }
+export type Value = string | number | boolean | (string | number | boolean)[]
+export type Props = Record<string, any>
+export type Doc = { card: Card; content: string; text: boolean; size: number; revision: string; props?: Props }
+export type PropRow = { path: string; title: string; updated: number; props: Props }
+export type Reference = { path: string; line: string }
 export type Edge = { from: string; to: string; kind: string }
 export type GNode = { id: string; label: string; kind: string; agent?: boolean }
 export type Hood = { cards: Card[]; edges: Edge[] }
@@ -35,6 +39,8 @@ export const cards = () => call<Card[]>('cards')
 export const search = (q: string) => call<Card[]>('search', { q })
 export const openDoc = (path: string) => call<Doc>('open_doc', { path })
 export const saveContent = (path: string, content: string, revision: string) => call<string>('save_content', { path, content, revision })
+/** Saves a pasted or dropped image in the folder; resolves to its path. The bytes go raw, not as JSON. */
+export const saveImage = (bytes: Uint8Array) => (mock ? mock.invoke('save_image', { bytes }) : invoke('save_image', bytes)) as Promise<string>
 export const saveCard = (card: Card) => call<string>('save_card', { card })
 /** Changes only the title, so the rest of the card stays as it is on disk. */
 export const setTitle = (path: string, title: string) => call<null>('set_title', { path, title })
@@ -44,8 +50,31 @@ export const folderInfo = () => call<FolderInfo>('folder_info')
 export const openFolder = (path: string | null) => call<string | null>('open_folder', { path })
 export const reveal = (path: string | null) => call<null>('reveal', { path })
 export const folders = () => call<string[]>('folders')
+/** Writes a new file next to the drawing at `path` and returns its path. Never overwrites. */
+export const saveExport = async (path: string, ext: 'png' | 'svg', blob: Blob) =>
+  call<string>('save_export', { path, ext, data: Array.from(new Uint8Array(await blob.arrayBuffer())) })
 export const createFolder = (path: string) => call<null>('create_folder', { path })
-export const rename = (path: string, to: string) => call<string>('rename', { path, to })
+/** Renames, and rewrites links to the file; how many files changed is announced as `orbis:links`. */
+export async function rename(path: string, to: string): Promise<string> {
+  const r = await call<{ path: string; updated: string[]; failed: string[] }>('rename', { path, to })
+  if (r.updated.length || r.failed.length) window.dispatchEvent(new CustomEvent('orbis:links', { detail: r }))
+  return r.path
+}
+export async function renameFolder(path: string, to: string): Promise<string> {
+  const r = await call<{ path: string; updated: string[]; failed: string[] }>('rename_folder', { path, to })
+  if (r.updated.length || r.failed.length) window.dispatchEvent(new CustomEvent('orbis:links', { detail: r }))
+  return r.path
+}
+export const trashFolder = (path: string) => call<boolean>('trash_folder', { path })
+export const rows = (folder: string) => call<PropRow[]>('rows', { folder })
+export const setProperty = (path: string, key: string, value: Value | null) => call<null>('set_property', { path, key, value })
+export const references = (path: string) => call<{ linked: Reference[]; mentions: Reference[] }>('references', { path })
+export const createText = (path: string, content: string) => call<null>('create_text', { path, content })
+/** '' turns quick capture off; rejects with why it can't be on. */
+export const setCaptureShortcut = (shortcut: string) => call<null>('set_capture_shortcut', { shortcut })
+export const captureAppend = (text: string) => call<null>('capture_append', { text })
+export const captureClose = () => call<null>('capture_close')
+export const setBlockExternal = (on: boolean) => call<null>('set_block_external', { on })
 export const importPaths = (paths: string[]) => call<string[]>('import_paths', { paths })
 export const versionContent = (path: string, id: string) => call<string>('version_content', { path, id })
 export const agentChanges = () => call<AgentChange[]>('agent_changes')
@@ -61,10 +90,32 @@ export const openExternal = (url: string) => call<null>('open_external', { url }
 export const agentCommand = () => call<string>('agent_command')
 export const exportZip = () => call<string>('export_zip')
 export const importZip = () => call<ImportResult | null>('import_zip')
+export type Brought = { folder: string; pages: number; databases: number; files: number; skipped: { name: string; reason: string }[] }
+/** Shows the native picker; null if cancelled. Nothing is written until `bringImport`. */
+export const bringPreview = (kind: 'notion' | 'folder') => call<Brought | null>('bring_preview', { kind })
+export const bringImport = () => call<Brought>('bring_import')
+export type Query = { text: string; case: boolean; word: boolean; regex: boolean }
+export type Hit = { line: number; pieces: { pre: string; hit: string; new: string }[]; tail: string }
+export type Found = { files: { path: string; revision: string; hits: Hit[] }[]; capped: boolean; unreadable: string[] }
+export type Changed = { path: string; id: string; revision: string }
+export type Outcome = { count: number; changed: Changed[]; skipped: { path: string; reason: string }[] }
+export type Task = { path: string; line: number; raw: string; text: string; done: boolean; due: string }
+export const find = (query: Query, withText: string) => call<Found>('find', { query, with: withText })
+export const replace = (query: Query, withText: string, picks: { path: string; revision: string; lines: number[] }[]) =>
+  call<Outcome>('replace', { query, with: withText, picks })
+export const undoRewrite = (files: Changed[]) => call<Outcome>('undo_rewrite', { files })
+export const tags = () => call<{ tag: string; paths: string[] }[]>('tags')
+export const retag = (from: string, to: string | null) => call<Outcome>('retag', { from, to })
+export const tasks = () => call<Task[]>('tasks')
+export const setTask = (t: Task, done: boolean) => call<null>('set_task', { path: t.path, line: t.line, expected: t.raw, done })
 export const memoryMode = () => call<'local' | 'server' | ''>('memory_mode')
 export const memoryContext = () => call<string>('memory_context')
 export const recall = (q: string) => call<string>('recall', { q })
 export const setFullscreen = (on: boolean) => call<null>('set_fullscreen', { on })
+/** The second window of a talk. False means none opened (one screen and not `anyway`). */
+export const presenter = (open: boolean, anyway = false) => call<boolean>('presenter', { open, anyway })
+/** "" if cancelled. */
+export const exportHtml = (name: string, html: string) => call<string>('export_html', { name, html })
 
 /** URL of a vault file, served by the `vault` scheme. Slashes stay, so relative links inside HTML pages work. */
 export const vaultURL = (path: string): string =>

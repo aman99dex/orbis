@@ -1,6 +1,8 @@
 //! The Orbis folder: layout, path safety, node cards, history.
 //! Files on disk are the source of truth; everything else is a cache.
 
+mod find;
+mod links;
 mod text;
 
 use std::fs;
@@ -14,7 +16,14 @@ use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 use sha2::{Digest, Sha256};
 
+pub use find::{Changed, Find, Found, Outcome, Pick, Tag, Task, toggle_task};
+pub use links::{Reference, Renamed};
 pub use text::{extract_links, plain_text, slug, split_frontmatter};
+
+/// Frontmatter keys that make up the card; every other key is a property.
+pub const CARD_KEYS: [&str; 7] = ["title", "summary", "tags", "project", "links", "created_by", "session"];
+
+pub type Properties = serde_json::Map<String, serde_json::Value>;
 
 /// (node type, top-level folder)
 pub const TYPE_DIRS: [(&str, &str); 6] = [
@@ -46,6 +55,9 @@ pub struct Card {
     pub summary: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Other names a Markdown note answers to (`aliases:`); read only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub project: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -110,7 +122,8 @@ impl Vault {
     /// A free path for a new file: in `folder` if given, else in the folder for
     /// its type, else (a folder without the standard layout) at the top.
     pub fn new_path(&self, kind: &str, folder: Option<&str>, name: &str) -> String {
-        let dir = folder.unwrap_or_else(|| dir_for(kind).filter(|d| self.root.join(d).is_dir()).unwrap_or(""));
+        let home = if kind == "drawing" { "artifact" } else { kind };
+        let dir = folder.unwrap_or_else(|| dir_for(home).filter(|d| self.root.join(d).is_dir()).unwrap_or(""));
         let dir = dir.trim_matches('/');
         self.free_path(&if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") })
     }
@@ -180,6 +193,12 @@ impl Vault {
 
     /// The card and, for text files, the body without frontmatter (capped at 256 KiB).
     pub fn read(&self, rel: &str) -> Result<(Card, String)> {
+        let (card, body, _) = self.read_all(rel)?;
+        Ok((card, body))
+    }
+
+    /// `read`, plus a note's properties.
+    pub fn read_all(&self, rel: &str) -> Result<(Card, String, Properties)> {
         let (rel, abs) = self.at(rel)?;
         let rel = &rel;
         let meta = fs::metadata(&abs).with_context(|| format!("open {rel}"))?;
@@ -195,11 +214,13 @@ impl Vault {
             body = String::from_utf8_lossy(&raw).into_owned();
         }
         let mut c = Card::default();
+        let mut props = Properties::new();
         if is_md(rel) {
             let (fm, rest) = split_frontmatter(&body);
             // Bad frontmatter means no card; the file stays usable.
             if let Ok(m) = parse_front(fm) {
                 apply_front(&mut c, &m);
+                props = properties(&m);
             }
             body = rest.trim_start_matches(['\r', '\n']).to_string();
         } else if let Ok(raw) = fs::read(self.sidecar_path(rel)) {
@@ -216,7 +237,47 @@ impl Vault {
         }
         c.links.extend(extract_links(rel, &body));
         dedupe(&mut c.links);
-        Ok((c, body))
+        Ok((c, body, props))
+    }
+
+    /// Sets or (None) removes one property of a note, touching only that key's lines.
+    /// Returns whether the file changed.
+    pub fn set_property(&self, rel: &str, key: &str, value: Option<&serde_json::Value>) -> Result<bool> {
+        let rel = &clean(rel)?;
+        if !is_md(rel) {
+            bail!("only Markdown notes have properties");
+        }
+        if key.trim() != key || key.is_empty() || key.contains(['\n', '\r']) {
+            bail!("invalid property name {key:?}");
+        }
+        if CARD_KEYS.contains(&key) {
+            bail!("{key} is part of the card; change it there");
+        }
+        let scalar = |v: &serde_json::Value| !v.is_array() && !v.is_object() && !v.is_null();
+        if value.is_some_and(|v| !scalar(v) && !v.as_array().is_some_and(|a| a.iter().all(scalar))) {
+            bail!("a property is text, a number, true or false, or a list of those");
+        }
+        let raw = self.read_raw(rel)?;
+        let text = std::str::from_utf8(&raw).ok().with_context(|| format!("{rel} isn't UTF-8 text, so it can't be changed"))?;
+        if text::broken_frontmatter(text) {
+            bail!("{rel}: the properties at the top aren't valid YAML; fix them first");
+        }
+        let (fm, body) = split_frontmatter(text);
+        let want = parse_front(fm)?;
+        let value = value.map(serde_yaml_ng::to_value).transpose()?;
+        if want.get(key) == value.as_ref() {
+            return Ok(false);
+        }
+        let last = value.is_none() && want.len() == 1;
+        let mut out = set_keys(text, fm.to_string(), want, vec![(key, value)])?;
+        // The last property gone: no empty block left behind.
+        if last && split_frontmatter(std::str::from_utf8(&out)?).0.trim().is_empty() {
+            let bom = if text.starts_with('\u{FEFF}') { "\u{FEFF}" } else { "" };
+            out = format!("{bom}{}", body.strip_prefix("\r\n").or_else(|| body.strip_prefix('\n')).unwrap_or(body)).into_bytes();
+        }
+        self.snapshot(rel)?;
+        write_atomic(&self.resolve(rel)?, &out)?;
+        Ok(true)
     }
 
     /// The whole file exactly as stored, frontmatter included.
@@ -251,7 +312,10 @@ impl Vault {
             let out = match text {
                 Some(text) => {
                     let old = fs::read(&abs).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-                    strip_body_links(&mut c, split_frontmatter(text).1);
+                    let (fm, body) = split_frontmatter(text);
+                    let mut stored = Card::default();
+                    apply_front(&mut stored, &parse_front(fm)?);
+                    strip_body_links(&mut c, body, &stored.links);
                     with_card(text, split_frontmatter(&old).0, &c)?
                 }
                 None => content.to_vec(),
@@ -261,7 +325,7 @@ impl Vault {
         } else {
             self.snapshot(&c.path)?;
             write_atomic(&abs, content)?;
-            strip_body_links(&mut c, &String::from_utf8_lossy(content));
+            strip_body_links(&mut c, &String::from_utf8_lossy(content), &[]);
             self.write_sidecar(&c)?;
         }
         Ok(self.read(&c.path)?.0)
@@ -289,9 +353,10 @@ impl Vault {
         let text = String::from_utf8_lossy(&raw);
         if !is_md(&c.path) {
             let body = if is_text(&c.path) { &*text } else { "" };
-            let own = fs::read(self.sidecar_path(&c.path)).ok().and_then(|raw| serde_json::from_slice(&raw).ok());
-            unchanged(&mut c, &shown, own.unwrap_or_default());
-            strip_body_links(&mut c, body);
+            let own: Card = fs::read(self.sidecar_path(&c.path)).ok().and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default();
+            let stored = own.links.clone();
+            unchanged(&mut c, &shown, own);
+            strip_body_links(&mut c, body, &stored);
             return self.write_sidecar(&c);
         }
         if std::str::from_utf8(&raw).is_err() {
@@ -303,8 +368,9 @@ impl Vault {
         let (fm, body) = split_frontmatter(&text);
         let mut own = Card::default();
         apply_front(&mut own, &parse_front(fm)?);
+        let stored = own.links.clone();
         unchanged(&mut c, &shown, own);
-        strip_body_links(&mut c, body);
+        strip_body_links(&mut c, body, &stored);
         let out = with_card(&text, "", &c)?;
         if out == raw {
             return Ok(());
@@ -350,6 +416,29 @@ impl Vault {
         Ok(())
     }
 
+    /// Moves a folder and the cards of what is in it to the OS recycle bin; returns the files that were in it.
+    pub fn trash_folder(&self, rel: &str) -> Result<Vec<String>> {
+        let (rel, abs) = self.at(rel)?;
+        if !abs.is_dir() || abs.is_symlink() {
+            bail!("{rel} is not a folder");
+        }
+        let inside = format!("{rel}/");
+        let mut files = Vec::new();
+        self.walk(|p, _| {
+            files.extend(p.starts_with(&inside).then_some(p));
+            Ok(())
+        })?;
+        trash::delete(&abs).with_context(|| format!("move {rel} to the recycle bin"))?;
+        let cards = self.root.join(META_DIR).join("meta").join(&rel);
+        if cards.exists() {
+            trash::delete(&cards)?;
+        }
+        for p in &files {
+            self.keep_change(p)?;
+        }
+        Ok(files)
+    }
+
     /// Renames a file inside the vault, card included. Never overwrites.
     pub fn rename(&self, from: &str, to: &str) -> Result<String> {
         let ((from, a), (to, b)) = (self.at(from)?, self.at(to)?);
@@ -364,25 +453,35 @@ impl Vault {
         if b.exists() && !recase {
             bail!("{to} already exists");
         }
+        let name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+        if let Some(c) = name(&to).chars().find(|c| is_md(&to) && "#^[]|".contains(*c) && !name(&from).contains(*c)) {
+            bail!("a note's name can't contain {c} because links to it wouldn't work");
+        }
         fs::create_dir_all(b.parent().unwrap())?;
         fs::rename(&a, &b)?;
-        let (sa, sb) = (self.sidecar_path(&from), self.sidecar_path(&to));
+        self.carry(&from, &to)?;
+        Ok(to)
+    }
+
+    /// Moves what Orbis keeps about a file after the file itself: card, versions, agent mark.
+    fn carry(&self, from: &str, to: &str) -> Result<()> {
+        let (sa, sb) = (self.sidecar_path(from), self.sidecar_path(to));
         if sa.exists() {
             fs::create_dir_all(sb.parent().unwrap())?;
             fs::rename(sa, sb)?;
         }
         // Versions follow the file, joining any left by a deleted file of that name.
-        let (ha, hb) = (self.history_dir(&from), self.history_dir(&to));
-        for id in self.history(&from)? {
+        let (ha, hb) = (self.history_dir(from), self.history_dir(to));
+        for id in self.history(from)? {
             fs::create_dir_all(&hb)?;
             fs::rename(ha.join(&id), hb.join(&id))?;
         }
-        let (ma, mb) = (self.mark_path(&from), self.mark_path(&to));
+        let (ma, mb) = (self.mark_path(from), self.mark_path(to));
         if ma.exists() {
             fs::create_dir_all(mb.parent().unwrap())?;
             fs::rename(ma, mb)?;
         }
-        Ok(to)
+        Ok(())
     }
 
     /// Copies the current version into `.orbis/history/<path>/` so an agent's
@@ -398,7 +497,12 @@ impl Vault {
             return Ok(()); // already kept
         }
         fs::create_dir_all(&dir)?;
-        let id = Utc::now().format("%Y%m%dT%H%M%S%6fZ").to_string();
+        // Always after the newest one, even when that came from a clock running ahead: "the
+        // version just kept" is found by order.
+        const ID: &str = "%Y%m%dT%H%M%S%6fZ";
+        let now = Utc::now().naive_utc();
+        let last = self.history(&rel)?.first().and_then(|id| chrono::NaiveDateTime::parse_from_str(id, ID).ok());
+        let id = last.map_or(now, |l| now.max(l + chrono::Duration::microseconds(1))).format(ID).to_string();
         // Not fs::copy: on macOS that clones, which reports the original as changed.
         std::io::copy(&mut fs::File::open(&abs)?, &mut fs::File::create(dir.join(id))?)?;
         let all = self.history(&rel)?;
@@ -555,6 +659,9 @@ fn clean(rel: &str) -> Result<String> {
 
 /// Node type from the top-level folder, or from the extension outside the standard ones.
 pub fn type_of(rel: &str) -> &'static str {
+    if ext_of(rel) == ".excalidraw" {
+        return "drawing"; // wherever it lives, it opens on the canvas
+    }
     let top = rel.split_once('/').map_or("", |(top, _)| top);
     TYPE_DIRS.iter().find(|(_, d)| *d == top).map_or_else(|| type_for_ext(split_ext(rel).1), |(t, _)| t)
 }
@@ -596,6 +703,7 @@ pub fn type_for_ext(ext: &str) -> &'static str {
         ".md" | ".markdown" => "note",
         ".html" | ".htm" => "page",
         ".pdf" => "pdf",
+        ".excalidraw" => "drawing",
         ".png" | ".jpg" | ".jpeg" | ".gif" | ".webp" | ".svg" | ".bmp" | ".avif" => "image",
         _ => "file",
     }
@@ -606,6 +714,7 @@ pub fn default_ext(kind: &str) -> &'static str {
     match kind {
         "note" => ".md",
         "page" | "artifact" => ".html",
+        "drawing" => ".excalidraw",
         _ => ".txt",
     }
 }
@@ -642,6 +751,9 @@ fn apply_front(c: &mut Card, m: &Mapping) {
     c.title = s("title");
     c.summary = s("summary");
     c.tags = list("tags");
+    c.aliases = list("aliases");
+    dedupe(&mut c.tags);
+    dedupe(&mut c.aliases);
     c.project = s("project");
     c.links = list("links");
     c.created_by = s("created_by");
@@ -651,7 +763,7 @@ fn apply_front(c: &mut Card, m: &Mapping) {
 /// `text` with the card in its frontmatter, plus any keys only `old_fm` has. Lines that
 /// needn't change stay exactly as written: comments, `version: 1.10`, order, line ends.
 fn with_card(text: &str, old_fm: &str, c: &Card) -> Result<Vec<u8>> {
-    let (fm, body) = split_frontmatter(text);
+    let fm = split_frontmatter(text).0;
     let mut want = parse_front(fm)?;
     let mut own = Card::default();
     apply_front(&mut own, &want);
@@ -670,12 +782,11 @@ fn with_card(text: &str, old_fm: &str, c: &Card) -> Result<Vec<u8>> {
     .filter(|(.., same)| !same)
     .map(|(k, v, empty, _)| (k, (!empty).then_some(v)))
     .collect();
-    let known = ["title", "summary", "tags", "project", "links", "created_by", "session"];
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let yaml = |k: &str, v: &Value| -> Result<String> { Ok(serde_yaml_ng::to_string(&Mapping::from_iter([(Value::from(k), v.clone())]))?.replace('\n', eol)) };
     let mut new = fm.to_string();
     for (k, v) in parse_front(old_fm)? {
-        if let Some(name) = k.as_str().filter(|k| !known.contains(k) && !want.contains_key(*k)) {
+        if let Some(name) = k.as_str().filter(|k| !CARD_KEYS.contains(k) && !want.contains_key(*k)) {
             // As it was written: 1.10 must not come back as 1.1.
             new += &match key_lines(old_fm, name) {
                 Some(r) => old_fm[r].replace("\r\n", "\n").replace('\n', eol),
@@ -687,6 +798,15 @@ fn with_card(text: &str, old_fm: &str, c: &Card) -> Result<Vec<u8>> {
     if changes.is_empty() && new == fm {
         return Ok(text.into());
     }
+    set_keys(text, new, want, changes)
+}
+
+/// `text` with `changes` made to the frontmatter `new`, which should then read as `want`
+/// with the changes; None removes a key. Every other line stays as written.
+fn set_keys(text: &str, mut new: String, mut want: Mapping, changes: Vec<(&str, Option<Value>)>) -> Result<Vec<u8>> {
+    let body = split_frontmatter(text).1;
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let yaml = |k: &str, v: &Value| -> Result<String> { Ok(serde_yaml_ng::to_string(&Mapping::from_iter([(Value::from(k), v.clone())]))?.replace('\n', eol)) };
     for (k, v) in changes {
         let span = key_lines(&new, k);
         let line = v.as_ref().map(|v| yaml(k, v)).transpose()?.unwrap_or_default();
@@ -704,6 +824,13 @@ fn with_card(text: &str, old_fm: &str, c: &Card) -> Result<Vec<u8>> {
     let bom = if text.starts_with('\u{FEFF}') { "\u{FEFF}" } else { "" };
     let gap = if body.starts_with(['\r', '\n']) || body.is_empty() { "" } else { eol };
     Ok(format!("{bom}---{eol}{new}---{eol}{gap}{body}").into_bytes())
+}
+
+/// The keys of a note that aren't part of its card.
+fn properties(m: &Mapping) -> Properties {
+    m.iter()
+        .filter_map(|(k, v)| Some((k.as_str().filter(|k| !CARD_KEYS.contains(k))?.to_string(), serde_json::to_value(v).ok()?)))
+        .collect()
 }
 
 /// Where a top-level key and its value sit in frontmatter.
@@ -776,9 +903,10 @@ fn fill(c: &mut Card, from: Card) {
 }
 
 /// `read` merges links found in the body into the card; don't store those twice.
-fn strip_body_links(c: &mut Card, body: &str) {
+/// Those the file's own list (`stored`) already has stay in it.
+fn strip_body_links(c: &mut Card, body: &str, stored: &[String]) {
     let found = extract_links(&c.path, body);
-    c.links.retain(|l| !found.contains(l));
+    c.links.retain(|l| stored.contains(l) || !found.contains(l));
 }
 
 fn dedupe(v: &mut Vec<String>) {
@@ -790,6 +918,11 @@ fn dedupe(v: &mut Vec<String>) {
 fn write_atomic(abs: &Path, data: &[u8]) -> Result<()> {
     let dir = abs.parent().context("no parent folder")?;
     fs::create_dir_all(dir)?;
+    let name = abs.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    // Replacing a file by renaming over it would ignore this on macOS and Linux.
+    if fs::metadata(abs).is_ok_and(|m| m.permissions().readonly()) {
+        bail!("Can't save {name}: it is read-only");
+    }
     let mut b = tempfile::Builder::new();
     b.prefix(".orbis-tmp-");
     #[cfg(unix)]
@@ -809,11 +942,9 @@ fn write_atomic(abs: &Path, data: &[u8]) -> Result<()> {
             Err(e) => e,
         };
         let busy = cfg!(windows) && (e.error.kind() == std::io::ErrorKind::PermissionDenied || e.error.raw_os_error() == Some(32));
-        let read_only = fs::metadata(abs).is_ok_and(|m| m.permissions().readonly());
-        if !busy || read_only || left == 0 {
-            let why = if read_only { "it is read-only" } else { "another program is using it, or you don't have permission" };
-            let name = abs.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            return Err(e.error).context(if busy { format!("Can't save {name}: {why}") } else { format!("Can't save {name}") });
+        if !busy || left == 0 {
+            let why = if busy { ": another program is using it, or you don't have permission" } else { "" };
+            return Err(e.error).context(format!("Can't save {name}{why}"));
         }
         tmp = e.file;
         std::thread::sleep(std::time::Duration::from_millis(50));

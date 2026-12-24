@@ -2,10 +2,17 @@
 
 # Orbis: a local-first knowledge base for you and your AI coding agents (MCP)
 
-Local-first context for humans and coding agents. One small desktop app keeps your notes, HTML pages,
-agent artifacts, PDFs and images in a plain folder, lets you read, edit and present them, shows how they
+Local-first context for humans and coding agents. One desktop app keeps your notes, drawings, HTML pages,
+PDFs and images in a plain folder, lets you write, draw, organise and present them, shows how they
 connect, and lets any MCP-capable agent (Claude Code, Claude Desktop, Cursor, Codex, …) search and write
 to the same place. Your files stay on your machine. Written in Rust with [Tauri](https://tauri.app).
+
+<img src="docs/pictures/write.png" width="100%" alt="A note with a table, tasks, maths and a diagram, its properties and connections beside it">
+
+| | |
+|---|---|
+| <img src="docs/pictures/draw.png" alt="An Excalidraw drawing open in Orbis"> | <img src="docs/pictures/board.png" alt="Notes as a board with columns by status"> |
+| <img src="docs/pictures/present.png" alt="A note shown as slides"> | <img src="docs/pictures/orbit.png" alt="The notes connected to one talk"> |
 
 ## Download
 
@@ -38,6 +45,42 @@ The builds aren't code-signed, so your system warns you once.
   `APPIMAGE_EXTRACT_AND_RUN=1`.
 - A blank window on NVIDIA graphics: start with `WEBKIT_DISABLE_DMABUF_RENDERER=1`. Orbis sets this itself
   when it detects the NVIDIA driver.
+
+## What you can do with it
+
+On a Mac, read `Ctrl` as `⌘`. `Ctrl /` in the app lists every shortcut.
+
+- **Write.** Markdown that formats as you type: headings, tables, tasks, code, callouts, `$maths$` and Mermaid
+  diagrams are drawn in place, and turn back into plain text where your cursor is. Type `/` to insert something,
+  `[[` to link a note. Paste a picture and it is saved next to your notes; paste from a web page and it becomes
+  clean Markdown. Sections fold under their headings, and spelling is checked on Windows and macOS. The files stay ordinary `.md`.
+- **Draw.** Excalidraw is built in and works offline. Drawings are standard `.excalidraw` files; show one inside a
+  note with `![[flow.excalidraw]]`.
+- **Present.** `F5` turns any note into slides, split on `---` or on headings. Themes, columns, steps, a laser and
+  a pen, and a presenter window with your notes, the next slide and a timer. Export as PDF or as one HTML file.
+- **Organise.** Give notes properties and see a folder as a table, a board or a calendar. One list of all tasks,
+  one of all tags (rename or merge a tag everywhere). Pin the notes you use most, and drag files and folders where
+  they belong: links to them keep working, and each note shows what links to it. **Orbit** (`Ctrl G`) draws the connections.
+- **Find.** `Ctrl K` jumps to any file or command, `Alt ←` goes back. `Ctrl Shift F` finds and replaces across every note, shows each
+  change first, and can undo it. Text inside PDFs is searched too.
+- **Capture.** `Ctrl Shift Space`, from any app while Orbis is running, adds a line to today's note.
+- **Read anything.** HTML pages, PDFs, images and code open in the same window. HTML runs in a sandbox that can't
+  reach the app or your other files.
+- **Work with agents.** What an agent changes is marked in the note with its name, and you keep or undo it. If you
+  both edit at once, nothing is overwritten without asking.
+- **Undo the past.** Earlier versions of every changed file are kept on your computer.
+
+### Coming from Notion or Obsidian
+
+Choose *Bring notes in* from the settings menu.
+
+- **Obsidian:** open your vault as it is. Wikilinks, embeds, aliases, nested tags, callouts and comments work, and
+  nothing is moved or converted.
+- **Notion:** export as *Markdown & CSV* (or HTML) and pick the zip. The ids go from the names, links are fixed,
+  and database columns become properties. It all lands in a new folder.
+
+There is no account and no sync service. To use the same notes on two computers, keep the folder in Dropbox,
+OneDrive, iCloud, Syncthing or a Git repository.
 
 ## Build it yourself
 
@@ -132,19 +175,23 @@ args = ["mcp"]
 
 | Tool | What it does |
 |---|---|
-| `orbis_search` | Ranked full-text search → cards |
-| `orbis_list` | Recent cards, filter by type / tag / project |
-| `orbis_neighbors` | Linked files and files sharing a tag, project or session |
-| `orbis_read` | One file's card + text (PDFs/images: card + absolute path) |
+| `orbis_search` | Ranked full-text search → cards with the matching line |
+| `orbis_list` | Cards by type, tag, project, property or "changed since"; or all tags with counts; or open tasks with due dates |
+| `orbis_neighbors` | Backlinks with their line, plus files sharing a tag, project or session |
+| `orbis_read` | One file's card + text, or only its outline, one section or a line range (PDFs/images: card + absolute path) |
 | `orbis_write` | Create or replace a note/page/artifact with its card |
 | `orbis_import` | Copy a PDF, image or any file in with a card |
-| `orbis_edit` | Exact-text replacements in a file; all apply or none |
+| `orbis_edit` | Exact-text replacements, replace or insert around one section, tick a task; all apply or none |
 | `orbis_append` | Add to the end of a file, or under a heading in Markdown |
-| `orbis_update_card` | Change title, summary, tags, project or links, not the body |
-| `orbis_move` | Rename or move a file with its card; never overwrites |
+| `orbis_update_card` | Change title, summary, tags, project, links or properties, not the body |
+| `orbis_move` | Rename or move a file with its card, updating links to it; never overwrites |
 | `orbis_delete` | Move a file to the recycle bin |
 | `orbis_history` | List a file's saved versions, or restore one |
 | `orbis_recall` | Recall facts and past sessions from [Agentic Memory](https://github.com/aman99dex/Agentic_Memory), when it's set up (below) |
+
+Text files are also MCP resources (`orbis://notes/plan.md`), and there are two prompts, *Load context for this
+project* and *Save what we learned*. [docs/agent-skill/SKILL.md](docs/agent-skill/SKILL.md) is a ready skill file
+that teaches an agent to use Orbis well; *Connect an agent* in the app copies it.
 
 ## Agentic Memory (optional)
 
@@ -159,13 +206,6 @@ Orbis holds your files; Agentic Memory remembers facts and past sessions. With i
 
 For the app, set the variable as a user environment variable; for agents, put it in the MCP config
 (`claude mcp add orbis -e ORBIS_MEMORY_CMD=... -- /usr/bin/orbis mcp`).
-
-## The app
-
-Sidebar by type with search (`Ctrl K`), reader for Markdown/HTML/PDF/images/text, editor with autosave
-(`Ctrl E`), card panel (what agents see), **Orbit** graph (`Ctrl G`) where the focused file sits in the
-centre and each hop is a ring, slides from Markdown split on `---` (`F5`), export/import in the footer.
-HTML pages run in a sandbox that can't reach the app. On macOS use `⌘` for `Ctrl`.
 
 ## How it stores things
 

@@ -141,8 +141,10 @@ export function anchors(md: Md) {
 export function splitSlides(body: string): string[] {
   const lines = body.split(/\r?\n/)
   const rules: number[] = [], heads: number[] = []
-  let fence = ''
+  let fence = '', comment = false // nothing inside code or a `<!-- ... -->` block starts a slide
   lines.forEach((l, i) => {
+    if (comment) { comment = !l.includes('-->'); return }
+    if (!fence && /^ {0,3}<!--/.test(l) && !l.includes('-->') && lines.slice(i).some((x) => x.includes('-->'))) { comment = true; return }
     const f = l.match(/^ {0,3}(`{3,}|~{3,})/)?.[1]
     if (fence) { if (f && f[0] === fence[0] && f.length >= fence.length && l.trim() === f) fence = '' }
     else if (f) fence = f
@@ -194,19 +196,20 @@ export function resolvePath(from: string, href: string): string | null {
 }
 
 /** The file a `[[name]]` means: relative to the note, then from the root, then by name anywhere, then by title. */
-export function findFile(files: { path: string; title: string }[], from: string, name: string): string | null {
+export function findFile(files: { path: string; title: string; aliases?: string[] }[], from: string, name: string): string | null {
   const n = name.trim().replace(/\\/g, '/').toLowerCase()
   if (!n) return null
   const near = resolvePath(from.toLowerCase(), n.split('/').map(encodeURIComponent).join('/'))
   const bare = (p: string) => p.replace(/\.(md|markdown|html?|txt)$/, '')
-  const tests: ((path: string, title: string) => boolean)[] = [
+  const tests: ((path: string, title: string, aliases?: string[]) => boolean)[] = [
     (p) => p === near, (p) => bare(p) === near,
     (p) => p === n, (p) => bare(p) === n,
     (p) => p.endsWith(`/${n}`), (p) => bare(p).endsWith(`/${n}`),
     (_, t) => t === n,
+    (_, __, al) => !!al?.some((a) => a.toLowerCase() === n),
   ]
   for (const test of tests) {
-    const hit = files.find((f) => test(f.path.toLowerCase(), f.title.toLowerCase()))
+    const hit = files.find((f) => test(f.path.toLowerCase(), f.title.toLowerCase(), f.aliases))
     if (hit) return hit.path
   }
   return null
@@ -221,15 +224,17 @@ export function wikilinks(md: Md) {
     // Inside a table the pipe is written `\|`.
     const target = (bar < 0 ? m[2] : m[2].slice(0, bar)).replace(/\\$/, '').trim()
     const label = bar < 0 ? '' : m[2].slice(bar + 1).trim()
-    const [name, hash = ''] = target.split(/#(.*)/)
+    const [name, hash = ''] = target.split(target.includes('#') ? /#(.*)/ : /(?=\^)(.*)/).filter((s, i) => i !== 2)
     if (!name && !hash) return false
     if (!silent) {
-      if (m[1] && /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(name)) {
+      if (m[1] && /\.(png|jpe?g|gif|webp|svg|bmp|avif|excalidraw)$/i.test(name)) {
         const t = state.push('wiki_image', 'img', 0)
         t.meta = { name: name.trim(), label }
       } else {
         const frag = hash ? '#' + encodeURIComponent(hash.trim()) : ''
-        state.push('link_open', 'a', 1).attrs = [['href', name.trim() ? `orbis-wiki:${encodeURIComponent(name.trim())}${frag}` : frag]]
+        const open = state.push('link_open', 'a', 1)
+        open.attrs = [['href', name.trim() ? `orbis-wiki:${encodeURIComponent(name.trim())}${frag}` : frag]]
+        if (m[1]) open.attrSet('data-transclude', '') // obsidian.ts shows the note here
         state.push('text', '', 0).content = label || target.replace(/^#/, '')
         state.push('link_close', 'a', -1)
       }
@@ -238,9 +243,9 @@ export function wikilinks(md: Md) {
     return true
   })
   md.renderer.rules.wiki_image = (tokens, i) => {
-    const { name, label } = tokens[i].meta as { name: string; label: string }, width = /^\d+$/.test(label)
+    const { name, label } = tokens[i].meta as { name: string; label: string }, size = /^(\d+)(?:x(\d+))?$/.exec(label)
     const esc = md.utils.escapeHtml
-    return `<img data-embed="${esc(name)}" alt="${esc(width || !label ? name : label)}"${width ? ` width="${label}"` : ''}>`
+    return `<img data-embed="${esc(name)}" alt="${esc(size || !label ? name : label)}"${size ? ` width="${size[1]}"${size[2] ? ` height="${size[2]}"` : ''}` : ''}>`
   }
 }
 
@@ -249,4 +254,26 @@ export function keepEdits<T extends Record<string, unknown>>(typed: T, loaded: T
   if (!loaded) return next
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
   return Object.fromEntries(Object.keys(next).map((k) => [k, same(typed[k], loaded[k]) ? next[k] : typed[k]])) as T
+}
+
+/** `next` (joined with \n) with the line endings of `old`: untouched and edited lines keep theirs, new ones get the commonest. */
+export function keepEndings(old: string, next: string): string {
+  const parts = old.split(/(\r\n|\r|\n)/)
+  const ends = parts.filter((_, i) => i % 2)
+  const count = (e: string) => ends.filter((x) => x === e).length
+  const most = ['\n', '\r\n', '\r'].sort((a, b) => count(b) - count(a))[0]
+  if (count(most) === ends.length) return next.replace(/\n/g, most)
+  const was = parts.filter((_, i) => !(i % 2)), now = next.split('\n')
+  const own: (string | undefined)[] = []
+  let a = 0, b = 0
+  for (const h of [...(diffLines(was, now) ?? [{ start: 0, end: now.length, removed: was }]), { start: now.length, end: now.length, removed: [] }]) {
+    while (b < h.start) own[b++] = ends[a++]
+    // Lines replaced one for one are edits of the same lines.
+    for (let k = 0; k < h.removed.length && b + k < h.end; k++) own[b + k] = ends[a + k]
+    a += h.removed.length
+    b = h.end
+  }
+  const end = (i: number) => (i < now.length - 1 ? (own[i] ?? most) : '')
+  // A lone \r right before a \n would read as one line end and swallow the empty line between them.
+  return now.map((line, i) => line + (end(i) === '\r' && now[i + 1] === '' && end(i + 1) === '\n' ? '\r\n' : end(i))).join('')
 }

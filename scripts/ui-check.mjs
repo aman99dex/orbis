@@ -7,13 +7,14 @@
 //   ONLY=views,links node scripts/ui-check.mjs             # just these parts; JOBS=3 runs three at a time
 //   BROWSER_PATH=/path/to/chrome node scripts/ui-check.mjs
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 const out = process.argv[2] || join(tmpdir(), 'orbis-ui')
+mkdirSync(dirname(out), { recursive: true })
 const exe = [process.env.BROWSER_PATH,
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
   '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -33,7 +34,7 @@ async function cleanup() {
   for (const b of browsers) await b.stop()
   await server.close()
 }
-const watchdog = setTimeout(async () => { console.log('FAIL  timed out after 4 minutes'); await cleanup(); process.exit(1) }, 240_000)
+const watchdog = setTimeout(async () => { console.log('FAIL  timed out after 10 minutes'); await cleanup(); process.exit(1) }, 600_000)
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let fails = 0
@@ -122,7 +123,7 @@ async function part(label, checks) {
   /** The tree only renders what is visible, so scroll it until the row shows up. */
   const row = (name) => `await (async () => {
     const t = document.querySelector('.tree'), find = () => [...t.querySelectorAll('.row')].find(r => r.querySelector('.name')?.textContent === ${JSON.stringify(name)})
-    for (let y = 0; !find() && y <= t.scrollHeight; y += 200) { t.scrollTop = y; await new Promise(r => setTimeout(r, 30)) }
+    for (const wait of [30, 150]) for (let y = 0; !find() && y <= t.scrollHeight; y += 200) { t.scrollTop = y; await new Promise(r => setTimeout(r, wait)) }
     return find()
   })()`
   const openItem = async (name) => {
@@ -182,6 +183,7 @@ async function scrolling({ send, check, js, until, size, wheel, click, key, type
 
   // A long HTML page scrolls inside its frame.
   await openItem('Long report'); await sleep(1000)
+  check('it fills its area exactly', await js(`const w = (s) => document.querySelector(s).getBoundingClientRect().width; return Math.abs(w('.stage iframe') - w('.stage')) < 2`))
   let [x, y] = await at('.stage')
   const before = await shot('html-before')
   await wheel(x, y, 800, 4)
@@ -196,7 +198,7 @@ async function scrolling({ send, check, js, until, size, wheel, click, key, type
   check('editor scrolls with the mouse wheel', st > 1000, `scrollTop=${st}`)
   await click([x, y])
   await type('TYPED-BY-TEST ')
-  check('typing in the editor autosaves', await until(`document.querySelector('.wrap .status')?.textContent === 'Saved' && window.__mock.read('notes/long-handbook.md').includes('TYPED-BY-TEST')`))
+  check('typing in the editor autosaves', await until(`document.querySelector('.wrap .status span:last-child')?.textContent === 'Saved' && window.__mock.read('notes/long-handbook.md').includes('TYPED-BY-TEST')`))
   await shot('editor')
 
   await click(await button('Read'))
@@ -301,7 +303,7 @@ async function safety({ check, js, until, click, key, type, shot, at, byText, bu
   check('typing during a save saves both, with no false conflict', (await disk('notes/note-7.md')).includes('FIRST SECOND') && !(await hasConflict()))
 
   await edit('Note 8')
-  await click(await posOf(`[...document.querySelectorAll('.cm-line')].find(l => l.textContent === '# Note 8')`))
+  await click(await posOf(`[...document.querySelectorAll('.cm-line')].find(l => l.textContent.endsWith('Note 8'))`))
   await key('End')
   await agentWrites('notes/note-8.md', (await disk('notes/note-8.md')) + 'FROM-AGENT\n'); await sleep(800)
   check('an outside change appears in the open editor', (await editorText()).includes('FROM-AGENT') && !(await hasConflict()))
@@ -372,7 +374,7 @@ async function creating({ send, check, js, until, size, click, key, type, shot, 
   await until(`document.activeElement?.matches('.tree input')`)
   await type('Kickoff'); await key('Enter'); await sleep(900)
   const renamed = await disk('Projects/Kickoff.md')
-  check('F2 renames the file and keeps the text', renamed?.includes('UNSAVED-BEFORE-RENAME') && renamed.includes('title: Kickoff') && (await disk(inside)) === undefined && (await crumb()) === 'Projects/Kickoff.md', await crumb())
+  check('F2 renames the file and keeps the text', renamed?.includes('UNSAVED-BEFORE-RENAME') && /^(title: |# )Kickoff\r?$/m.test(renamed) && (await disk(inside)) === undefined && (await crumb()) === 'Projects/Kickoff.md', await crumb())
 
   // Tabs: plain click reuses, Ctrl+click and middle click add.
   const before = (await tabs()).length

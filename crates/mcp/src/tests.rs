@@ -2,6 +2,8 @@ use rmcp::RoleClient;
 use rmcp::model::{CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation};
 use rmcp::service::RunningService;
 
+use orbis_vault::split_frontmatter;
+
 use super::*;
 use crate::memory::tests::{fake_service, server};
 
@@ -285,7 +287,10 @@ async fn append_card_history_move() {
     fails(&c, "orbis_move", json!({"path": p, "new_path": "notes/ref.md"}), "already exists").await;
     fails(&c, "orbis_move", json!({"path": p, "new_path": "notes/done"}), "extension").await;
     let m = ok(&c, "orbis_move", json!({"path": p, "new_path": "notes/archive/log2.md"})).await;
-    assert_eq!(m, json!({"path": "notes/archive/log2.md", "linked_from": ["notes/ref.md"]}));
+    assert_eq!(m, json!({"path": "notes/archive/log2.md", "updated_links": ["notes/ref.md"]}));
+    ok(&c, "orbis_update_card", json!({"path": "notes/ref.md", "properties": {"status": "open", "n": 2}})).await;
+    let l = ok(&c, "orbis_list", json!({"property": "status", "value": "OPEN"})).await;
+    assert_eq!(l["results"][0]["properties"], json!({"status": "open", "n": 2}));
     let all = ok(&c, "orbis_list", json!({})).await;
     assert!(paths(&all).contains(&"notes/archive/log2.md") && !paths(&all).contains(&p), "{all}");
 }
@@ -367,4 +372,196 @@ async fn recall_listed_only_with_memory() {
     assert_eq!(got.recv().unwrap().1["namespace"], "orbis");
     let (bad, _v, _d) = connect_with(Some(server(&url, "wrong"))).await;
     fails(&bad, "orbis_recall", json!({"query": "x"}), "401").await;
+}
+
+/// The whole tool list an agent pays for on every session (~4 chars/token).
+#[tokio::test]
+async fn tool_list_token_budget() {
+    let (c, _v, _d) = connect().await;
+    let tools = c.list_all_tools().await.unwrap();
+    let tokens = serde_json::to_string(&tools).unwrap().len() / 4;
+    println!("{} tools ≈ {tokens} tokens", tools.len());
+    assert!(tokens <= 3500, "{tokens} tokens");
+}
+
+const DOC: &str = "---\ntitle: D\ntags: [work]\n---\n\n# Plan\nintro\n\n```md\n## Fake\n- [ ] in code\n```\n\n## Todo\n\n- [ ] ship it 📅 2026-02-01\n- [ ] call Sam\n\n## Notes\nalpha\n### Deep\nbeta\n\n# Other\n## Notes\ngamma\n";
+
+async fn doc() -> (Client, Vault, tempfile::TempDir) {
+    let (c, v, d) = connect().await;
+    v.write_raw("notes/d.md", DOC.as_bytes()).unwrap();
+    // Indexed, as the app's watcher would have.
+    ok(&c, "orbis_update_card", json!({"path": "notes/d.md", "properties": {"due": "2026-03-01"}})).await;
+    v.keep_change("notes/d.md").unwrap();
+    (c, v, d)
+}
+
+#[tokio::test]
+async fn read_outline_and_section() {
+    let (c, v, _d) = doc().await;
+    let p = "notes/d.md";
+    let o = ok(&c, "orbis_read", json!({"path": p, "outline": true})).await;
+    let heads: Vec<_> = o["outline"].as_array().unwrap().iter().map(|h| (h["heading"].as_str().unwrap(), h["line"].as_u64().unwrap())).collect();
+    assert_eq!(heads, [("# Plan", 1), ("## Todo", 9), ("## Notes", 14), ("### Deep", 16), ("# Other", 19), ("## Notes", 20)]);
+    assert!(o.get("content").is_none() && o["outline"][2]["chars"] == json!("## Notes\nalpha\n### Deep\nbeta\n".len()), "{o}");
+
+    let r = ok(&c, "orbis_read", json!({"path": p, "section": "Plan > Notes"})).await;
+    assert_eq!((&r["content"], &r["truncated"]), (&json!("## Notes\nalpha\n### Deep\nbeta\n"), &json!(false)));
+    assert_eq!(r["revision"], v.revision(p).unwrap());
+    let r = ok(&c, "orbis_read", json!({"path": p, "section": "Deep", "max_chars": 10})).await;
+    assert_eq!((&r["content"], &r["more"]), (&json!("### Deep\nb"), &json!("read on with offset: 17")));
+    // The line numbers in the outline are the ones offset takes.
+    let r = ok(&c, "orbis_read", json!({"path": p, "offset": 9, "limit": 1})).await;
+    assert_eq!((&r["content"], &r["more"]), (&json!("## Todo\n"), &json!("read on with offset: 10")));
+
+    fails(&c, "orbis_read", json!({"path": p, "section": "Notes"}), "Plan > Notes").await;
+    fails(&c, "orbis_read", json!({"path": p, "section": "Fake"}), "no heading").await;
+    fails(&c, "orbis_read", json!({"path": p, "section": "# Todo"}), "## Todo").await;
+    fails(&c, "orbis_read", json!({"path": p, "section": "Todo", "offset": 1}), "one of").await;
+    v.write_raw("pages/x.html", b"<h1>x</h1>").unwrap();
+    fails(&c, "orbis_read", json!({"path": "pages/x.html", "outline": true}), "Markdown").await;
+}
+
+#[tokio::test]
+async fn edit_sections() {
+    let (c, v, _d) = doc().await;
+    let p = "notes/d.md";
+    let original = raw(&v, p);
+    let edit = |e: Value| json!({"path": p, "edits": [e]});
+    for (e, why) in [
+        (json!({"heading": "Notes", "new_text": "x"}), "2 headings"),
+        (json!({"heading": "Fake", "new_text": "x"}), "no heading"),
+        (json!({"heading": "Todo", "old_text": "a", "new_text": "x"}), "exactly one"),
+        (json!({"heading": "Todo", "new_text": "x", "position": "under"}), "position"),
+        (json!({"heading": "Todo"}), "new_text is missing"),
+        (json!({"old_text": "intro", "new_text": "x", "position": "after"}), "position"),
+    ] {
+        fails(&c, "orbis_edit", edit(e), why).await;
+    }
+    fails(&c, "orbis_append", json!({"path": p, "content": "x", "heading": "Notes"}), "2 headings").await;
+    // A later bad edit leaves the earlier one unsaved.
+    fails(&c, "orbis_edit", json!({"path": p, "edits": [{"heading": "Todo", "new_text": "x"}, {"heading": "Nope", "new_text": "y"}]}), "edit 2 of 2").await;
+    assert_eq!(raw(&v, p), original);
+    assert!(v.agent_change(p).is_none());
+
+    // Body replaced, heading and blank lines around it kept, subsections included.
+    ok(&c, "orbis_edit", edit(json!({"heading": "Plan > Notes", "new_text": "new"}))).await;
+    assert_eq!(raw(&v, p), original.replace("alpha\n### Deep\nbeta\n", "new\n"));
+    ok(&c, "orbis_edit", edit(json!({"heading": "Todo", "new_text": "- [ ] one"}))).await;
+    assert!(raw(&v, p).contains("## Todo\n\n- [ ] one\n\n## Notes\n"), "{}", raw(&v, p));
+    // A heading line in new_text replaces the heading too.
+    ok(&c, "orbis_edit", edit(json!({"heading": "Todo", "new_text": "## Done\nnone"}))).await;
+    assert!(raw(&v, p).contains("```\n\n## Done\nnone\n\n## Notes\n"), "{}", raw(&v, p));
+    ok(&c, "orbis_edit", edit(json!({"heading": "Done", "new_text": "## Before\nb\n\n", "position": "before"}))).await;
+    ok(&c, "orbis_edit", edit(json!({"heading": "# Other", "new_text": "last", "position": "after"}))).await;
+    assert!(raw(&v, p).contains("## Before\nb\n\n## Done\n") && raw(&v, p).ends_with("gamma\nlast\n"), "{}", raw(&v, p));
+    assert!(v.agent_change(p).is_some());
+    assert!(v.undo_change(p).unwrap());
+    assert_eq!(raw(&v, p), original);
+
+    // CRLF stays CRLF; a heading that ends the file takes a body.
+    v.write_raw("notes/w.md", b"# A\r\nold\r\n\r\n# B").unwrap();
+    let e = json!({"path": "notes/w.md", "edits": [{"heading": "A", "new_text": "1\n2"}, {"heading": "B", "new_text": "3"}]});
+    ok(&c, "orbis_edit", e).await;
+    assert_eq!(raw(&v, "notes/w.md"), "# A\r\n1\r\n2\r\n\r\n# B\r\n3\r\n");
+    v.write_raw("files/t.txt", b"# A\n").unwrap();
+    fails(&c, "orbis_edit", json!({"path": "files/t.txt", "edits": [{"heading": "A", "new_text": "x"}]}), "Markdown").await;
+}
+
+#[tokio::test]
+async fn tasks_list_and_tick() {
+    let (c, v, _d) = doc().await;
+    let p = "notes/d.md";
+    v.write_raw("notes/e.md", b"- [ ] later\r\n- [x] done already\r\n1. [ ] call Sam due: 2026-01-05\r\n- [ ] call Sam\r\n").unwrap();
+    ok(&c, "orbis_update_card", json!({"path": "notes/e.md", "summary": "s"})).await;
+    let t = ok(&c, "orbis_list", json!({"show": "tasks"})).await;
+    let got: Vec<_> = t["tasks"].as_array().unwrap().iter().map(|t| (t["task"].as_str().unwrap(), t["due"].as_str().unwrap_or("-"))).collect();
+    assert_eq!(got, [("call Sam due: 2026-01-05", "2026-01-05"), ("ship it 📅 2026-02-01", "2026-02-01"), ("call Sam", "2026-03-01"), ("later", "-"), ("call Sam", "-")]);
+    assert_eq!(t["total"], 5, "the box inside code isn't a task");
+    assert_eq!(ok(&c, "orbis_list", json!({"show": "tasks", "tag": "work"})).await["total"], 2);
+    assert_eq!(ok(&c, "orbis_list", json!({"show": "tasks", "path": "notes/e.md", "limit": 1})).await["total"], 3);
+
+    let tick = |path: &str, e: Value| json!({"path": path, "edits": [e]});
+    fails(&c, "orbis_edit", tick("notes/e.md", json!({"task": "Sam", "done": true})), "lines [3, 4]").await;
+    fails(&c, "orbis_edit", tick(p, json!({"task": "in code", "done": true})), "no task").await;
+    fails(&c, "orbis_edit", tick(p, json!({"task": "ship it"})), "needs done").await;
+    // Exact text wins over a longer task that contains it.
+    ok(&c, "orbis_edit", tick("notes/e.md", json!({"task": "call Sam", "done": true}))).await;
+    ok(&c, "orbis_edit", tick("notes/e.md", json!({"task": "call Sam", "line": 3, "done": true}))).await;
+    assert!(raw(&v, "notes/e.md").ends_with("1. [x] call Sam due: 2026-01-05\r\n- [x] call Sam\r\n"), "{}", raw(&v, "notes/e.md"));
+    let r = ok(&c, "orbis_edit", tick("notes/e.md", json!({"task": "done already", "done": true}))).await;
+    assert_eq!(r["unchanged"], true);
+    ok(&c, "orbis_edit", tick("notes/e.md", json!({"task": "done already", "done": false}))).await;
+    assert!(raw(&v, "notes/e.md").contains("- [ ] done already\r\n"));
+}
+
+#[tokio::test]
+async fn lists_search_lines_backlinks() {
+    let (c, v, _d) = doc().await;
+    let t = ok(&c, "orbis_list", json!({"show": "tags"})).await;
+    assert_eq!(t, json!({"tags": {"work": 1}, "total": 1}));
+    assert!(paths(&ok(&c, "orbis_list", json!({"since": "2999-01-01"})).await).is_empty());
+    assert_eq!(paths(&ok(&c, "orbis_list", json!({"since": "2000-01-01T00:00:00Z"})).await), ["notes/d.md"]);
+    assert!(paths(&ok(&c, "orbis_list", json!({"since": "2999-01-01", "property": "due"})).await).is_empty());
+    fails(&c, "orbis_list", json!({"since": "yesterday"}), "YYYY-MM-DD").await;
+    fails(&c, "orbis_list", json!({"show": "folders"}), "tags or tasks").await;
+
+    let s = ok(&c, "orbis_search", json!({"query": "gamma"})).await;
+    assert_eq!((&s["results"][0]["line"], &s["results"][0]["match"]), (&json!(21), &json!("gamma")));
+
+    ok(&c, "orbis_write", json!({"title": "ref", "summary": "s", "content": "why: see [[d]] first"})).await;
+    let n = ok(&c, "orbis_neighbors", json!({"path": "notes/d.md"})).await;
+    assert_eq!(n["backlinks"], json!([{"path": "notes/ref.md", "line": "why: see [[d]] first"}]));
+
+    // Section reads still work on a note whose properties block is CRLF.
+    v.write_raw("notes/w.md", b"---\r\ntitle: W\r\n---\r\n\r\n# A\r\nx\r\n").unwrap();
+    let r = ok(&c, "orbis_read", json!({"path": "notes/w.md", "section": "A"})).await;
+    assert_eq!(r["content"], "# A\r\nx\r\n");
+}
+
+/// Two agents, each with its own server, on one folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_agents_editing_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::open(dir.path().join("vault")).unwrap();
+    let body: String = (0..10).map(|i| format!("## S{i}\nold\n\n- [ ] t{i}\n\n")).collect();
+    v.write_raw("notes/p.md", body.as_bytes()).unwrap();
+    let (a, b) = (Arc::new(claude_code(v.clone()).await), Arc::new(claude_code(v.clone()).await));
+    let rev = v.revision("notes/p.md").unwrap();
+    let tasks: Vec<_> = (0..10)
+        .map(|i| {
+            let (a, b) = (a.clone(), b.clone());
+            tokio::spawn(async move {
+                let section = json!({"path": "notes/p.md", "edits": [{"heading": format!("S{i}"), "new_text": format!("new{i}\n\n- [ ] t{i}")}]});
+                let tick = json!({"path": "notes/p.md", "edits": [{"task": format!("t{i}"), "done": true}]});
+                ok(&a, "orbis_edit", section).await;
+                ok(&b, "orbis_edit", tick).await;
+            })
+        })
+        .collect();
+    for t in tasks {
+        t.await.unwrap();
+    }
+    let out = raw(&v, "notes/p.md");
+    for i in 0..10 {
+        assert!(out.contains(&format!("## S{i}\nnew{i}\n\n- [x] t{i}\n")), "lost {i}: {out}");
+    }
+    // A stale revision is refused, so neither agent overwrites blind.
+    let stale = json!({"path": "notes/p.md", "revision": rev, "edits": [{"heading": "S0", "new_text": "mine"}]});
+    fails(&b, "orbis_edit", stale, "changed since").await;
+    fails(&b, "orbis_append", json!({"path": "notes/p.md", "content": "x", "revision": rev}), "changed since").await;
+    assert_eq!(raw(&v, "notes/p.md"), out);
+}
+
+#[tokio::test]
+async fn resources_and_prompts() {
+    let (c, _v, _d) = doc().await;
+    let all = c.list_all_resources().await.unwrap();
+    assert_eq!((all[0].uri.as_str(), all[0].name.as_str()), ("orbis://notes/d.md", "D"));
+    let r = c.read_resource(rmcp::model::ReadResourceRequestParams::new("orbis://notes/d.md")).await.unwrap();
+    assert!(serde_json::to_string(&r).unwrap().contains("call Sam"));
+    assert!(c.read_resource(rmcp::model::ReadResourceRequestParams::new("orbis://../secret.md")).await.is_err());
+    let names: Vec<_> = c.list_all_prompts().await.unwrap().into_iter().map(|p| p.name).collect();
+    assert_eq!(names, ["load-context", "save-learnings"]);
+    let p = c.get_prompt(rmcp::model::GetPromptRequestParams::new("load-context")).await.unwrap();
+    assert!(serde_json::to_string(&p).unwrap().contains("orbis_search"));
 }

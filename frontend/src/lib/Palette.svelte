@@ -3,7 +3,7 @@
   import * as api from './api'
   import Icon, { type IconName } from './Icon.svelte'
 
-  export type Command = { label: string; icon: IconName; hint?: string; run: () => void }
+  export type Command = { label: string; icon: IconName; hint?: string; words?: string; run: () => void }
   let { cards, commands, onopen, onclose }: {
     cards: api.Card[]; commands: Command[]; onopen: (p: string, newTab?: boolean) => void; onclose: () => void
   } = $props()
@@ -27,7 +27,13 @@
   })
 
   const files = $derived(q.trim() ? (found === q.trim() ? hits : []) : [...cards].sort((a, b) => b.updated.localeCompare(a.updated)).slice(0, 6))
-  const cmds = $derived(commands.filter((c) => c.label.toLowerCase().includes(q.trim().toLowerCase())))
+  // A match at the start of a word of the label comes first, then of the extra search words, then anywhere.
+  const cmds = $derived.by(() => {
+    const text = q.trim().toLowerCase()
+    const starts = (s: string) => (' ' + s.toLowerCase().replace(/[^\p{L}\p{N}’']+/gu, ' ')).includes(' ' + text)
+    const rank = (c: Command) => (!text || starts(c.label) ? 0 : starts(c.words ?? '') ? 1 : c.label.toLowerCase().includes(text) ? 2 : 3)
+    return commands.filter((c) => rank(c) < 3).sort((a, b) => rank(a) - rank(b))
+  })
   const count = $derived(files.length + cmds.length)
 
   function run(i: number, newTab = false) {

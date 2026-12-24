@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const [exe, out = join(tmpdir(), 'orbis-live')] = process.argv.slice(2)
-const PORT = 9300 + (process.pid % 600)
+const PORT = +(process.env.LIVE_PORT ?? 9300 + (process.pid % 600))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let fails = 0
 const check = (name, ok, extra = '') => { if (!ok) fails++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${extra !== '' ? `  (${extra})` : ''}`) }
@@ -43,7 +43,7 @@ let app, ws, send, errors
 async function start(args) {
   app = spawn(exe, args, { env: { ...process.env, ORBIS_ROOT: '', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT} --remote-allow-origins=*` }, stdio: ['ignore', 'ignore', 'inherit'] })
   app.done = new Promise((r) => app.on('exit', (code) => { app.code = code; r(code) }))
-  const page = await until(async () => (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((t) => t.type === 'page' && t.url.includes('tauri.localhost')), 20000)
+  const page = await until(async () => (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((t) => t.type === 'page' && t.url.includes('tauri.localhost')), 60000) // a new machine's first start is slow
   if (!page) throw new Error('the window did not open')
   ws = new WebSocket(page.webSocketDebuggerUrl)
   await new Promise((r) => ws.addEventListener('open', r))
@@ -104,7 +104,7 @@ async function agent(root) {
   return { stop: () => p.stdin.end(), call: async (name, args) => { const r = await rpc('tools/call', { name, arguments: args }); if (r.error || r.result.isError) throw new Error(JSON.stringify(r)); return r.result.content[0].text } }
 }
 
-const dog = setTimeout(() => { console.log('FAIL  timed out'); app?.kill(); process.exit(1) }, 150_000)
+const dog = setTimeout(() => { console.log('FAIL  timed out'); app?.kill(); process.exit(1) }, 300_000)
 let mcp
 const part = async (name, f) => { try { await f() } catch (e) { check(name, false, e.message); await shot('failed').catch(() => {}) } }
 try {
@@ -147,16 +147,19 @@ try {
   await part('html', async () => {
     await jump('page'); await crumb('Projects/page.html'); await sleep(800)
     const ctx = () => contexts.filter((c) => c.origin === '://' || c.origin.includes('vault') || c.origin === 'null').pop()
-    await wheel('.stage iframe', 3000, 5)
     await shot('html')
     const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()
     const frame = targets.find((t) => t.type === 'iframe' && t.url.includes('vault'))
-    let r
+    let r, f
     const code = `JSON.stringify([getComputedStyle(document.querySelector('h1')).color, scrollY + innerHeight >= document.documentElement.scrollHeight - 2])`
-    if (frame) {
-      const f = new WebSocket(frame.webSocketDebuggerUrl); await new Promise((r) => f.addEventListener('open', r))
-      r = await new Promise((r) => { f.addEventListener('message', (m) => r(JSON.parse(m.data))); f.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: code } })) }); f.close()
-    } else r = await send('Runtime.evaluate', { expression: code, contextId: ctx()?.id })
+    if (frame) { f = new WebSocket(frame.webSocketDebuggerUrl); await new Promise((r) => f.addEventListener('open', r)) }
+    await until(async () => {
+      await wheel('.stage iframe', 3000, 5)
+      r = f ? await new Promise((r) => { f.addEventListener('message', (m) => r(JSON.parse(m.data)), { once: true }); f.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: code } })) })
+        : await send('Runtime.evaluate', { expression: code, contextId: ctx()?.id })
+      return r?.result?.result?.value?.endsWith('true]')
+    }, 12000)
+    f?.close()
     check('an HTML page loads its stylesheet and scrolls to its end', r?.result?.result?.value === '["rgb(1, 2, 3)",true]', JSON.stringify(r?.result?.result?.value ?? r))
   })
 
@@ -194,6 +197,50 @@ try {
     check('two agents writing one note at once lose nothing', lines.size === 60, `${lines.size} of 60`)
   })
 
+  await part('drawing', async () => {
+    await mcp.call('orbis_write', { path: 'flow.excalidraw', content: JSON.stringify({ type: 'excalidraw', elements: [
+      { type: 'rectangle', id: 'a', x: 0, y: 0, width: 160, height: 60, label: { text: 'Start' } }, { type: 'ellipse', id: 'b', x: 260, y: 0, width: 160, height: 60 },
+      { type: 'arrow', x: 160, y: 30, width: 100, height: 0, start: { id: 'a' }, end: { id: 'b' } }] }), title: 'Flow chart', summary: 'A drawing' })
+    await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Flow chart')`))
+    await jump('Flow chart')
+    check('a drawing written by an agent opens on the canvas', (await crumb('flow.excalidraw')) && await until(() => js(`return !!document.querySelector('.excalidraw canvas.interactive')`), 20000)); await sleep(800)
+    const box = await js(`const r = document.querySelector('.excalidraw canvas.interactive').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height * 0.75]`)
+    await mouse('mouseMoved', ...box); await key('r', 'KeyR'); await sleep(200)
+    await mouse('mousePressed', ...box, { button: 'left', clickCount: 1 })
+    for (let i = 1; i <= 5; i++) await mouse('mouseMoved', box[0] + i * 20, box[1] + i * 10, { button: 'left', buttons: 1 })
+    await mouse('mouseReleased', box[0] + 100, box[1] + 50, { button: 'left', clickCount: 1 })
+    check('drawing a shape saves the file', await until(() => JSON.parse(disk('flow.excalidraw')).elements.filter((e) => !e.isDeleted).length === 5, 8000), JSON.parse(disk('flow.excalidraw')).elements.map((e) => e.type).join())
+    await shot('drawing')
+  })
+
+  await part('find, tags and tasks', async () => {
+    writeFileSync(join(A, 'Zoo.md'), '---\ntags: animals\n---\n# Zoo\n\nThe zebra sleeps.\n\n- [ ] feed the zebra due: 2020-01-02\n')
+    await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Zoo')`))
+    await key('f', 'KeyF', 10); await until(() => js(`return document.activeElement?.getAttribute('aria-label') === 'Find'`))
+    await type('zebra'); await until(() => js(`return document.querySelectorAll('.pane.find mark').length === 2`))
+    await click(btn('Replace', `document.querySelector('.stage')`)); await click(`document.querySelector('[aria-label="Replace with"]')`); await type('okapi')
+    await until(() => js(`return [...document.querySelectorAll('.pane.find ins')].filter(e => e.textContent === 'okapi').length === 2 && !document.querySelector('.pane.find .apply').disabled`)); await click(`document.querySelector('.pane.find .apply')`)
+    check('replace changes the notes', await until(() => !disk('Zoo.md').includes('zebra') && disk('Zoo.md').includes('feed the okapi')), disk('Zoo.md'))
+    await shot('replace'); await click(btn('Undo this replace'))
+    check('and can be undone', await until(() => disk('Zoo.md').includes('feed the zebra')))
+    await click(btn('Tags', `document.querySelector('.panes')`))
+    await click(`[...document.querySelectorAll('.tags .all button')].find(b => b.textContent.startsWith('#animals'))`)
+    await js(`const i = document.querySelector('[aria-label="New name for the tag"]'); i.focus(); i.select()`); await type('beasts'); await click(btn('Rename everywhere'))
+    check('renaming a tag edits the note', await until(() => disk('Zoo.md').includes('beasts')), disk('Zoo.md').slice(0, 60))
+    await click(btn('Tasks', `document.querySelector('.panes')`))
+    await click(`[...document.querySelectorAll('.pane.tasks li')].find(l => l.textContent.includes('feed the zebra')).querySelector('input[type=checkbox]')`)
+    check('ticking in the task list edits the note', await until(() => disk('Zoo.md').includes('- [x] feed the zebra')))
+  })
+
+  await part('pdf', async () => {
+    const body = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+      '<< /Length 48 >>\nstream\nBT /F1 18 Tf 20 100 Td (Xylophone invoice) Tj ET\nendstream', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
+    let pdf = '%PDF-1.4\n'; const at = body.map((o, i) => { const p = pdf.length; pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; return p })
+    const x = pdf.length; pdf += `xref\n0 6\n0000000000 65535 f \n${at.map((p) => String(p).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`
+    writeFileSync(join(A, 'scan.pdf'), pdf); writeFileSync(join(A, 'broken.pdf'), '%PDF-1.4\nnot really')
+    check('text inside a PDF is found', await until(async () => (await mcp.call('orbis_search', { query: 'xylophone' })).includes('scan.pdf'), 20000))
+  })
+
   await part('locked', async () => {
     chmodSync(join(A, 'Projects/Deep/locked.md'), 0o444)
     await jump('Locked'); if (!(await crumb('Projects/Deep/locked.md'))) throw new Error('Locked did not open')
@@ -209,12 +256,46 @@ try {
   // The page tries every way it knows to call the app; docs in the file itself.
   await part('hostile page', async () => {
     writeFileSync(join(A, 'Projects/hostile.html'), readFileSync(new URL('../src-tauri/tests/hostile.html', import.meta.url)))
-    await until(() => js(`return !!document.querySelector('[role=tree]') && (window.__said = [], onmessage = (e) => e.data?.hostile && window.__said.push(e.data.hostile + ': ' + e.data.value), true)`))
+    await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Hostile page') && (window.__said = [], onmessage = (e) => e.data?.hostile && window.__said.push(e.data.hostile + ': ' + e.data.value), true)`))
     await jump('Hostile page'); if (!(await crumb('Projects/hostile.html'))) throw new Error('it did not open')
     const ran = await until(() => js(`return window.__said.some((s) => s.startsWith('done'))`), 30000)
     await sleep(2500); await shot('hostile')
     const made = readdirSync(A, { recursive: true }).filter((f) => f.includes('pwned'))
     check('a hostile page cannot reach the app', ran && !made.length && (await js(`return !!document.querySelector('.crumb')`)), made.join() || (await js(`return window.__said.filter((s) => /EVENT|parent access|another vault/.test(s)).join(' | ')`)))
+  })
+
+  // Maths, diagrams, pasted pictures, boards and renames through the real commands and security policy.
+  await part('rich notes', async () => {
+    writeFileSync(join(A, 'Rich.md'), '# Rich\n\nInline $a^2+b^2$ and ==marked==.\n\n```mermaid\ngraph TD; Start-->Finish\n```\n\nSee [[Plan B]].\n')
+    writeFileSync(join(A, 'Plan B.md'), '---\nstatus: todo\n---\n# Plan B\n\nText.\n')
+    await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Rich')`))
+    await jump('Rich'); await crumb('Rich.md')
+    check('maths and diagrams are drawn', await until(() => js(`return !!document.querySelector('.stage .katex') && !!document.querySelector('.stage svg[id]')`), 15000))
+    await shot('rich')
+    await key('e', 'KeyE', 2); await until(() => js(`return !!document.querySelector('.cm-content')`))
+    await click(`document.querySelector('.cm-content .cm-line:last-child')`); await key('End', 'End', 2, 35)
+    await js(`const c = document.createElement('canvas'); c.width = c.height = 4; const b = await new Promise((r) => c.toBlob(r)); const d = new DataTransfer(); d.items.add(new File([b], 'shot.png', { type: 'image/png' })); document.querySelector('.cm-content').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }))`)
+    const png = await until(() => readdirSync(A, { recursive: true }).find((f) => f.endsWith('.png') && !f.startsWith('.')))
+    check('a pasted picture is saved and linked', !!png && await until(() => /!\[[^\]]*\]\([^)]+\.png\)|!\[\[[^\]]+\.png/.test(disk('Rich.md'))), png)
+    await key('e', 'KeyE', 2)
+    check('and shows in the note', await until(() => js(`return [...document.querySelectorAll('.stage img')].some((i) => i.naturalWidth === 4)`)))
+  })
+
+  await part('board', async () => {
+    writeFileSync(join(A, 'Work.view.json'), '{"view":"board","group":"status"}')
+    await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Work')`))
+    await jump('Work')
+    check('a board opens and shows notes by property', (await crumb('Work.view.json')) && await until(() => js(`return document.querySelector('[data-lane=todo]')?.innerText.includes('Plan B')`)), await js(`return document.querySelector('.stage')?.innerText.slice(0, 200)`))
+    await shot('board')
+  })
+
+  await part('rename', async () => {
+    await mcp.call('orbis_move', { path: 'Plan B.md', new_path: 'Projects/Plan C.md' })
+    check('moving a note fixes the links to it', existsSync(join(A, 'Projects/Plan C.md')) && await until(() => disk('Rich.md').includes('[[Plan C]]')), disk('Rich.md').slice(-120))
+    const moved = JSON.parse(await js(`return JSON.stringify(await window.__TAURI_INTERNALS__.invoke('rename_folder', { path: 'Projects', to: 'Old projects' }))`))
+    check('renaming a folder takes its files and links along', moved.path === 'Old projects' && existsSync(join(A, 'Old projects/Plan C.md')) && !existsSync(join(A, 'Projects')) && disk('Home.md').includes('(Old%20projects/page.html)'), disk('Home.md').slice(0, 120))
+    await sleep(1500); await jump('Plan B')
+    check('and its files open from there', await crumb('Old projects/Plan C.md'), await js(`return document.querySelector('.crumb')?.dataset.path + ' ' + document.querySelector('dialog[open], [role=dialog]')?.innerText`))
   })
 
   await part('close', async () => {

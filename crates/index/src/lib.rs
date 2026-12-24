@@ -1,6 +1,8 @@
 //! Disposable SQLite cache over the vault: cards, full-text search, and the
 //! edge list behind neighbors/graph. Delete index.db and `sync` rebuilds it.
 
+mod pdf;
+mod tags;
 mod watch;
 
 use std::collections::{HashMap, HashSet};
@@ -10,14 +12,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
-use orbis_vault::{Card, META_DIR, Vault, is_md, plain_text, split_ext};
+use orbis_vault::{Card, META_DIR, Properties, Reference, Vault, is_md, plain_text, split_ext};
 use rusqlite::{Connection, ErrorCode, Row, TransactionBehavior, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
+pub use pdf::{print_pdf_text, set_pdf_helper};
 pub use watch::WatchGuard;
 
 /// Bump on any schema change: the cache is dropped and rebuilt.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 3;
 
 // edges.raw is what the file says; edges.dst is where it points today. They
 // differ only for wikilinks, which are re-resolved whenever files change.
@@ -36,7 +39,8 @@ CREATE TABLE nodes(
   session TEXT NOT NULL,
   updated INTEGER NOT NULL,
   mtime INTEGER NOT NULL,
-  size INTEGER NOT NULL
+  size INTEGER NOT NULL,
+  props TEXT NOT NULL
 );
 CREATE INDEX nodes_stem ON nodes(stem);
 CREATE INDEX nodes_updated ON nodes(updated);
@@ -44,9 +48,13 @@ CREATE VIRTUAL TABLE fts USING fts5(title, summary, tags, body, tokenize='porter
 CREATE TABLE edges(src TEXT NOT NULL, kind TEXT NOT NULL, raw TEXT NOT NULL, dst TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(src, kind, raw));
 CREATE INDEX edges_dst ON edges(kind, dst);
 CREATE INDEX edges_name ON edges(name);
+CREATE TABLE aliases(path TEXT NOT NULL, name TEXT NOT NULL, alias TEXT NOT NULL);
+CREATE INDEX aliases_name ON aliases(name);
+CREATE INDEX aliases_path ON aliases(path);
 ";
 
-const CARD_COLS: &str = "n.path, n.type, n.title, n.summary, n.tags, n.project, n.created_by, n.session, n.updated";
+const CARD_COLS: &str = "n.path, n.type, n.title, n.summary, n.tags, n.project, n.created_by, n.session, n.updated, \
+    (SELECT json_group_array(a.alias) FROM aliases a WHERE a.path = n.path)";
 
 /// Hubs bigger than this are skipped when walking neighbors, so a tag on
 /// hundreds of files doesn't make everything a neighbor of everything.
@@ -90,6 +98,15 @@ pub struct GNode {
     pub agent: bool,
 }
 
+/// A note as a line of a table or a card on a board.
+#[derive(Debug, Clone, Serialize)]
+pub struct PropRow {
+    pub path: String,
+    pub title: String,
+    pub updated: i64,
+    pub props: Properties,
+}
+
 /// What `sync` compares to decide whether a file changed.
 #[derive(Clone, Copy, PartialEq)]
 struct Stamp {
@@ -101,6 +118,9 @@ struct Stamp {
 struct Doc {
     card: Card,
     text: String,
+    props: Properties,
+    /// `#tags` written in the text; indexed like the card's, never written back.
+    inline: Vec<String>,
     stamp: Stamp,
 }
 
@@ -214,12 +234,51 @@ impl Index {
         card(&self.db(), rel)
     }
 
+    /// Every tag (lowercase) with the number of files that have it, most used first.
+    pub fn tags(&self) -> Result<Vec<(String, i64)>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT dst, count(DISTINCT src) AS n FROM edges WHERE kind = 'tag' GROUP BY dst ORDER BY n DESC, dst")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Paths of files that link to `rel`.
     pub fn backlinks(&self, rel: &str) -> Result<Vec<String>> {
         let db = self.db();
         let mut st = db.prepare("SELECT DISTINCT src FROM edges WHERE kind = 'link' AND dst = ?1 AND src != ?1 ORDER BY src")?;
         let rows = st.query_map([rel], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The notes under `folder` ("" is the whole vault, templates left out).
+    pub fn rows(&self, folder: &str) -> Result<Vec<PropRow>> {
+        let db = self.db();
+        // '0' is the character after '/'.
+        let mut st = db.prepare_cached(
+            "SELECT path, title, updated, props FROM nodes
+             WHERE (?1 = '' AND path NOT LIKE 'templates/%') OR (path >= ?1 || '/' AND path < ?1 || '0')
+             ORDER BY path",
+        )?;
+        let rows = st.query_map([folder], |r| {
+            Ok(PropRow { path: r.get(0)?, title: r.get(1)?, updated: r.get(2)?, props: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default() })
+        })?;
+        Ok(rows.filter(|r| r.as_ref().map_or(true, |r| is_md(&r.path))).collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// (notes linking to `rel`, notes mentioning its title), each with the line.
+    pub fn references(&self, rel: &str) -> Result<(Vec<Reference>, Vec<Reference>)> {
+        let linked = self.backlinks(rel)?;
+        let title = self.card(rel)?.title;
+        let words = tokens(&title).join(" ");
+        let mut others: Vec<String> = Vec::new();
+        if !words.is_empty() {
+            let db = self.db();
+            let mut st = db.prepare_cached("SELECT n.path FROM fts JOIN nodes n ON n.id = fts.rowid WHERE fts MATCH ?1 ORDER BY n.updated DESC LIMIT 100")?;
+            // The words in this order, as one phrase.
+            let phrase = format!("body : \"{}\"", words.replace(['"', '*'], ""));
+            others = st.query_map([phrase], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        }
+        self.v.references(rel, &title, &linked, &others)
     }
 
     /// Every file, every hub and every edge whose ends exist.
@@ -326,10 +385,12 @@ impl Index {
     }
 
     fn load(&self, rel: &str, stamp: Stamp) -> Result<Doc> {
-        let (mut card, body) = self.v.read(rel)?;
+        let (mut card, body, props) = self.v.read_all(rel)?;
         card.path = rel.to_string();
-        let text = plain_text(rel, &body);
-        Ok(Doc { card, text, stamp })
+        // The stamp keeps this from running again until the file changes.
+        let text = if card.kind == "pdf" || rel.to_ascii_lowercase().ends_with(".pdf") { pdf::text(&self.v.resolve(rel)?) } else { plain_text(rel, &body) };
+        let inline = if is_md(rel) { tags::inline(&body) } else { Vec::new() };
+        Ok(Doc { card, text, props, inline, stamp })
     }
 }
 
@@ -370,7 +431,7 @@ fn try_open(path: &Path) -> rusqlite::Result<Connection> {
         // Checked again under the write lock: the other process may have just rebuilt it.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if version(&tx)? != SCHEMA_VERSION {
-            tx.execute_batch("DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS nodes; DROP TABLE IF EXISTS edges;")?;
+            tx.execute_batch("DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS nodes; DROP TABLE IF EXISTS edges; DROP TABLE IF EXISTS aliases;")?;
             tx.execute_batch(SCHEMA)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
@@ -390,8 +451,8 @@ fn insert(db: &Connection, d: &Doc) -> Result<()> {
     delete(db, rel)?;
     let name = rel.rsplit('/').next().unwrap_or(rel);
     db.prepare_cached(
-        "INSERT INTO nodes(path,stem,type,title,summary,tags,project,created_by,session,updated,mtime,size)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO nodes(path,stem,type,title,summary,tags,project,created_by,session,updated,mtime,size,props)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )?
     .execute(params![
         rel,
@@ -405,16 +466,20 @@ fn insert(db: &Connection, d: &Doc) -> Result<()> {
         c.session,
         c.updated.timestamp(),
         d.stamp.mtime,
-        d.stamp.size
+        d.stamp.size,
+        serde_json::to_string(&d.props)?
     ])?;
     let id = db.last_insert_rowid();
     db.prepare_cached("INSERT INTO fts(rowid,title,summary,tags,body) VALUES(?,?,?,?,?)")?.execute(params![
         id,
-        c.title,
+        format!("{} {}", c.title, c.aliases.join(" ")),
         c.summary,
-        format!("{} {}", c.tags.join(" "), c.project),
+        format!("{} {} {}", c.tags.join(" "), c.project, d.inline.join(" ")),
         d.text
     ])?;
+    for a in &c.aliases {
+        db.prepare_cached("INSERT INTO aliases(path,name,alias) VALUES(?,?,?)")?.execute(params![rel, a.to_lowercase(), a])?;
+    }
     let mut st = db.prepare_cached("INSERT OR IGNORE INTO edges(src,kind,raw,dst,name) VALUES(?1,?2,?3,?3,?4)")?;
     let mut add = |kind: &str, dst: &str| -> rusqlite::Result<()> {
         if dst.is_empty() || (kind == "link" && dst == rel) {
@@ -427,7 +492,7 @@ fn insert(db: &Connection, d: &Doc) -> Result<()> {
     for l in &c.links {
         add("link", l)?;
     }
-    for t in &c.tags {
+    for t in c.tags.iter().chain(&d.inline) {
         add("tag", &t.strip_prefix('#').unwrap_or(t).to_lowercase())?;
     }
     add("project", &c.project.to_lowercase())?;
@@ -439,6 +504,7 @@ fn delete(db: &Connection, rel: &str) -> Result<()> {
     db.prepare_cached("DELETE FROM fts WHERE rowid=(SELECT id FROM nodes WHERE path=?)")?.execute([rel])?;
     db.prepare_cached("DELETE FROM nodes WHERE path=?")?.execute([rel])?;
     db.prepare_cached("DELETE FROM edges WHERE src=?")?.execute([rel])?;
+    db.prepare_cached("DELETE FROM aliases WHERE path=?")?.execute([rel])?;
     Ok(())
 }
 
@@ -447,7 +513,8 @@ fn delete(db: &Connection, rel: &str) -> Result<()> {
 fn resolve(db: &Connection, filter: &str, args: impl rusqlite::Params) -> Result<()> {
     const TARGET: &str = "coalesce((SELECT n.path FROM nodes n
         WHERE n.stem = edges.name OR n.path IN (substr(edges.raw, 3, length(edges.raw) - 4), substr(edges.raw, 3, length(edges.raw) - 4) || '.md')
-        ORDER BY (n.type = 'note') DESC, length(n.path), n.path LIMIT 1), raw)";
+        ORDER BY (n.type = 'note') DESC, length(n.path), n.path LIMIT 1),
+        (SELECT a.path FROM aliases a WHERE a.name = edges.name ORDER BY length(a.path), a.path LIMIT 1), raw)";
     db.prepare_cached(&format!("UPDATE edges SET dst = {TARGET} WHERE {filter} AND name != '' AND dst != {TARGET}"))?.execute(args)?;
     Ok(())
 }
@@ -460,7 +527,7 @@ fn resolve_wikilinks(db: &Connection) -> Result<()> {
 /// those naming it.
 fn resolve_wikilinks_for(db: &Connection, rel: &str) -> Result<()> {
     let stem = split_ext(rel.rsplit('/').next().unwrap_or(rel)).0.to_lowercase();
-    resolve(db, "(src = ?1 OR name IN (?2, ?3, ?4))", params![rel, stem, rel.to_lowercase(), split_ext(rel).0.to_lowercase()])
+    resolve(db, "(src = ?1 OR dst = ?1 OR name IN (?2, ?3, ?4) OR name IN (SELECT name FROM aliases WHERE path = ?1))", params![rel, stem, rel.to_lowercase(), split_ext(rel).0.to_lowercase()])
 }
 
 /// SQL conditions and their arguments, in order.
@@ -479,7 +546,10 @@ fn filters(q: &Query) -> (String, Vec<String>) {
         add(&hub("project"), q.project.to_lowercase());
     }
     if !q.tag.is_empty() {
-        add(&hub("tag"), q.tag.strip_prefix('#').unwrap_or(&q.tag).to_lowercase());
+        // A tag takes in the ones nested under it: "a" finds "a/b" ('0' follows '/').
+        let tag = q.tag.strip_prefix('#').unwrap_or(&q.tag).to_lowercase();
+        sql.push_str(" AND EXISTS(SELECT 1 FROM edges e WHERE e.src = n.path AND e.kind = 'tag' AND (e.dst = ? OR (e.dst >= ? AND e.dst < ?)))");
+        args.extend([tag.clone(), format!("{tag}/"), format!("{tag}0")]);
     }
     (sql, args)
 }
@@ -526,6 +596,7 @@ fn to_card(r: &Row) -> rusqlite::Result<Card> {
         session: r.get(7)?,
         updated: chrono::DateTime::from_timestamp(r.get(8)?, 0).unwrap_or_default(),
         links: vec![],
+        aliases: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or_default(),
     })
 }
 

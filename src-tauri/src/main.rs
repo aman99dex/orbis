@@ -1,6 +1,7 @@
 //! Orbis: a local-first context store for humans and coding agents.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod capture;
 mod files;
 mod folders;
 mod gui;
@@ -17,7 +18,8 @@ const USAGE: &str = "usage:
   orbis [-root DIR]                  desktop app
   orbis mcp [-root DIR]              MCP server on stdio for coding agents
   orbis export FILE.zip [-root DIR]  pack this Orbis into one zip
-  orbis import FILE.zip [-root DIR]  merge a zip in (never overwrites)
+  orbis import FILE.zip [-root DIR]  merge a zip in, or a Notion export (never overwrites)
+  orbis pdf-text FILE.pdf            print a PDF's text (used to index it)
   orbis version";
 
 #[derive(Debug, PartialEq)]
@@ -26,6 +28,7 @@ enum Cmd {
     Mcp,
     Export(PathBuf),
     Import(PathBuf),
+    PdfText(PathBuf),
     Version,
     Help,
 }
@@ -56,6 +59,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(Cmd, Option<PathBu
         None => Cmd::Gui,
         Some("mcp") => Cmd::Mcp,
         Some("version") => Cmd::Version,
+        Some("pdf-text") => Cmd::PdfText(words.next().ok_or_else(|| anyhow!("pdf-text needs a file"))?.into()),
         Some(c @ ("export" | "import")) => {
             let file = words.next().ok_or_else(|| anyhow!("{c} needs a zip file"))?.into();
             if c == "export" { Cmd::Export(file) } else { Cmd::Import(file) }
@@ -118,6 +122,9 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if let Ok(exe) = std::env::current_exe() {
+        orbis_index::set_pdf_helper(exe);
+    }
     let done = match cmd {
         // The window picks its own start folder: it also remembers the last one.
         Cmd::Gui => gui::run(root).map_err(Into::into),
@@ -153,6 +160,18 @@ fn run(cmd: Cmd, root: PathBuf) -> Result<()> {
             let n = orbis_portable::export(&Vault::open(&root)?, &file)?;
             println!("exported {n} files to {}", file.display());
         }
+        Cmd::Import(file) if orbis_portable::is_notion(&file)? => {
+            let ix = open(&root)?;
+            let res = {
+                let _files = ix.v.lock()?;
+                orbis_portable::bring(&ix.v, &orbis_portable::Source::Notion(file))?
+            };
+            ix.sync()?;
+            println!("Notion export: {} pages, {} databases, {} other files in {}", res.pages, res.databases, res.files, res.folder);
+            for s in res.skipped {
+                println!("skipped {}: {}", s.name, s.reason);
+            }
+        }
         Cmd::Import(file) => {
             let ix = open(&root)?;
             let res = {
@@ -168,6 +187,7 @@ fn run(cmd: Cmd, root: PathBuf) -> Result<()> {
                 println!("skipped, not a usable name here: {s}");
             }
         }
+        Cmd::PdfText(file) => orbis_index::print_pdf_text(&file)?,
         Cmd::Version => println!("{}", env!("CARGO_PKG_VERSION")),
         Cmd::Help => println!("{USAGE}\ndefault root: {}", default_root().display()),
     }

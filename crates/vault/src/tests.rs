@@ -161,6 +161,9 @@ fn text_helpers() {
     assert_eq!(plain_text("a.html", "<style>x{}</style><b>hi</b>\n there"), "hi there");
     let d = r#"{"elements":[{"text":"Load balancer"},{"text":"gone","isDeleted":true},{"type":"arrow"}]}"#;
     assert_eq!(plain_text("files/a.excalidraw", d), "Load balancer");
+    let short = r#"{"elements":[{"type":"rectangle","label":{"text":"Gateway"}},{"type":"text","text":"Ca\nche","originalText":"Cache"}]}"#;
+    assert_eq!(plain_text("files/a.excalidraw", short), "Gateway Cache");
+    assert_eq!(crate::type_of("artifacts/a.excalidraw"), "drawing");
 }
 
 #[test]
@@ -231,6 +234,8 @@ fn saving_waits_for_a_reader() {
 
 #[test]
 fn titles_and_summaries_from_the_text() {
+    assert_eq!(text::default_title("work/Plan.view.json", "{}"), "Plan");
+    assert_eq!(text::default_title("templates/meeting.md", "# {{title}}\n"), "meeting");
     let (_d, v) = open();
     let card = |p: &str, s: &str| {
         v.write_raw(p, s.as_bytes()).unwrap();
@@ -369,4 +374,192 @@ fn the_lock_serialises_separate_openers() {
         .collect();
     ts.into_iter().for_each(|t| t.join().unwrap());
     assert_eq!(v.read_raw("notes/a.md").unwrap().len(), 60);
+}
+
+#[test]
+fn a_property_change_touches_only_its_own_lines() {
+    let (_d, v) = open();
+    let raw = |v: &Vault| String::from_utf8(v.read_raw("notes/p.md").unwrap()).unwrap();
+    let start = "---\r\n# keep me\r\nversion: 1.10\r\nstatus: todo\r\ndue: 2026-01-02\r\n---\r\n\r\nbody\r\n";
+    v.write_raw("notes/p.md", start.as_bytes()).unwrap();
+    assert!(v.set_property("notes/p.md", "status", Some(&"done".into())).unwrap());
+    assert_eq!(raw(&v), start.replace("status: todo", "status: done"));
+    assert!(!v.set_property("notes/p.md", "status", Some(&"done".into())).unwrap());
+    assert_eq!(v.history("notes/p.md").unwrap().len(), 1);
+    v.set_property("notes/p.md", "rating", Some(&5.into())).unwrap();
+    v.set_property("notes/p.md", "who", Some(&serde_json::json!(["a", "b"]))).unwrap();
+    v.set_property("notes/p.md", "due", None).unwrap();
+    let (_, _, p) = v.read_all("notes/p.md").unwrap();
+    assert_eq!(serde_json::Value::Object(p), serde_json::json!({"version": 1.1, "status": "done", "rating": 5, "who": ["a", "b"]}));
+    assert!(raw(&v).contains("# keep me\r\nversion: 1.10\r\n") && !raw(&v).replace("\r\n", "").contains('\n'));
+
+    v.write_raw("notes/p.md", b"# Plain\n").unwrap();
+    v.set_property("notes/p.md", "done", Some(&true.into())).unwrap();
+    assert_eq!(raw(&v), "---\ndone: true\n---\n\n# Plain\n");
+    v.set_property("notes/p.md", "done", None).unwrap();
+    assert_eq!(raw(&v), "# Plain\n");
+
+    assert!(v.set_property("notes/p.md", "title", Some(&"x".into())).is_err());
+    assert!(v.set_property("notes/p.md", "a\nb", Some(&"x".into())).is_err());
+    for bad in ["---\n{a: 1}\n---\n", "---\na: [\n---\n"] {
+        v.write_raw("notes/p.md", bad.as_bytes()).unwrap();
+        assert!(v.set_property("notes/p.md", "a", Some(&"2".into())).is_err(), "{bad:?}");
+        assert_eq!(raw(&v), bad);
+    }
+}
+
+#[test]
+fn rename_keeps_links_working() {
+    let (_d, v) = open();
+    let put = |p: &str, s: &str| {
+        std::fs::create_dir_all(v.root.join(p).parent().unwrap()).unwrap();
+        v.write_raw(p, s.as_bytes()).unwrap();
+    };
+    let raw = |p: &str| String::from_utf8(v.read_raw(p).unwrap()).unwrap();
+    put("notes/plan.md", "# Plan\n[me](plan.md) [other](other.md) [[other]]\n");
+    put("notes/other.md", "other");
+    put("work/plan.md", "a second plan");
+    let code = "`[[plan]]` and ``[x](plan.md)``\n\n```\n[[plan]]\n```\n\n    [[plan]]\n";
+    let links = "[[plan]] [[Plan#A b|alias]] | [[plan\\|t]] ![[plan.md]]\r\n[a](plan.md#x) [b](./plan.md) [c](<plan.md>) [w](https://plan.md)\r\n- item\r\n\r\n    [[notes/plan]]\r\n[r]: plan.md\r\n";
+    put("notes/hub.md", &format!("---\nlinks:\n- notes/plan.md\nup: '[[plan]]'\n---\n{links}{code}"));
+    put("work/w.md", "[[plan]] [[notes/plan]] [up](../notes/plan.md)\n");
+    v.write_raw("notes/latin.md", b"[[plan]] \xff").unwrap();
+
+    let r = v.rename_linked("notes/plan.md", "notes/archive/big plan.md").unwrap();
+    assert_eq!(r.path, "notes/archive/big plan.md");
+    let want = "[[big plan]] [[big plan#A b|alias]] | [[big plan\\|t]] ![[big plan.md]]\r\n[a](archive/big%20plan.md#x) [b](./archive/big%20plan.md) [c](<archive/big plan.md>) [w](https://plan.md)\r\n- item\r\n\r\n    [[notes/archive/big plan]]\r\n[r]: archive/big%20plan.md\r\n";
+    assert_eq!(raw("notes/hub.md"), format!("---\nlinks:\n- notes/archive/big plan.md\nup: '[[big plan]]'\n---\n{want}{code}"));
+    // [[plan]] beside work/plan.md meant that one, and still does.
+    assert_eq!(raw("work/w.md"), "[[plan]] [[notes/archive/big plan]] [up](../notes/archive/big%20plan.md)\n");
+    // The moved note's own links follow it.
+    assert_eq!(raw("notes/archive/big plan.md"), "# Plan\n[me](big%20plan.md) [other](../other.md) [[other]]\n");
+    assert_eq!(v.read_raw("notes/latin.md").unwrap(), b"[[plan]] \xff");
+    assert_eq!(r.updated, ["notes/archive/big plan.md", "notes/hub.md", "work/w.md"]);
+    assert_eq!(v.history("notes/hub.md").unwrap().len(), 1);
+
+    put("fm.md", "---\nlinks: ['[[todo.txt]]', todo.txt]\n---\n");
+    put("todo.txt", "");
+    v.rename_linked("todo.txt", "done.txt").unwrap();
+    assert_eq!(raw("fm.md"), "---\nlinks: ['[[done.txt]]', done.txt]\n---\n");
+
+    // A rename must not steal another file's bare link.
+    put("x/a/todo.md", "");
+    put("y.md", "");
+    put("z.md", "[[todo]]");
+    v.rename_linked("y.md", "todo.md").unwrap();
+    assert_eq!(raw("z.md"), "[[x/a/todo]]");
+
+    let (linked, mentions) = v.references("notes/other.md", "other", &["notes/archive/big plan.md".into()], &["notes/hub.md".into()]).unwrap();
+    assert!(linked[0].line.contains("[other](../other.md)") && mentions.is_empty());
+    put("work/w.md", "`other` another\nthe Other thing\n");
+    let (_, m) = v.references("notes/other.md", "other", &[], &["work/w.md".into()]).unwrap();
+    assert_eq!(m[0].line, "the Other thing");
+}
+
+#[test]
+fn renames_never_break_what_links_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::open(dir.path()).unwrap();
+    let raw = |p: &str| String::from_utf8(v.read_raw(p).unwrap()).unwrap();
+    v.write_raw("notes/b.md", b"b\n").unwrap();
+    let a = "---\ntitle: A\nlinks: [notes/b.md]\n---\nsee [[b]]\n";
+    v.write_raw("notes/a.md", a.as_bytes()).unwrap();
+    // A link can't name these, so the rename is refused before anything changes.
+    for bad in ["notes/Issue #4.md", "notes/Plan [v2].md"] {
+        assert!(v.rename_linked("notes/b.md", bad).is_err(), "{bad}");
+    }
+    assert_eq!(raw("notes/a.md"), a);
+    v.rename_linked("notes/b.md", "notes/Plan, it's v2.md").unwrap();
+    assert_eq!(raw("notes/a.md"), "---\ntitle: A\nlinks: [\"notes/Plan, it's v2.md\"]\n---\nsee [[Plan, it's v2]]\n");
+    assert_eq!(v.read("notes/a.md").unwrap().0.links[0], "notes/Plan, it's v2.md");
+    v.set_title("notes/a.md", "New").unwrap();
+    // The card's own list survives a card save, though the text has the link too.
+    assert!(raw("notes/a.md").contains("links: [\"notes/Plan, it's v2.md\"]"), "{}", raw("notes/a.md"));
+
+    // An agent's rewrite, then a rename that touches the same note: Undo still leads back.
+    v.write_raw("notes/c.md", b"mine [[d]]\n").unwrap();
+    v.write_raw("notes/d.md", b"d\n").unwrap();
+    v.snapshot("notes/c.md").unwrap();
+    v.write_raw("notes/c.md", b"rewritten [[d]]\n").unwrap();
+    v.mark_agent("notes/c.md", "agent", false).unwrap();
+    v.rename_linked("notes/d.md", "notes/e.md").unwrap();
+    v.undo_change("notes/c.md").unwrap();
+    assert_eq!(raw("notes/c.md"), "mine [[d]]\n");
+}
+
+#[test]
+fn versions_from_a_clock_ahead_do_not_win() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::open(dir.path()).unwrap();
+    v.write_raw("notes/a.md", b"cat today\n").unwrap();
+    let h = v.root.join(".orbis/history/notes/a.md.versions");
+    std::fs::create_dir_all(&h).unwrap();
+    std::fs::write(h.join("20990101T000000000000Z"), "last month\n").unwrap();
+    let find = Find { text: "cat".into(), ..Default::default() };
+    let revision = v.revision("notes/a.md").unwrap();
+    let out = v.replace(&find, "dog", &[Pick { path: "notes/a.md".into(), revision, lines: vec![0] }]).unwrap();
+    assert_eq!(v.read_raw("notes/a.md").unwrap(), b"dog today\n");
+    v.undo_rewrite(&out.changed);
+    assert_eq!(v.read_raw("notes/a.md").unwrap(), b"cat today\n");
+}
+
+#[test]
+fn read_only_files_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::open(dir.path()).unwrap();
+    v.write_raw("notes/a.md", b"keep\n").unwrap();
+    let p = v.root.join("notes/a.md");
+    let mut perm = std::fs::metadata(&p).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&p, perm).unwrap();
+    assert!(v.write_raw("notes/a.md", b"lost\n").unwrap_err().to_string().contains("read-only"));
+    assert_eq!(v.read_raw("notes/a.md").unwrap(), b"keep\n");
+    #[cfg(windows)] // or the temporary folder can't be removed
+    {
+        let mut perm = std::fs::metadata(&p).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        std::fs::set_permissions(&p, perm).unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn renames_the_right_one_of_two_cases() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::open(dir.path()).unwrap();
+    v.write_raw("notes/Ideas.md", b"upper").unwrap();
+    v.write_raw("notes/ideas.md", b"lower").unwrap();
+    v.rename_linked("notes/ideas.md", "notes/moved.md").unwrap();
+    assert_eq!(v.read_raw("notes/moved.md").unwrap(), b"lower");
+    assert_eq!(v.read_raw("notes/Ideas.md").unwrap(), b"upper");
+}
+
+#[test]
+fn folders_move_with_everything_in_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::open(dir.path()).unwrap();
+    let raw = |p: &str| String::from_utf8(v.read_raw(p).unwrap()).unwrap();
+    v.write_raw("Work/a.md", b"see [b](deep/b.md), [[c]] and [out](../notes/out.md)\n").unwrap();
+    v.write_raw("Work/deep/b.md", b"back to [a](../a.md)\n").unwrap();
+    v.write_raw("notes/c.md", b"---\nlinks: [Work/a.md, Work/deep/b.md]\n---\nto [[Work/a]] and [b](../Work/deep/b.md)\n").unwrap();
+    v.write_raw("notes/out.md", b"x\n").unwrap();
+    v.write_raw("Work/pic.txt", b"t").unwrap();
+    v.set_title("Work/pic.txt", "Picture").unwrap();
+    v.snapshot("Work/a.md").unwrap();
+
+    assert!(v.rename_folder("Work", "Work/deep/x").is_err() && v.rename_folder("Work", "notes").is_err());
+    assert!(v.rename_folder("Work", "../out").is_err() && v.rename_folder("Work", ".git").is_err() && v.rename_folder("Work", "a#b").is_err());
+    let (done, moves) = v.rename_folder("Work", "Archive/Old work").unwrap();
+    assert_eq!((done.path.as_str(), moves.len(), done.failed.len()), ("Archive/Old work", 3, 0));
+    assert!(!v.root.join("Work").exists());
+    assert_eq!(raw("Archive/Old work/a.md"), "see [b](deep/b.md), [[c]] and [out](../../notes/out.md)\n");
+    assert_eq!(raw("Archive/Old work/deep/b.md"), "back to [a](../a.md)\n");
+    assert_eq!(raw("notes/c.md"), "---\nlinks: [Archive/Old work/a.md, Archive/Old work/deep/b.md]\n---\nto [[Archive/Old work/a]] and [b](../Archive/Old%20work/deep/b.md)\n");
+    assert_eq!(v.read("Archive/Old work/pic.txt").unwrap().0.title, "Picture");
+    assert!(!v.history("Archive/Old work/a.md").unwrap().is_empty());
+    // Only the letter case.
+    v.rename_folder("Archive", "archive").unwrap();
+    assert!(v.read_raw("archive/Old work/a.md").is_ok());
+    assert!(v.trash_folder("notes/c.md").is_err() && v.trash_folder("../x").is_err());
 }

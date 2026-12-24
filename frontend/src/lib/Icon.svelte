@@ -21,6 +21,9 @@
     undo: 'M9 7L4 12l5 5M4 12h11a5 5 0 0 0 0-10',
     chevron: 'M9 6l6 6-6 6',
     panel: 'M3 5h18v14H3zM15 5v14',
+    tag: 'M4 4h8l8 8-8 8-8-8zM8.500 8.500h.01',
+    task: 'M4 4h16v16H4zM8 12l3 3 5-6',
+    drawing: 'M4 4h9v7H4zM16 13a4 4 0 1 1 0 8a4 4 0 1 1 0-8M13 8h4v5',
     settings: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4',
   }
   export type IconName = keyof typeof d

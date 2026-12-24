@@ -5,7 +5,7 @@
   --ink: #17122B; --ink-2: #4B4465; --ink-3: #6E6789;
   --line: #E4DBF6; --agent: #0A469E; --agent-soft: #E3EDFC;
   --btn: #17122B; --btn-ink: #FFF4D6;
-  --danger: #A4231C;
+  --danger: #A4231C; --mark: #DCC8FF; --soft: #BC9BF8;
   --ui: "Sofia Sans Semi Condensed Variable", "Bahnschrift", system-ui, sans-serif;
   --read: "Literata Variable", Georgia, serif;
   --mono: "Cascadia Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
@@ -18,7 +18,7 @@
     --sheet: #211A3C; --sheet-2: #2A2249;
     --ink: #F1EBFF; --ink-2: #C3B8DF; --ink-3: #9C90BD;
     --line: #382E5E; --agent: #8DBBFF; --agent-soft: #22345C;
-    --btn: #CDB2FF; --btn-ink: #17122B; --danger: #FF9C93;
+    --btn: #CDB2FF; --btn-ink: #17122B; --danger: #FF9C93; --mark: #5A479C; --soft: #7A66B8;
     color-scheme: dark;
   }
 }
@@ -27,7 +27,7 @@
   --sheet: #211A3C; --sheet-2: #2A2249;
   --ink: #F1EBFF; --ink-2: #C3B8DF; --ink-3: #9C90BD;
   --line: #382E5E; --agent: #8DBBFF; --agent-soft: #22345C;
-  --btn: #CDB2FF; --btn-ink: #17122B; --danger: #FF9C93;
+  --btn: #CDB2FF; --btn-ink: #17122B; --danger: #FF9C93; --mark: #5A479C; --soft: #7A66B8;
   color-scheme: dark;
 }
 /* Older names, still used by the document views. */
@@ -35,10 +35,11 @@
   --paper: var(--sheet); --paper-2: var(--sheet-2); --rule: var(--line);
   --brass: var(--agent); --brass-soft: var(--agent-soft);
   --k-note: var(--agent); --k-page: var(--ink-2); --k-artifact: var(--ink-2); --k-pdf: var(--ink-2);
-  --k-image: var(--ink-2); --k-file: var(--ink-3); --k-hub: var(--chrome-2);
+  --k-image: var(--ink-2); --k-file: var(--ink-3); --k-hub: var(--soft);
 }
 
 * { box-sizing: border-box; }
+html { scrollbar-color: var(--soft) transparent; } /* inherited everywhere */
 html, body, #app { height: 100%; margin: 0; }
 body { background: var(--chrome); color: var(--ink); font: 500 16px/1.45 var(--ui); -webkit-font-smoothing: antialiased; overflow: hidden; }
 button, input, textarea, select { font: inherit; color: inherit; }

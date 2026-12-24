@@ -3,10 +3,11 @@
   import type { Card, FolderInfo } from './api'
   import Icon from './Icon.svelte'
   import { menu } from './menu'
-  import { buildTree, flatten, parentOf, type Row } from './tree'
+  import { buildTree, flatten, moved as renamed, parentOf, within, type Row, type Sort } from './tree'
   import { fileManager, modKey } from './platform'
+  import { templates } from './notes'
 
-  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onimport, onrename, ontrash, onreveal, onpalette, onfolder, ontheme, onexport, onimportzip, onmemory, onconnect }: {
+  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, pins, onpin, onmove, onrenamefolder, ontrashfolder, onduplicate, ontheme, ontoday, onfromtemplate, onexportfile, onsize, onexport, onimportzip, onmemory, onconnect, onbring, onpane }: {
     cards: Card[]; folders: string[]; changed: Set<string>; current: string | null
     info: FolderInfo | null; theme: string; memory: boolean
     onopen: (path: string, newTab?: boolean) => void
@@ -16,10 +17,22 @@
     onrename: (path: string, name: string) => void
     ontrash: (path: string) => void
     onreveal: (path: string | null) => void
+    onview: (kind: 'table' | 'board' | 'calendar', folder?: string) => void
+    ontoday: () => void; onfromtemplate: (path: string) => void
+    onexportfile: (path: string, kind: 'pdf' | 'slides' | 'html') => void
+    onsize: (step: number) => void
+    blockExternal: boolean; onblock: () => void
+    capture: string; captureNote: string; oncapture: (shortcut: string) => void
     onpalette: () => void
+    pins: string[]; onpin: (path: string) => void
+    onmove: (path: string, folder: string, isFolder: boolean) => void
+    onrenamefolder: (path: string, name: string) => void
+    ontrashfolder: (path: string) => void
+    onduplicate: (path: string) => void
     onfolder: (path: string | null) => void
     ontheme: (t: string) => void
-    onexport: () => void; onimportzip: () => void; onmemory: () => void; onconnect: () => void
+    onexport: () => void; onimportzip: () => void; onmemory: () => void; onconnect: () => void; onbring: () => void
+    onpane: (pane: 'find' | 'tags' | 'tasks') => void
   } = $props()
 
   const ROW = 32
@@ -33,7 +46,13 @@
     if (!r || r === loadedFor) return
     loadedFor = r
     try { closed = new Set(JSON.parse(localStorage.getItem(`orbis-closed:${r}`) || '[]')) } catch { closed = new Set() }
+    try { sort = (localStorage.getItem(`orbis-sort:${r}`) as Sort) || 'name' } catch { sort = 'name' }
   })
+  let sort = $state<Sort>('name')
+  function sortBy(s: Sort) {
+    sort = s
+    try { localStorage.setItem(`orbis-sort:${loadedFor}`, s) } catch {}
+  }
   function toggle(path: string, open = closed.has(path)) {
     const next = new Set(closed)
     if (open) next.delete(path)
@@ -43,18 +62,18 @@
   }
 
   const nodes = $derived(buildTree(cards, folders))
-  const rows = $derived(flatten(nodes, closed))
+  const rows = $derived(flatten(nodes, closed, sort, pins))
 
   let sel = $state('')
-  let renaming = $state('')
+  let renaming = $state('') // the key of the row being renamed
   let adding = $state<string | null>(null) // parent folder of the folder being named
   let draft = $state('')
 
   // The inline "new folder" box is one more row, right under its parent.
   const shown = $derived.by(() => {
     if (adding === null) return rows
-    const at = adding ? rows.findIndex((r) => r.key === 'd:' + adding) : -1
-    const depth = at < 0 ? 0 : rows[at].depth + 1
+    const at = adding ? rows.findIndex((r) => r.key === 'd:' + adding) : rows.findLastIndex((r) => r.pin)
+    const depth = adding && at >= 0 ? rows[at].depth + 1 : 0
     const row: Row = { key: 'new', path: '', name: '', depth, folder: true, open: false }
     return [...rows.slice(0, at + 1), row, ...rows.slice(at + 1)]
   })
@@ -80,6 +99,7 @@
     if (!p || p === followed || !cards.some((c) => c.path === p)) return
     followed = p
     untrack(() => {
+      if (sel === 'p:' + p) return // picked from Pinned: stay there
       for (let d = parentOf(p); d; d = parentOf(d)) if (closed.has(d)) toggle(d, true)
       sel = 'f:' + p
       tick().then(() => reveal('f:' + p))
@@ -100,19 +120,34 @@
   }
 
   function startRename(r: Row) {
-    if (r.folder) return // the vault renames files only
+    if (r.key === 'pins') return
     sel = r.key
-    draft = r.name
-    renaming = r.path
+    draft = r.folder ? r.path.slice(r.path.lastIndexOf('/') + 1) : r.name
+    before = draft
+    renaming = r.key
+  }
+
+  /** Closed folders and the selection follow a rename or move. */
+  export function moved(from: string, to: string) {
+    closed = new Set([...closed].map((p) => renamed(p, from, to)))
+    try { localStorage.setItem(`orbis-closed:${loadedFor}`, JSON.stringify([...closed])) } catch {}
+    const [kind, path] = [sel.slice(0, 2), sel.slice(2)]
+    if (path) sel = kind + renamed(path, from, to)
+  }
+  function pin(r: Row) {
+    onpin(r.path)
+    sel = 'f:' + r.path // its row under Pinned comes or goes
   }
 
   let cancelled = false
+  let before = '' // what the rename box held at first: a title may hold characters a file name can't
   function commit() {
     const name = draft.trim(), from = renaming, parent = adding
     renaming = ''
     adding = null
-    if (cancelled || !name) { cancelled = false; return }
-    if (from) onrename(from, name)
+    if (cancelled || !name || (from && name === before.trim())) { cancelled = false; return }
+    if (from.startsWith('d:')) onrenamefolder(from.slice(2), name)
+    else if (from) onrename(from.slice(2), name)
     else if (parent !== null) {
       const clean = name.replace(/[\\/:*?"<>|]/g, ' ').trim().replace(/^\.+/, '')
       if (!clean) return
@@ -132,7 +167,7 @@
   // After a tick: the bound value isn't in the box yet when the action runs, so there'd be nothing to select.
   const focusInput = (el: HTMLInputElement) => { tick().then(() => { el.focus(); el.select() }) }
 
-  type Menu = 'new' | 'dir' | 'settings' | 'row' | ''
+  type Menu = 'new' | 'dir' | 'settings' | 'row' | 'move' | ''
   let open = $state<Menu>('')
   let target = $state<Row | null>(null)
   let at = $state({ x: 0, y: 0 })
@@ -141,11 +176,73 @@
   const pick = (fn: () => void) => () => { open = ''; fn() }
 
   function rowMenu(r: Row, x: number, y: number) {
+    if (r.key === 'pins' || r.key === 'new') return
     sel = r.key
     target = r
-    at = { x: Math.min(x, innerWidth - 232), y: Math.min(y, innerHeight - (r.folder ? 120 : 196)) }
+    at = { x: Math.min(x, innerWidth - 232), y: Math.max(8, Math.min(y, innerHeight - (r.folder ? 290 : r.card?.type === 'note' ? 410 : 300))) }
     tree?.focus()
     open = 'row'
+  }
+
+  /** Whether dropping `r` into `folder` ('' is the top) would move it. */
+  const canMove = (r: Row, folder: string) => folder !== parentOf(r.path) && !(r.folder && within(folder, r.path))
+  const targets = (r: Row) => [...nodes.keys()].filter((f) => canMove(r, f)).sort((a, b) => a.localeCompare(b))
+
+  // Drag to move, with pointer events: the window's own file drop stops HTML5 drag and drop on Windows.
+  let drag = $state<{ row: Row; x: number; y: number; over: string | null } | null>(null)
+  function press(e: PointerEvent, r: Row) {
+    if (e.button !== 0 || e.pointerType === 'touch' || r.key === 'new' || r.key === 'pins' || (e.target as HTMLElement).closest('button, input')) return
+    const x0 = e.clientX, y0 = e.clientY
+    let x = x0, y = y0, started = false, cancelled = false, frame = 0
+    const aim = () => {
+      const hit = document.elementFromPoint(x, y)
+      let over: string | null = null
+      if (hit && tree!.contains(hit)) {
+        const key = hit.closest('.row')?.id
+        const t = key ? shown.find((s) => uid(s.key) === key) : undefined
+        // Empty space, and the top folder's own files, stand for the top folder.
+        const folder = !t ? '' : t.pin ? null : t.folder ? t.path : t.depth === 0 ? '' : null
+        if (folder !== null && canMove(r, folder)) over = folder
+      }
+      drag = { row: r, x, y, over }
+    }
+    const scroll = () => {
+      const b = tree!.getBoundingClientRect()
+      const by = x < b.left || x > b.right ? 0 : y < b.top + 32 ? -10 : y > b.bottom - 32 ? 10 : 0
+      if (by) { const was = tree!.scrollTop; tree!.scrollTop += by; if (tree!.scrollTop !== was) aim() }
+      frame = requestAnimationFrame(scroll)
+    }
+    const move = (ev: PointerEvent) => {
+      x = ev.clientX; y = ev.clientY
+      if (cancelled || (!started && Math.hypot(x - x0, y - y0) < 6)) return
+      if (!started) { started = true; document.body.style.userSelect = 'none'; frame = requestAnimationFrame(scroll) }
+      getSelection()?.removeAllRanges()
+      aim()
+    }
+    const stop = () => { cancelled = true; drag = null; cancelAnimationFrame(frame); document.body.style.userSelect = '' }
+    const end = (ev: Event) => {
+      const over = ev.type === 'pointerup' ? drag?.over : null
+      stop()
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', end)
+      window.removeEventListener('pointercancel', end)
+      window.removeEventListener('keydown', escape, true)
+      if (!started) return
+      // The release of a drag is not a click on whatever is under it.
+      const swallow = (c: Event) => { c.stopPropagation(); c.preventDefault() }
+      window.addEventListener('click', swallow, true)
+      setTimeout(() => window.removeEventListener('click', swallow, true))
+      if (over !== null && over !== undefined) onmove(r.path, over, r.folder)
+    }
+    const escape = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape' || !started) return
+      ev.preventDefault(); ev.stopPropagation()
+      stop()
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', end)
+    window.addEventListener('pointercancel', end)
+    window.addEventListener('keydown', escape, true)
   }
 
   function click(e: MouseEvent, r: Row) {
@@ -173,6 +270,7 @@
     else if (e.key === 'ArrowRight') { if (r.folder && !r.open) toggle(r.path); else if (r.folder) go(i + 1) }
     else if (e.key === 'ArrowLeft') {
       if (r.folder && r.open) toggle(r.path)
+      else if (r.pin) { if (!r.folder) go(rows.findIndex((x) => x.key === 'pins')) }
       else { const p = parentOf(r.path); if (p) go(rows.findIndex((x) => x.key === 'd:' + p)) }
     }
     else if (e.key === 'Enter' || e.key === ' ') { if (r.folder) toggle(r.path); else onopen(r.path) }
@@ -192,31 +290,47 @@
   {#if open === 'new'}
     <div class="menu" role="menu" aria-label="New" style="top:46px" use:menu={close}>
       <button role="menuitem" onclick={pick(() => onnew('note', folderForNew()))}><Icon name="note" />Note</button>
+      <button role="menuitem" onclick={pick(() => onnew('drawing', folderForNew()))}><Icon name="drawing" />Drawing</button>
       <button role="menuitem" onclick={pick(() => onnew('page', folderForNew()))}><Icon name="page" />HTML page</button>
       <button role="menuitem" onclick={pick(() => newFolder())}><Icon name="folder" />Folder</button>
+      <hr />
+      <button role="menuitem" onclick={pick(ontoday)}><Icon name="note" />Today’s note</button>
+      {#each [['table', 'Table'], ['board', 'Board'], ['calendar', 'Calendar']] as const as [kind, label] (kind)}
+        <button role="menuitem" onclick={pick(() => onview(kind, folderForNew() ?? ''))}><Icon name="file" />{label}</button>
+      {/each}
+      {#each templates(cards) as t (t.path)}
+        <button role="menuitem" onclick={pick(() => onfromtemplate(t.path))}><Icon name="note" />From template: {t.path.slice('templates/'.length, -3)}</button>
+      {/each}
       <hr />
       <button role="menuitem" onclick={pick(onimport)}><Icon name="upload" />Add files from this computer</button>
     </div>
   {/if}
-  <button class="find" onclick={onpalette}><Icon name="search" /><span>Search or jump to</span><kbd>{modKey} K</kbd></button>
+  <button class="find" onclick={onpalette}><Icon name="search" /><span class="wide">Search or jump to</span><span class="slim">Search</span><kbd>{modKey} K</kbd></button>
+  <div class="panes">
+    <button onclick={() => onpane('find')} title="Find in all notes ({modKey}+Shift+F)"><Icon name="search" />Find</button>
+    <button onclick={() => onpane('tags')}><Icon name="tag" />Tags</button>
+    <button onclick={() => onpane('tasks')}><Icon name="task" />Tasks</button>
+  </div>
 
-  <div class="tree" role="tree" tabindex="0" aria-label="Files and folders" aria-activedescendant={sel ? uid(sel) : undefined}
+  <div class="tree" class:droproot={drag?.over === ''} role="tree" tabindex="0" aria-label="Files and folders" aria-activedescendant={sel ? uid(sel) : undefined}
     bind:this={tree} bind:clientHeight={height} onscroll={() => (top = tree!.scrollTop)} onkeydown={keys}>
-    <div role="none" style="height:{shown.length * ROW}px; position:relative">
+    <div role="none" style="height:{(shown.length + (drag ? 1 : 0)) * ROW}px; position:relative">
       <div role="none" style="position:absolute; left:0; right:0; top:{first * ROW}px">
-        {#each windowed as r (r.key)}
+        {#each windowed as r, i (r.key)}
           {@const section = r.folder && r.depth === 0}
           <!-- svelte-ignore a11y_click_events_have_key_events -->
           <div class="row" class:sec={section} class:on={!r.folder && r.path === current} class:sel={r.key === sel}
+            class:drop={!!drag && r.folder && !r.pin && drag.over === r.path} class:after={!r.pin && !!shown[first + i - 1]?.pin}
+            onpointerdown={(e) => press(e, r)}
             id={uid(r.key)} role="treeitem" tabindex="-1" aria-level={r.depth + 1} aria-selected={r.key === sel}
-            aria-expanded={r.folder ? r.open : undefined} title={r.card?.summary || r.path}
+            aria-expanded={r.folder ? r.open : undefined} title={r.card ? `${r.name}\n${r.card.summary || r.path}` : r.path}
             style="padding-left:{8 + Math.max(0, r.depth - 1) * 22 + (r.folder && r.depth ? 0 : r.depth > 1 ? 4 : 0)}px"
             onclick={(e) => r.key !== 'new' && click(e, r)}
             onauxclick={(e) => { if (e.button === 1 && !r.folder) { e.preventDefault(); onopen(r.path, true) } }}
-            onmousedown={(e) => { if (e.button === 1) e.preventDefault() }}
+            onmousedown={(e) => { if (e.button < 2 && !(e.target as HTMLElement).closest('input')) e.preventDefault() }}
             oncontextmenu={(e) => { e.preventDefault(); if (r.key !== 'new') rowMenu(r, e.clientX, e.clientY) }}>
             {#if !section}<Icon name={r.folder ? 'folder' : ((r.card?.type as any) || 'file')} />{/if}
-            {#if r.key === 'new' || (!r.folder && r.path === renaming)}
+            {#if r.key === 'new' || r.key === renaming}
               <input use:focusInput bind:value={draft} aria-label={r.key === 'new' ? 'Folder name' : 'New name'}
                 onkeydown={inputKeys} onblur={() => (renaming || adding !== null) && commit()} onclick={(e) => e.stopPropagation()} />
             {:else}
@@ -253,25 +367,71 @@
   {/if}
   {#if open === 'settings'}
     <div class="menu" role="menu" aria-label="Settings" style="bottom:62px" use:menu={close}>
+      <p>Sort files by</p>
+      {#each [['name', 'Name'], ['new', 'Last changed, newest first'], ['old', 'Last changed, oldest first']] as [v, label] (v)}
+        <button role="menuitemradio" aria-checked={sort === v} onclick={pick(() => sortBy(v as Sort))}><span class="tick">{#if sort === v}<Icon name="check" />{/if}</span>{label}</button>
+      {/each}
+      <hr />
       <p>Theme</p>
       {#each [['', 'System'], ['light', 'Light'], ['dark', 'Dark']] as [v, label] (v)}
         <button role="menuitemradio" aria-checked={theme === v} onclick={pick(() => ontheme(v))}><span class="tick">{#if theme === v}<Icon name="check" />{/if}</span>{label}</button>
       {/each}
       <hr />
+      <p>Text size</p>
+      <div class="sizes" role="none">
+        {#each [[0.1, 'Larger'], [-0.1, 'Smaller'], [0, 'Normal']] as const as [step, label] (label)}
+          <button role="menuitem" onclick={pick(() => onsize(step))}>{label}</button>
+        {/each}
+      </div>
+      <hr />
+      <p>Quick capture</p>
+      {#each [['CommandOrControl+Shift+Space', `${modKey} Shift Space`], ['CommandOrControl+Alt+Space', `${modKey} Alt Space`], ['Alt+Shift+N', 'Alt Shift N'], ['off', 'Off']] as [v, label] (v)}
+        <button role="menuitemradio" aria-checked={capture === v} onclick={pick(() => oncapture(v))}><span class="tick">{#if capture === v}<Icon name="check" />{/if}</span>{label}</button>
+      {/each}
+      {#if captureNote}<p class="why">{captureNote}</p>{/if}
+      <hr />
+      <button role="menuitemcheckbox" aria-checked={blockExternal} onclick={pick(onblock)}><span class="tick">{#if blockExternal}<Icon name="check" />{/if}</span>Block external loads in HTML pages</button>
       <button role="menuitem" onclick={pick(onconnect)}><span class="tick"></span>Connect an agent</button>
       {#if memory}<button role="menuitem" onclick={pick(onmemory)}><span class="tick"></span>Memory</button>{/if}
+      <button role="menuitem" onclick={pick(onbring)}><span class="tick"></span>Bring notes in</button>
       <button role="menuitem" onclick={pick(onexport)}><span class="tick"></span>Export everything as a zip</button>
       <button role="menuitem" onclick={pick(onimportzip)}><span class="tick"></span>Import a zip</button>
+    </div>
+  {/if}
+  {#if drag}<div class="ghost" aria-hidden="true" style="left:{drag.x + 12}px; top:{drag.y + 8}px">{drag.row.name}</div>{/if}
+  {#if open === 'move' && target}
+    {@const t = target}
+    <div class="menu float" role="menu" aria-label="Move {t.name} to" style="left:{at.x}px; top:{Math.max(8, Math.min(at.y, innerHeight - 368))}px; max-height:360px" use:menu={close}>
+      <p>Move to</p>
+      {#each targets(t) as f (f)}
+        <button role="menuitem" onclick={pick(() => onmove(t.path, f, t.folder))}><Icon name="folder" /><span class="name">{f || 'Top folder'}</span></button>
+      {:else}
+        <button role="menuitem" onclick={close}>No other folder</button>
+      {/each}
     </div>
   {/if}
   {#if open === 'row' && target}
     {@const t = target}
     <div class="menu float" role="menu" aria-label="Actions for {t.name}" style="left:{at.x}px; top:{at.y}px" use:menu={close}>
-      {#if !t.folder}<button role="menuitem" onclick={pick(() => startRename(t))}><Icon name="edit" />Rename</button>{/if}
+      <button role="menuitem" onclick={pick(() => startRename(t))}><Icon name="edit" />Rename</button>
+      {#if !t.folder}<button role="menuitem" onclick={pick(() => pin(t))}><Icon name="tag" />{pins.includes(t.path) ? 'Unpin' : 'Pin'}</button>{/if}
+      <button role="menuitem" onclick={pick(() => { tree?.focus(); open = 'move' })}><Icon name="folder" />Move to…</button>
+      {#if /\.(md|markdown|view\.json|html?|excalidraw)$/i.test(t.path) && !t.folder}<button role="menuitem" onclick={pick(() => onduplicate(t.path))}><Icon name="file" />Duplicate</button>{/if}
       <button role="menuitem" onclick={pick(() => onnew('note', t.folder ? t.path : parentOf(t.path)))}><Icon name="note" />New note here</button>
       <button role="menuitem" onclick={pick(() => newFolder(t.folder ? t.path : parentOf(t.path)))}><Icon name="folder" />New folder here</button>
+      {#if t.folder}
+        <button role="menuitem" onclick={pick(() => onview('table', t.path))}><Icon name="file" />Table view</button>
+        <button role="menuitem" onclick={pick(() => onview('board', t.path))}><Icon name="file" />Board view</button>
+      {/if}
       <button role="menuitem" onclick={pick(() => onreveal(t.path))}><Icon name="upload" />Show in {fileManager}</button>
-      {#if !t.folder}<hr /><button role="menuitem" onclick={pick(() => ontrash(t.path))}><Icon name="close" />Move to recycle bin</button>{/if}
+      {#if t.card?.type === 'note'}
+        <hr />
+        {#each [['pdf', 'Export as PDF'], ['slides', 'Export slides as PDF'], ['html', 'Export as HTML']] as const as [kind, label] (kind)}
+          <button role="menuitem" onclick={pick(() => onexportfile(t.path, kind))}><Icon name="file" />{label}</button>
+        {/each}
+      {/if}
+      <hr />
+      <button role="menuitem" onclick={pick(() => (t.folder ? ontrashfolder(t.path) : ontrash(t.path)))}><Icon name="close" />Move to recycle bin</button>
     </div>
   {/if}
 </aside>
@@ -283,7 +443,12 @@
   .find { display: flex; flex: none; align-items: center; gap: 8px; width: 100%; height: 36px; margin: 8px 0 8px; padding: 0 11px; border-radius: 10px; background: var(--chrome-3); color: var(--ink-2); font-size: 15px; font-weight: 500; text-align: left; }
   .find:hover { background: var(--chrome-3); color: var(--ink); }
   .find span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tree { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; scrollbar-width: thin; scrollbar-color: var(--chrome-2) transparent; overflow-anchor: none; }
+  .find .slim { display: none; }
+  @media (max-width: 900px) { .find .wide { display: none; } .find .slim { display: inline; } }
+  .panes { display: flex; flex: none; gap: 4px; margin-bottom: 8px; }
+  .panes button { display: flex; flex: 1; align-items: center; justify-content: center; gap: 5px; padding: 4px; font-size: 14.5px; color: var(--ink-2); }
+  .panes button:hover { background: var(--chrome-3); color: var(--ink); }
+  .tree { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; scrollbar-width: thin; overflow-anchor: none; }
   .tree:focus-visible { outline-offset: -2px; border-radius: 8px; }
   .row { display: flex; align-items: center; gap: 9px; width: 100%; height: 32px; padding-right: 4px; border-radius: 8px; font-size: 15.5px; cursor: pointer; user-select: none; }
   .row:hover { background: var(--chrome-3); }
@@ -291,6 +456,10 @@
   .tree:focus-visible .row.sel { box-shadow: inset 0 0 0 2px var(--agent); }
   .row.sel:not(.on) { background: var(--chrome-3); }
   .row.sec { font-size: 14px; font-weight: 700; color: var(--ink-2); align-items: flex-end; padding-bottom: 4px; gap: 4px; height: 32px; }
+  .row.drop, .row.drop:hover { background: var(--sheet-2); box-shadow: inset 0 0 0 2px var(--agent); }
+  .row.after { background-image: linear-gradient(var(--line), var(--line)); background-size: 100% 1px; background-repeat: no-repeat; }
+  .tree.droproot { box-shadow: inset 0 0 0 2px var(--agent); border-radius: 8px; }
+  .ghost { position: fixed; z-index: 30; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px 10px; border-radius: 8px; background: var(--sheet); box-shadow: 0 6px 20px #17122b4d; font-size: 14px; pointer-events: none; }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .chev { display: flex; opacity: .6; }
   .chev :global(.i) { width: 13px; height: 13px; }
@@ -317,6 +486,9 @@
   .menu .cur { font-weight: 700; }
   .menu .cur :global(.i:last-child) { margin-left: auto; }
   .menu p { margin: 4px 8px; font-size: 14px; font-weight: 700; color: var(--ink-2); }
+  .menu p.why { font-weight: 500; }
   .menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 4px; }
   .tick { display: flex; width: 17px; }
+  .menu .sizes { display: flex; }
+  .menu .sizes button { justify-content: center; padding: 2px 4px; }
 </style>

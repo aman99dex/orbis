@@ -3,8 +3,10 @@
   import { EditorView, basicSetup } from 'codemirror'
   import { keymap } from '@codemirror/view'
   import { Annotation, EditorSelection, Prec, Transaction, type Text } from '@codemirror/state'
-  import { markdown } from '@codemirror/lang-markdown'
-  import { html } from '@codemirror/lang-html'
+  import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
+  import { languages } from '@codemirror/language-data'
+  import { html as htmlLanguage } from '@codemirror/lang-html'
+  import { completionStatus } from '@codemirror/autocomplete'
   import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
   import { tags as t } from '@lezer/highlight'
 
@@ -25,10 +27,20 @@
   import * as api from './api'
   import { noteView, startOfText } from './noteView'
   import Changes from './Changes.svelte'
+  import Outline from './Outline.svelte'
+  import { live, orbisSyntax } from './live'
+  import { drawnBlocks } from './blocks'
+  import { completions } from './complete'
+  import { alignOnLeave, nextCell, nextRow, prevCell } from './tables'
+  import { inserting, linkImages } from './insert'
+  import { follow, type Follow } from './follow'
+  import { fixRefs, headings, render, stripFrontmatter, type Heading } from './md'
+  import { bodyOffset, keepEndings } from './changes'
 
-  let { doc, onsaved, onerror, onchange }: {
+  let { doc, onsaved, onerror, onchange, links, split = false }: {
     doc: api.Doc; onsaved: (path: string, content: string, revision: string) => void; onerror: (e: string) => void
     onchange?: (write: () => Promise<unknown>) => Promise<unknown>
+    links: Follow; split?: boolean
   } = $props()
 
   // Keep and Undo rewrite the file: typed text goes to disk first, then the editor catches up.
@@ -47,13 +59,94 @@
 
   // Fixed for this editor's lifetime: App keys it by path, and `doc` moves on before it is destroyed.
   const { card: { path }, content: initial, revision: opened } = untrack(() => doc)
-  const crlf = initial.includes('\r\n') // CodeMirror works in \n; write the file's own endings back
+  let base = initial // the text on disk: CodeMirror works in \n, and each line is written back with its own ending
   let revision = opened
   let saved: Text // what is on disk at `revision`
   const dirty = () => !view.state.doc.eq(saved)
-  const contents = (t: Text) => (crlf ? t.toString().replace(/\n/g, '\r\n') : t.toString())
+  const contents = (t: Text) => keepEndings(base, t.toString())
   const toText = (s: string) => view.state.toText(s)
   const outsideChange = Annotation.define<boolean>()
+
+  const isNote = /\.(md|markdown)$/i.test(path)
+  let counts = $state.raw({ words: 0, chars: 0, picked: false })
+  let counting: ReturnType<typeof setTimeout>
+  let outline = $state.raw<Heading[]>([])
+  let preview = $state<HTMLElement>()
+  let html = $state('')
+  let later: ReturnType<typeof setTimeout>
+
+  // Words and characters of the text below the frontmatter, or of what is selected in it.
+  function count(text = view.state.doc.toString(), body = stripFrontmatter(text)) {
+    const front = text.length - body.length, ranges = view.state.selection.ranges.filter((r) => !r.empty)
+    const part = ranges.length ? ranges.map((r) => text.slice(Math.max(r.from, front), Math.max(r.to, front))).join('\n') : body
+    counts = {
+      words: part.match(/[\p{L}\p{N}]+(?:['’_-][\p{L}\p{N}]+)*/gu)?.length ?? 0,
+      chars: part.length - (part.match(/[\n\uDC00-\uDFFF]/g)?.length ?? 0), // line breaks don't count, an emoji counts once
+      picked: ranges.length > 0,
+    }
+  }
+  const many = (n: number, what: string) => `${n.toLocaleString('en-US')} ${what}${n === 1 ? '' : 's'}`
+
+  // Outline, word count and preview are worked out after typing pauses, not on each key.
+  function summarise() {
+    if (!view) return
+    const text = view.state.doc.toString(), body = stripFrontmatter(text)
+    count(text, body)
+    if (!isNote) return
+    outline = headings(body)
+    html = split ? render(body, true) : ''
+  }
+  $effect(() => { void split; untrack(summarise) })
+  $effect(() => {
+    if (!preview || !html) return
+    fixRefs(preview, path)
+    untrack(follower)
+  })
+
+  const offset = () => bodyOffset(view.state.doc.toString())
+  function jump(h: Heading) {
+    const at = view.state.doc.line(Math.min(view.state.doc.lines, offset() + h.line + 1))
+    view.dispatch({ selection: { anchor: at.to }, effects: EditorView.scrollIntoView(at.from, { y: 'start', yMargin: 8 }) })
+    view.focus()
+  }
+
+  // The preview follows the line at the top of the editor.
+  function follower() {
+    if (!preview) return
+    const s = view.scrollDOM, pane = preview.parentElement!
+    if (s.scrollTop + s.clientHeight >= s.scrollHeight - 2) { pane.scrollTop = pane.scrollHeight; return }
+    const block = view.lineBlockAtHeight(s.getBoundingClientRect().top - view.documentTop)
+    const line = view.state.doc.lineAt(block.from).number - 1 - offset()
+    let before: HTMLElement | null = null, after: HTMLElement | null = null
+    for (const el of preview.querySelectorAll<HTMLElement>('[data-src]')) {
+      if (Number(el.dataset.src) <= line) before = el
+      else { after = el; break }
+    }
+    if (!before || s.scrollTop < 4) { pane.scrollTop = 0; return }
+    const y = (el: HTMLElement) => el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop
+    const a = Number(before.dataset.src), b = after ? Number(after.dataset.src) : a
+    pane.scrollTop = y(before) + (after && b > a ? (y(after) - y(before)) * ((line - a) / (b - a)) : 0)
+  }
+
+  function previewClick(e: MouseEvent) {
+    const a = (e.target as HTMLElement).closest('a')
+    if ((e.target as HTMLElement).closest('input')) e.preventDefault() // tick boxes on the left
+    if (!a) return
+    e.preventDefault()
+    const href = a.getAttribute('href') || ''
+    if (href.startsWith('#')) preview!.querySelector(`[id="h-${CSS.escape(href.slice(1))}"]`)?.scrollIntoView({ block: 'start' })
+    else follow(path, href, links)
+  }
+
+  /** Puts the cursor on a line of the file (0-based) and scrolls to it. */
+  export function goto(line: number) {
+    const at = view.state.doc.line(Math.min(view.state.doc.lines, line + 1))
+    view.dispatch({ selection: { anchor: at.to }, effects: EditorView.scrollIntoView(at.from, { y: 'center' }) })
+    view.focus()
+  }
+
+  /** Links images that are now in the folder at the cursor. */
+  export function addImages(paths: string[]) { linkImages(view, path, paths) }
 
   // One queue for everything that touches disk, so saves never overlap or race a reload.
   let queue: Promise<unknown> = Promise.resolve()
@@ -72,6 +165,7 @@
       const content = contents(snap)
       revision = await api.saveContent(path, content, revision)
       saved = snap
+      base = content
       status = dirty() ? 'unsaved' : 'saved'
       onsaved(path, content, revision)
       return true
@@ -108,6 +202,7 @@
   function adopt(d: api.Doc, undoable = false) {
     clearTimeout(timer)
     revision = d.revision
+    base = d.content
     saved = toText(d.content)
     if (dirty()) replace(saved, undoable)
     conflict = false
@@ -187,13 +282,26 @@
         md ? Prec.high(keymap.of([
           { key: 'Mod-b', run: wrap('**'), stopPropagation: true }, { key: 'Mod-i', run: wrap('*'), stopPropagation: true }, { key: 'Shift-Mod-k', run: link, stopPropagation: true },
         ])) : [],
+        // Tab and Enter belong to tables only inside one; completion keeps them while it is open.
+        md ? Prec.high(keymap.of([
+          { key: 'Tab', run: (v) => completionStatus(v.state) !== 'active' && nextCell(v), shift: prevCell },
+          { key: 'Enter', run: (v) => completionStatus(v.state) !== 'active' && nextRow(v) },
+        ])) : [],
         basicSetup,
         syntaxHighlighting(orbisHighlight),
         EditorView.lineWrapping,
+        // The system's spell checker, for writing only; CodeMirror turns it off by default.
+        /\.(md|markdown|txt)$/.test(p) ? EditorView.contentAttributes.of({ spellcheck: 'true', autocorrect: 'off', autocapitalize: 'off' }) : [],
         // markdown() is also what makes Enter continue lists and task lists.
-        md ? [markdown(), noteView] : /\.(html?|svg)$/.test(p) ? html() : [],
+        md ? [
+          markdown({ base: markdownLanguage, codeLanguages: languages, extensions: orbisSyntax }),
+          noteView, live(path, links), drawnBlocks(path), completions, alignOnLeave, inserting(path, onerror),
+        ] : /\.(html?|svg)$/.test(p) ? htmlLanguage() : [],
+        EditorView.domEventObservers({ scroll: () => follower() }),
         keymap.of([{ key: 'Mod-s', run: () => { flush(); return true } }]),
         EditorView.updateListener.of((u) => {
+          if (u.docChanged) { clearTimeout(later); later = setTimeout(summarise, 300) }
+          else if (u.selectionSet && (counts.picked || !u.state.selection.main.empty)) { clearTimeout(counting); counting = setTimeout(count, 200) }
           if (!u.docChanged || u.transactions.some((tr) => tr.annotation(outsideChange))) return
           status = 'unsaved'
           clearTimeout(timer)
@@ -201,13 +309,18 @@
         }),
         EditorView.theme({
           '&': { height: '100%', background: 'var(--sheet)', color: 'var(--ink)' },
-          '.cm-scroller': { fontFamily: /\.(md|markdown|txt)$/.test(p) ? 'var(--read)' : 'var(--mono)', fontSize: /\.(md|markdown|txt)$/.test(p) ? '16.5px' : '14px', lineHeight: '1.65' },
+          '.cm-scroller': { fontFamily: /\.(md|markdown|txt)$/.test(p) ? 'var(--read)' : 'var(--mono)', fontSize: /\.(md|markdown|txt)$/.test(p) ? 'calc(16.5px * var(--text-scale, 1))' : '14px', lineHeight: '1.65' },
           '.cm-content': { maxWidth: '760px', margin: '0 auto', padding: '14px 8px 120px', caretColor: 'var(--agent)' },
           '.cm-gutters': { background: 'var(--sheet)', border: 'none', color: 'var(--ink-3)', fontFamily: 'var(--ui)', fontSize: '13px' },
           '.cm-activeLine, .cm-activeLineGutter': { background: 'color-mix(in srgb, var(--sheet-2) 60%, transparent)' },
           '&.cm-focused': { outline: 'none' },
           '.cm-cursor': { borderLeftColor: 'var(--agent)', borderLeftWidth: '2px' },
           '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, ::selection': { background: 'var(--agent-soft) !important' },
+          '.cm-tooltip': { background: 'var(--sheet)', color: 'var(--ink)', border: '1px solid var(--line)', borderRadius: '10px', overflow: 'hidden', boxShadow: '0 8px 24px rgb(0 0 0 / .18)' },
+          '.cm-tooltip.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--ui)', fontSize: '14.5px', maxHeight: '16em', padding: '4px' },
+          '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { padding: '4px 10px', borderRadius: '6px' },
+          '.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]': { background: 'var(--agent-soft)', color: 'var(--ink)' },
+          '.cm-completionDetail': { color: 'var(--ink-3)', fontStyle: 'normal', fontSize: '12.5px' },
           '.cm-panels': { background: 'var(--sheet-2)', color: 'var(--ink)', fontFamily: 'var(--ui)' },
         }),
       ],
@@ -215,8 +328,9 @@
     saved = view.state.doc
     if (md) view.dispatch({ selection: { anchor: startOfText(view.state) } })
     view.focus()
+    summarise()
     // App flushes before it switches away, so nothing is left to save here.
-    return () => { clearTimeout(timer); view.destroy() }
+    return () => { clearTimeout(timer); clearTimeout(later); clearTimeout(counting); view.destroy() }
   })
 </script>
 
@@ -229,13 +343,27 @@
       <button onclick={loadTheirs}>Load theirs</button>
     </div>
   {/if}
-  <div class="host" bind:this={host}></div>
-  <span class="status" aria-live="polite">{status === 'saved' ? 'Saved' : status === 'saving' ? 'Saving…' : 'Unsaved'}</span>
+  <div class={['panes', { split: split && isNote }]}>
+    <div class="host" bind:this={host}></div>
+    {#if split && isNote}
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+      <section class="preview" aria-label="Preview" onclick={previewClick}>
+        <div class="prose" bind:this={preview}>{@html html}</div>
+      </section>
+    {/if}
+    <Outline items={outline} onjump={jump} />
+  </div>
+  <div class="status"><span class="words">{many(counts.words, 'word')}</span><span class="more">{many(counts.chars, 'character')}{counts.picked ? ' selected' : counts.words ? ` · ${Math.ceil(counts.words / 230)} min read` : ''}</span><span aria-live="polite">{status === 'saved' ? 'Saved' : status === 'saving' ? 'Saving…' : 'Unsaved'}</span></div>
 </div>
 
 <style>
   .wrap { position: absolute; inset: 0; display: flex; flex-direction: column; }
-  .host { flex: 1; min-height: 0; }
+  .panes { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); position: relative; }
+  .panes.split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .host { min-height: 0; }
+  .preview { overflow: auto; border-left: 1px solid var(--line); position: relative; }
+  .words, .more { margin-right: 10px; }
+  @media (max-width: 900px) { .more { display: none; } }
   .conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; background: var(--sheet-2); border-bottom: 1px solid var(--line); font-weight: 600; }
   .conflict span { flex: 1; min-width: 20ch; }
   .conflict button { border: 1.5px solid var(--line); background: var(--sheet); }

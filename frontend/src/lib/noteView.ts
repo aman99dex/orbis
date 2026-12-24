@@ -88,7 +88,7 @@ const guard = EditorState.transactionFilter.of((tr) => {
 
 // The reader's column (prose.css), so switching between reading and editing doesn't move the page.
 const page = EditorView.theme({
-  '.cm-scroller': { fontFamily: 'var(--read)', fontSize: '17px' },
+  '.cm-scroller': { fontFamily: 'var(--read)', fontSize: 'calc(17px * var(--text-scale, 1))' },
   '.cm-content': { maxWidth: '700px', padding: '24px 32px 120px' },
   '.cm-line': { padding: '0' },
   '.cm-gutters': { display: 'none' },
