@@ -161,3 +161,10 @@ console.log('ui logic: all passed')
   }
   assert.equal(withTheme('---\ntags: x\ntheme: paper\n---\nb', ''), '---\ntags: x\n---\nb')
 }
+
+// Each scripts/logic-parts/<name>.mjs is more of the same, for one piece.
+{
+  const { existsSync, readdirSync } = await import('node:fs')
+  const dir = new URL('./logic-parts/', import.meta.url)
+  for (const f of existsSync(dir) ? readdirSync(dir) : []) await import(new URL(f, dir))
+}

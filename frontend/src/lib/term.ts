@@ -6,6 +6,7 @@ import { SearchAddon } from '@xterm/addon-search'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import * as api from './api'
 import { isMod, os } from './platform'
+import type { Job } from './jobs'
 import { isDark, onTheme } from './scene'
 
 /** Bytes drawn before the shell side is told, so a flood isn't answered piece by piece. */
@@ -26,6 +27,8 @@ function theme(): ITheme {
 
 export type Opts = {
   shell: string
+  /** One program instead of the shell; see jobs.ts. */
+  job?: Job
   windows: number
   scale: number
   /** The app's file for a path printed in the terminal, if there is one. */
@@ -124,7 +127,7 @@ export async function start(host: HTMLElement, opts: Opts) {
     })
   }
   try {
-    id = await api.terminalOpen(opts.shell, term.cols, term.rows, got)
+    id = await (opts.job ? api.terminalRun(opts.job.words, opts.job.env ?? {}, term.cols, term.rows, got) : api.terminalOpen(opts.shell, term.cols, term.rows, got))
   } catch (e) { term.dispose(); throw e }
   send('')
   if (seen) { api.terminalDrawn(id, seen).catch(() => {}); seen = 0 }
@@ -148,8 +151,16 @@ export async function start(host: HTMLElement, opts: Opts) {
     scale(n: number) { if (term.options.fontSize !== size(n)) { term.options.fontSize = size(n); refit() } },
     find: (s: string, back = false) => (s ? search[back ? 'findPrevious' : 'findNext'](s, { decorations: MARKS }) : (search.clearDecorations(), false)),
     unfind: () => { search.clearDecorations(); term.clearSelection() },
-    /** What is on screen, for the checks. */
-    text: () => Array.from({ length: term.buffer.active.length }, (_, i) => term.buffer.active.getLine(i)?.translateToString(true) ?? '').join('\n').trimEnd(),
+    /** All that was printed and is still kept, long lines whole. */
+    text() {
+      const b = term.buffer.normal
+      let out = ''
+      for (let i = 0; i < b.length; i++) {
+        const goesOn = b.getLine(i + 1)?.isWrapped
+        out += (b.getLine(i)?.translateToString(!goesOn) ?? '') + (goesOn ? '' : '\n')
+      }
+      return out.trimEnd()
+    },
     stop() {
       disposed = true
       offTheme(); watch.disconnect(); clearTimeout(sizing)

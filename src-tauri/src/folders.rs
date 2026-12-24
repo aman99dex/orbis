@@ -97,6 +97,16 @@ pub fn remember(file: &Path, dir: &Path) -> Result<()> {
     fs::write(file, serde_json::to_vec_pretty(&all)?).with_context(|| format!("save {}", file.display()))
 }
 
+/// Remembers that programs may run for `dir`. `file` is with the app's settings: a folder can't vouch for itself.
+pub fn trust(file: &Path, dir: &Path) -> Result<()> {
+    let mut all = load(file);
+    if !all.iter().any(|p| p == dir) {
+        all.push(dir.to_path_buf());
+    }
+    fs::create_dir_all(file.parent().context("no config folder")?)?;
+    fs::write(file, serde_json::to_vec_pretty(&all)?).with_context(|| format!("save {}", file.display()))
+}
+
 /// -root, then ORBIS_ROOT, then the last folder if it is still there, then the default.
 pub fn start_root(flag: Option<PathBuf>, env: Option<PathBuf>, last: Option<PathBuf>, default: PathBuf) -> PathBuf {
     flag.or(env).or_else(|| last.filter(|p| p.is_dir())).unwrap_or(default)
@@ -134,6 +144,19 @@ mod tests {
         assert_eq!(all.len(), RECENTS + 1);
         assert_eq!(all[..3], [PathBuf::from("d5"), "d11".into(), "d10".into()]);
         assert_eq!(all.iter().filter(|p| **p == Path::new("d5")).count(), 1);
+    }
+
+    #[test]
+    fn trust_is_per_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("config/trusted.json");
+        assert!(load(&file).is_empty());
+        for dir in ["/a", "/a", "/b"] {
+            trust(&file, Path::new(dir)).unwrap();
+        }
+        assert_eq!(load(&file), [PathBuf::from("/a"), "/b".into()]);
+        fs::write(&file, "broken").unwrap();
+        assert!(load(&file).is_empty(), "a damaged list trusts nothing");
     }
 
     #[test]

@@ -30,7 +30,8 @@ export const ready: Promise<unknown> = import.meta.env.DEV && !isTauri()
   ? import('./mock').then((m) => (mock = m))
   : Promise.resolve()
 
-function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+/** The other files that call Rust (run.ts, git.ts…) go through this one too. */
+export function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   return (mock ? mock.invoke(cmd, args) : invoke(cmd, args)) as Promise<T>
 }
 
@@ -125,6 +126,15 @@ export function terminalOpen(shell: string, cols: number, rows: number, cb: Term
   const out = mock ? cb : new Channel<ArrayBuffer | { exit: number }>(cb)
   return call<number>('terminal_open', { shell, cols, rows, out })
 }
+/** Runs one program, not a shell, in a terminal that ends with it. Rejects in a folder that isn't trusted. */
+export function terminalRun(words: string[], env: Record<string, string>, cols: number, rows: number, cb: TerminalOut) {
+  const out = mock ? cb : new Channel<ArrayBuffer | { exit: number }>(cb)
+  return call<number>('terminal_run', { words, env, cols, rows, out })
+}
+/** Which of these programs are installed. */
+export const programs = (names: string[]) => call<string[]>('programs', { names })
+export const trusted = () => call<boolean>('trusted')
+export const trustFolder = () => call<null>('trust_folder')
 export const terminalWrite = (id: number, data: string) => call<null>('terminal_write', { id, data })
 /** Tells the shell side how much is on screen; it holds a program that is too far ahead. */
 export const terminalDrawn = (id: number, n: number) => call<null>('terminal_drawn', { id, n })

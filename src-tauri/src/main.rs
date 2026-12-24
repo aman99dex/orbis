@@ -5,6 +5,7 @@ mod capture;
 mod files;
 mod folders;
 mod gui;
+mod programs;
 mod terminal;
 
 use std::ffi::OsString;

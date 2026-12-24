@@ -8,6 +8,8 @@
   import Icon from './Icon.svelte'
   import { menu } from './menu'
   import type { Term } from './term'
+  import type { Ended, Job } from './jobs'
+  import AgentMenu from './AgentMenu.svelte'
 
   let { shown, setup, scale, root, files, onhide, onfile, onerror }: {
     shown: boolean; setup: api.TerminalSetup; scale: number; root: string
@@ -17,7 +19,7 @@
     onerror: (e: unknown) => void
   } = $props()
 
-  type Tab = { key: number; shell: string; title: string; ended: number | null; term?: Term }
+  type Tab = { key: number; shell: string; title: string; ended: number | null; term?: Term; job?: Job; done?: (e: Ended | null) => void }
   let tabs = $state.raw<Tab[]>([])
   let active = $state(0)
   let choosing = $state(false)
@@ -51,18 +53,41 @@
     active = key
   }
 
+  /** Runs a job in a tab of its own, or in its slot's. Settles when it has ended; null if it never ran. */
+  export async function run(job: Job): Promise<Ended | null> {
+    const old = job.slot ? tabs.findIndex((t) => t.job?.slot === job.slot) : -1
+    if (old >= 0 && tabs[old].ended === null) {
+      active = tabs[old].key
+      await focus()
+      warning = `${job.title} is still running. Stop it with Ctrl+C, then run it again.`
+      return null
+    }
+    return new Promise((done) => {
+      const key = ++next, tab = { key, shell: job.title, title: '', ended: null, job, done }
+      tabs = old >= 0 ? tabs.with(old, tab) : [...tabs, tab]
+      active = key
+    })
+  }
+
   // Runs once for each tab's own element.
   function mount(node: HTMLElement, key: number) {
     let gone = false, term: Term | undefined
-    const { shell } = tabs.find((t) => t.key === key)!
+    const { shell, job, done } = tabs.find((t) => t.key === key)!
     import('./term').then(({ start }) => {
       if (gone) return
       return start(node, {
-        shell, windows: setup.windows, scale, find, onfile, onerror,
+        shell, job, windows: setup.windows, scale, find, onfile, onerror,
         ontitle: (title) => set(key, { title }),
         onsearch: () => showFind(),
         onexit: (code) => {
           if (gone) return
+          if (job) {
+            const text = term?.text() ?? ''
+            set(key, { ended: code })
+            term?.note(code === 0 ? 'Finished.' : `Ended with code ${code}.`)
+            done?.({ code, text })
+            return
+          }
           if (code === 0) { drop(key); return }
           set(key, { ended: code })
           term?.note(`${shell} ended with code ${code}. Close this tab, or open a new one.`)
@@ -74,7 +99,7 @@
         if (active === key && shown) t.focus()
       })
     }).catch((e) => { onerror(e); drop(key) })
-    return { destroy() { gone = true; term?.stop() } }
+    return { destroy() { gone = true; term?.stop(); done?.(null) } }
   }
 
   function drop(key: number) {
@@ -137,7 +162,7 @@
       {#each tabs as t, i (t.key)}
         <div class="tab" class:on={t.key === active} title={t.title || t.shell}>
           <button role="tab" aria-selected={t.key === active} tabindex={t.key === active ? 0 : -1} onclick={() => { active = t.key; focus() }} onkeydown={(e) => tabKeys(e, i)}
-            onauxclick={(e) => { if (e.button === 1) { e.preventDefault(); close(t.key) } }}>{t.shell}{t.ended === null ? '' : ' (ended)'}</button>
+            onauxclick={(e) => { if (e.button === 1) { e.preventDefault(); close(t.key) } }}>{t.shell}{t.ended === null ? '' : t.job && t.ended === 0 ? ' (done)' : ' (ended)'}</button>
           <button class="x" aria-label="Close {t.shell}" onclick={() => close(t.key)}><Icon name="close" /></button>
         </div>
       {/each}
@@ -155,6 +180,7 @@
         {/if}
       </div>
     {/if}
+    <AgentMenu />
     <span class="gap"></span>
     {#if finding}
       <div class="find">
@@ -166,6 +192,7 @@
     <button class="icon" aria-label="Find in the terminal" title="Find in the terminal" aria-pressed={finding} onclick={() => (finding ? endFind() : showFind())}><Icon name="search" /></button>
     <button class="icon" aria-label="Hide the terminal" title="Hide the terminal (Ctrl `)" onclick={onhide}><Icon name="close" /></button>
   </header>
+  {#if now?.job}<p class="ran" title={now.job.words.join(' ')}>{now.job.words.join(' ')}</p>{/if}
   {#if warning}<p role="alert">{warning}</p>{/if}
   <!-- Going back to the terminal answers the warning. -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -199,6 +226,7 @@
   .find { display: flex; align-items: center; gap: 8px; }
   .find input { width: 180px; padding: 2px 9px; }
   p { flex: none; margin: 0; padding: 3px 14px 5px; font-size: 14.5px; color: var(--danger); }
+  .ran { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font: 13px/1.5 var(--mono); }
   .screens { position: relative; flex: 1; min-height: 0; }
   .screen { position: absolute; inset: 0 6px 8px 14px; }
   .off { visibility: hidden; }

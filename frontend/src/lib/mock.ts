@@ -2,6 +2,9 @@
 // (scripts/ui-check.mjs). `window.__mock.write(path, content)` plays the outside agent.
 import type { Card, Edge } from './api'
 import { findCommands } from './mockFind'
+import { runCommands } from './mockRun'
+import { agentCommands } from './mockAgents'
+import { gitCommands } from './mockGit'
 
 const files = new Map<string, string>()
 const versions = new Map<string, { id: string; content: string }[]>()
@@ -107,7 +110,7 @@ const edges = (): Edge[] => [
 let view: Window | null = null
 
 // A pretend shell: it echoes, prints errors with a file name in them, floods, stays busy, and exits.
-type Shell = { say: (s: string) => void; line: string; size: string; busy: string; behind: number; end: (code: number) => void }
+type Shell = { say: (s: string) => void; line: string; size: string; busy: string; program?: boolean; behind: number; end: (code: number) => void }
 const terminals = new Map<number, Shell>()
 let lastTerminal = 0
 function shellKey(id: number, s: Shell, k: string) {
@@ -139,7 +142,22 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
       setTimeout(() => s.say(`${a.shell} ready\r\nmock> `), 20)
       return id
     }
-    case 'terminal_write': { const s = terminals.get(a.id); if (s) for (const k of a.data) shellKey(a.id, s, k); return null }
+    // A pretend program: it prints its words and ends. A word with "serve" in it goes on until Ctrl+C, one with "fail" ends with 1.
+    case 'terminal_run': {
+      const { trusted, programs } = (window as any).__mock
+      if (!trusted) throw "this folder isn't trusted to run programs"
+      if (!programs.includes(a.words[0])) throw `${a.words[0]} isn't installed on this computer`
+      const id = ++lastTerminal, enc = new TextEncoder(), all = a.words.join(' ')
+      const s: Shell = { line: '', size: '', busy: a.words[0], program: true, behind: 0, end: (code) => { terminals.delete(id); a.out({ exit: code }) }, say: (t) => a.out(enc.encode(t).buffer) }
+      terminals.set(id, s)
+      ;(window as any).__mock.ran.push({ words: a.words, env: a.env })
+      setTimeout(() => { s.say(`ran ${all}\r\n`); if (!all.includes('serve')) s.end(all.includes('fail') ? 1 : 0) }, 20)
+      return id
+    }
+    case 'programs': return a.names.filter((n: string) => (window as any).__mock.programs.includes(n))
+    case 'trusted': return (window as any).__mock.trusted
+    case 'trust_folder': (window as any).__mock.trusted = true; return null
+    case 'terminal_write': { const s = terminals.get(a.id); if (s) for (const k of a.data) { if (s.program) { if (k === '\x03') { s.say('^C\r\n'); s.end(130); break } } else shellKey(a.id, s, k) } return null }
     case 'terminal_drawn': { const s = terminals.get(a.id); if (s) s.behind -= a.n; return null }
     case 'terminal_resize': { const s = terminals.get(a.id); if (s) s.size = `${a.cols}x${a.rows}`; return null }
     case 'terminal_close': terminals.delete(a.id); return null
@@ -318,7 +336,8 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
     }
     case 'export_html': (window as any).__mock.exported = { name: a.name, html: a.html }; return `C:\\Users\\you\\${a.name}`
     default: {
-      const more = findCommands(files, write, rev)[cmd]
+      const with_ = { files, write, rev, emit }
+      const more = { ...findCommands(files, write, rev), ...runCommands(with_), ...agentCommands(with_), ...gitCommands(with_) }[cmd]
       if (more) return more(a)
       throw `unknown command ${cmd}`
     }
@@ -337,4 +356,8 @@ export function onVaultChanged(cb: (paths: string[]) => void) {
   return () => void listeners.delete(cb)
 }
 
-;(window as any).__mock = { link: (from: string, to: string) => { linked.push({ from, to, kind: 'link' }) }, write, agent, read: (p: string) => files.get(p), remove: (p: string) => { files.delete(p); emit([p]) } }
+/** What the pieces' own mocks (mockRun.ts, mockGit.ts…) get to work with. */
+export type With = { files: Map<string, string>; write: (path: string, content: string) => void; rev: (s: string) => string; emit: (paths: string[]) => void }
+
+// trusted: whether programs may run here; programs: what is installed; ran: what terminal_run was given.
+;(window as any).__mock = { trusted: false, programs: ['python', 'node', 'git', 'claude'], ran: [], link: (from: string, to: string) => { linked.push({ from, to, kind: 'link' }) }, write, agent, read: (p: string) => files.get(p), remove: (p: string) => { files.delete(p); emit([p]) } }

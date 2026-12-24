@@ -21,6 +21,12 @@
   import Find from './lib/Find.svelte'
   import Tags from './lib/Tags.svelte'
   import Tasks from './lib/Tasks.svelte'
+  import Trust from './lib/Trust.svelte'
+  import Git from './lib/Git.svelte'
+  import RunButton from './lib/RunButton.svelte'
+  import { serve, type Job } from './lib/jobs'
+  import { runActions } from './lib/run.svelte'
+  import { agentActions } from './lib/agents.svelte'
   import { isMod, modKey } from './lib/platform'
   import { agentName, ago, findFile, frontmatterLength } from './lib/changes'
   import skill from '../../docs/agent-skill/SKILL.md?raw'
@@ -31,8 +37,8 @@
   import { moved, within } from './lib/tree'
   import { os } from './lib/platform'
 
-  type Mode = 'view' | 'edit' | 'orbit' | 'memory' | 'find' | 'tags' | 'tasks'
-  const PANES = { find: 'Find in all notes', tags: 'Tags', tasks: 'Tasks', orbit: 'Connections', memory: 'Memory' }
+  type Mode = 'view' | 'edit' | 'orbit' | 'memory' | 'find' | 'tags' | 'tasks' | 'git'
+  const PANES = { git: 'Git', find: 'Find in all notes', tags: 'Tags', tasks: 'Tasks', orbit: 'Connections', memory: 'Memory' }
   let cards = $state<api.Card[]>([])
   let folders = $state<string[]>([])
   let changes = $state<api.AgentChange[]>([])
@@ -77,6 +83,7 @@
   let terminals = $state<Terminals>()
   let shells = $state.raw<api.TerminalSetup | null>(null) // set once a terminal is asked for
   let terminalShown = $state(false)
+  let trust = $state<Trust>()
   let theme = $state(read('orbis-theme'))
   let shortcuts = $state<Shortcuts>()
   let focusMode = $state(false)
@@ -480,6 +487,17 @@
       else terminals!.focus()
     } catch (e) { fail(e) }
   }
+  // Programs run for the person (code, agents, project tasks). Always from a click; see lib/jobs.ts.
+  async function run(job: Job) {
+    try {
+      if ((editor && !(await editor.flush())) || !(await trust!.ask())) return null
+      shells ??= await api.terminalSetup()
+      terminalShown = true
+      await tick()
+      return await terminals!.run(job)
+    } catch (e) { fail(e); return null }
+  }
+  serve({ run, trust: () => trust!.ask() })
   function hideTerminal() {
     terminalShown = false
     document.querySelector<HTMLElement>('.stage .cm-content')?.focus()
@@ -612,6 +630,9 @@
     { label: 'Find and replace in all notes', icon: 'search', hint: `${modKey} Shift F`, run: () => setMode('find') },
     { label: 'Show all tags', icon: 'tag', run: () => setMode('tags') },
     { label: 'Show all tasks', icon: 'task', run: () => setMode('tasks') },
+    { label: 'Show Git changes', icon: 'git', words: 'commit branch diff source control', run: () => setMode('git') },
+    ...runActions(doc),
+    ...agentActions(),
     { label: 'Show connections', icon: 'graph', hint: `${modKey} G`, run: () => setMode('orbit') },
     ...(canPresent ? [{ label: 'Present this document', icon: 'present' as const, hint: 'F5', run: present }] : []),
     ...(doc?.card.type === 'note' && doc.text ? ([['Export as PDF', 'pdf'], ['Export slides as PDF', 'slides'], ['Export as HTML', 'html']] as const)
@@ -793,6 +814,7 @@
               {#if mode === 'edit' && /\.(md|markdown)$/i.test(doc.card.path)}<button aria-pressed={split} onclick={() => (split = !split)}>Side by side</button>{/if}
               <button aria-pressed={mode === 'orbit'} onclick={() => toggleMode('orbit')} title="{modKey}+G">Connections</button>
               {#if drawing || code}<button aria-pressed={focusMode} onclick={() => (focusMode = !focusMode)} title="{modKey} .">Focus</button>{/if}
+              <RunButton {doc} />
               {#if canPresent}<button class="primary" onclick={present} title="F5">Present</button>{/if}
               <button class="panel" aria-pressed={panelShown} aria-label="Info panel" title="Info panel" onclick={togglePanel}><Icon name="panel" /></button>
             {/if}
@@ -806,6 +828,8 @@
             <Tags {cards} onopen={(p) => open(p, { m: 'view' })} />
           {:else if mode === 'tasks'}
             <Tasks {cards} onopen={openAt} />
+          {:else if mode === 'git'}
+            <Git onopen={(p) => open(p, { m: 'view' })} />
           {:else if mode === 'memory'}
             <Memory mode={memoryMode} />
           {:else if mode === 'orbit'}
@@ -846,6 +870,8 @@
 {/if}
 
 <Shortcuts bind:this={shortcuts} {capture} />
+
+<Trust bind:this={trust} folder={info?.name ?? ''} onerror={fail} />
 
 <BringIn bind:this={bringIn} onfolder={() => openFolder(null)} ondone={refresh} />
 

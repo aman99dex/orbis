@@ -34,7 +34,7 @@
     ontheme: (t: string) => void
     onexport: () => void; onimportzip: () => void; onmemory: () => void; onconnect: () => void; onbring: () => void
     onterminal: () => void
-    onpane: (pane: 'find' | 'tags' | 'tasks') => void
+    onpane: (pane: 'find' | 'tags' | 'tasks' | 'git') => void
   } = $props()
 
   const ROW = 32

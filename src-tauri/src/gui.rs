@@ -49,6 +49,20 @@ impl App {
     pub(crate) fn folder(&self) -> Arc<Folder> {
         self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
+
+    /// The open folder, if the person has said programs may run for it. Everything that starts a
+    /// program for the folder takes it from here.
+    pub(crate) fn trusted(&self) -> Result<Arc<Folder>> {
+        let f = self.folder();
+        if !folders::load(&self.trust_file()).contains(&f.ix.v.root) {
+            bail!("this folder isn't trusted to run programs");
+        }
+        Ok(f)
+    }
+
+    pub(crate) fn trust_file(&self) -> PathBuf {
+        self.recents.with_file_name("trusted.json")
+    }
 }
 
 pub(crate) fn changed(handle: &AppHandle, paths: Vec<String>) {
@@ -1036,7 +1050,14 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
         root, cards, search, open_doc, save_content, save_image, save_card, create, trash, import_files, neighbors,
         graph, history, restore, open_external, agent_command, export_zip, import_zip, memory_mode, memory_context,
         recall, set_fullscreen, rows, set_property, references, create_text, set_block_external, bring_preview, bring_import, presenter, export_html, capture::set_capture_shortcut, capture::capture_append, capture::capture_close, find, replace, undo_rewrite, tags, retag, tasks, set_task, save_export,
-        terminal::terminal_setup, terminal::terminal_open, terminal::terminal_write, terminal::terminal_drawn, terminal::terminal_resize, terminal::terminal_close, terminal::terminal_busy
+        terminal::terminal_setup, terminal::terminal_open, terminal::terminal_write, terminal::terminal_drawn, terminal::terminal_resize, terminal::terminal_close, terminal::terminal_busy,
+        terminal::terminal_run, crate::programs::programs, crate::programs::trusted, crate::programs::trust_folder,
+        // run code (run.rs)
+
+        // agents (agents.rs)
+
+        // git (git.rs)
+
     ]
 }
 

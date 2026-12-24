@@ -288,6 +288,13 @@ try {
     await key('`', 'Backquote', 2, 192) // hides it, and gives the keyboard back
   })
 
+  // Each scripts/live-parts/<name>.mjs adds a part: `export default async (tools) => {...}`.
+  const dir = new URL('./live-parts/', import.meta.url)
+  for (const f of existsSync(dir) ? readdirSync(dir) : []) {
+    const { default: checks } = await import(new URL(f, dir))
+    await part(f.replace(/\.mjs$/, ''), () => checks({ A, B, exe, sleep, check, until, js, shot, mouse, click, btn, type, key, wheel, jump, crumb, text, disk, screen, says, line, agent }))
+  }
+
   // The page tries every way it knows to call the app; docs in the file itself.
   await part('hostile page', async () => {
     writeFileSync(join(A, 'Projects/hostile.html'), readFileSync(new URL('../src-tauri/tests/hostile.html', import.meta.url)))

@@ -11,6 +11,13 @@ const COMMANDS: &[&str] = &[
     "set_capture_shortcut", "capture_append", "capture_close",
     "find", "replace", "undo_rewrite", "tags", "retag", "tasks", "set_task",
     "terminal_setup", "terminal_open", "terminal_write", "terminal_drawn", "terminal_resize", "terminal_close", "terminal_busy",
+    "terminal_run", "programs", "trusted", "trust_folder",
+    // run code (run.rs, capabilities/run.json)
+
+    // agents (agents.rs, capabilities/agents.json)
+
+    // git (git.rs, capabilities/git.json)
+
 ];
 
 fn main() {

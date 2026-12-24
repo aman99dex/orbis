@@ -1,0 +1,214 @@
+//! The person's own programs (python, git, claude…): where they are, how they are started, and
+//! whether the open folder may have any started for it.
+//!
+//! Nothing here runs because a file was opened. Every command that starts a program for a folder
+//! asks `App::trusted` first, and the answer is kept with the app's settings, never in the folder.
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+use anyhow::{Context, Result, bail};
+use tauri::State;
+
+use crate::gui::{App, Cmd, text};
+
+/// Where programs are looked for. An app started from the Dock or a menu doesn't get the PATH a
+/// terminal has, so on Mac and Linux the person's shell is asked once.
+pub fn search_path() -> &'static OsStr {
+    static PATH: OnceLock<OsString> = OnceLock::new();
+    PATH.get_or_init(|| {
+        #[cfg(unix)]
+        if let Some(p) = shell_path() {
+            return p;
+        }
+        std::env::var_os("PATH").unwrap_or_default()
+    })
+}
+
+#[cfg(unix)]
+fn shell_path() -> Option<OsString> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    let shell = std::env::var_os("SHELL").filter(|s| Path::new(s).is_absolute())?;
+    let mut cmd = Command::new(shell);
+    cmd.args(["-l", "-i", "-c", r#"printf '\nORBIS_PATH=%s\n' "$PATH""#]);
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    // SAFETY: only setsid, which is allowed there. An interactive shell would stop itself over our terminal.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        })
+    };
+    let mut child = cmd.spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        let _ = tx.send(s);
+    });
+    let said = rx.recv_timeout(std::time::Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+    let said = said.ok()?;
+    said.lines().filter_map(|l| l.strip_prefix("ORBIS_PATH=")).next_back().filter(|p| !p.is_empty()).map(Into::into)
+}
+
+/// The program called `name`, by its whole path. `folder` is the open one: a program lying in it
+/// never stands in for the person's own.
+pub fn find(name: &str, folder: &Path) -> Option<PathBuf> {
+    find_in(search_path(), name, folder)
+}
+
+fn find_in(path: &OsStr, name: &str, folder: &Path) -> Option<PathBuf> {
+    if name.is_empty() || name.contains(['/', '\\', ':']) || name.starts_with('.') {
+        return None;
+    }
+    let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let folder = real(folder);
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute() && !real(d).starts_with(&folder))
+        .flat_map(|d| endings.iter().map(move |e| d.join(format!("{name}{e}"))))
+        .find(|p| runnable(p))
+}
+
+#[cfg(windows)]
+fn runnable(p: &Path) -> bool {
+    p.symlink_metadata().is_ok_and(|m| !m.is_dir()) // programs from the Store are links `is_file` can't follow
+}
+
+#[cfg(unix)]
+fn runnable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Windows runs .cmd and .bat files through its command prompt, which reads some characters as
+/// commands. Those are refused, not escaped: no escaping there is reliable.
+pub fn check_args<'a>(exe: &Path, args: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    let script = exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    for a in args {
+        let bad = |c: char| c == '\0' || script && (c.is_control() || "\"%".contains(c) || "&|<>^()!".contains(c) && !a.contains(' '));
+        if let Some(c) = a.chars().find(|c| bad(*c)) {
+            bail!("{} can't be given {a:?}: it contains {c:?}", exe.file_stem().unwrap_or_default().to_string_lossy());
+        }
+    }
+    Ok(())
+}
+
+/// What a program Orbis starts needs changed in its environment; None removes the variable.
+pub fn env() -> Vec<(OsString, Option<OsString>)> {
+    let mut out = scrubbed();
+    out.push(("PATH".into(), Some(search_path().into())));
+    // The command prompt would try the open folder before the PATH.
+    out.push(("NoDefaultCurrentDirectoryInExePath".into(), Some("1".into())));
+    out
+}
+
+/// An AppImage puts its own libraries in some variables, which would break the person's programs.
+pub fn scrubbed() -> Vec<(OsString, Option<OsString>)> {
+    let Some(mount) = std::env::var_os("APPDIR").filter(|d| cfg!(target_os = "linux") && !d.is_empty()) else { return Vec::new() };
+    let named = |v: &OsStr| v.to_string_lossy().contains(&*mount.to_string_lossy());
+    std::env::vars_os().filter(|(_, v)| named(v)).map(|(k, v)| (k, without(&v, Path::new(&mount)))).collect()
+}
+
+fn without(value: &OsStr, mount: &Path) -> Option<OsString> {
+    let kept: Vec<PathBuf> = std::env::split_paths(value).filter(|p| !p.starts_with(mount)).collect();
+    std::env::join_paths(kept).ok().filter(|v| !v.is_empty())
+}
+
+/// A program to talk to over pipes (git, a language server), started in the open folder with no window.
+#[allow(dead_code)] // the pieces that use it are on their way
+pub fn piped(name: &str, args: &[&str], folder: &Path) -> Result<Command> {
+    let exe = find(name, folder).with_context(|| format!("{name} isn't installed on this computer"))?;
+    check_args(&exe, args.iter().copied())?;
+    let mut cmd = Command::new(exe);
+    cmd.args(args).current_dir(folder);
+    for (k, v) in env() {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
+    }
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
+    Ok(cmd)
+}
+
+/// Which of these programs are installed.
+#[tauri::command(async)]
+pub fn programs(app: State<App>, names: Vec<String>) -> Vec<String> {
+    let f = app.folder();
+    names.into_iter().filter(|n| find(n, &f.ix.v.root).is_some()).collect()
+}
+
+/// Whether the person has said programs may run for this folder.
+#[tauri::command(async)]
+pub fn trusted(app: State<App>) -> bool {
+    app.trusted().is_ok()
+}
+
+/// The person's yes. Only the app's own question calls this.
+#[tauri::command(async)]
+pub fn trust_folder(app: State<App>) -> Cmd<()> {
+    text(crate::folders::trust(&app.trust_file(), &app.folder().ix.v.root))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn program(dir: &Path, name: &str) -> PathBuf {
+        let p = dir.join(if cfg!(windows) { format!("{name}.exe") } else { name.into() });
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(&p, "x").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_folder_cannot_supply_the_program() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (vault, bin) = (tmp.path().join("vault"), tmp.path().join("bin"));
+        program(&vault.join("tools"), "git");
+        let own = program(&bin, "git");
+        let path = std::env::join_paths([PathBuf::from("."), vault.join("tools"), vault.clone(), bin]).unwrap();
+        assert_eq!(find_in(&path, "git", &vault), Some(own));
+        for bad in ["", "none", "./git", "tools/git", "..", r"C:\x", "c:git"] {
+            assert_eq!(find_in(&path, bad, &vault), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn batch_files_get_no_command_characters() {
+        let cmd = Path::new("npm.cmd");
+        for bad in ["a&calc", "%PATH%", "a\"b", "x\ny", "a & b\" c", "(x)"] {
+            assert!(check_args(cmd, [bad]).is_err(), "{bad}");
+        }
+        for ok in ["run", "a b & c", r"C:\Program Files (x86)\x.json", "--flag=a,b", "नोट é"] {
+            assert!(check_args(cmd, [ok]).is_ok(), "{ok}");
+        }
+        assert!(check_args(Path::new("python.exe"), ["a&b%\""]).is_ok());
+    }
+
+    #[test]
+    fn finds_what_is_installed() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(find("git", tmp.path()).is_some_and(|p| p.is_absolute()));
+        let out = piped("git", &["--version"], tmp.path()).unwrap().output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("git version"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn appimage_paths_are_left_out() {
+        let keep = |v: &str| without(OsStr::new(v), Path::new("/tmp/.mount_x")).map(|v| v.into_string().unwrap());
+        assert_eq!(keep("/tmp/.mount_x/usr/bin:/usr/bin").as_deref(), Some("/usr/bin"));
+        assert_eq!(keep("/tmp/.mount_x/usr/lib"), None);
+    }
+}
