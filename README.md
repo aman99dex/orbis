@@ -27,8 +27,9 @@ sends them somewhere. Written in Rust with [Tauri](https://tauri.app).
 
 All versions and checksums (`SHA256SUMS.txt`): [Releases](https://github.com/aman99dex/orbis/releases).
 
-**Updates:** from the first signed release on, the Windows installer's copy, the macOS app and the AppImage look
-once a day and install only when you click. You can turn the looking off: [docs/updates.md](docs/updates.md).
+**Updates:** from 0.4.0 on, the Windows installer's copy, the macOS app and the AppImage look for a new version
+once a day and install it only when you click. You can turn the looking off: [docs/updates.md](docs/updates.md).
+If you have 0.3.0 or older, download the new version by hand once.
 
 ### First launch
 
@@ -254,8 +255,8 @@ node scripts/build-smoke.mjs target/release/orbis    # check a built binary, MCP
 
 Spec and decisions: [SPEC.md](SPEC.md). Task log: [tasks/todo.md](tasks/todo.md).
 Releases: `git tag vX.Y.Z && git push origin vX.Y.Z` → [.github/workflows/release.yml](.github/workflows/release.yml)
-builds Windows, macOS and Linux and publishes them with fixed names, so the download links above always point
-at the newest.
+builds Windows, macOS and Linux, waits for the owner's approval to sign the updates, and publishes the files with
+fixed names, so the download links above always point at the newest.
 
 ## Related projects
 
