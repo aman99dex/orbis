@@ -621,8 +621,11 @@
     refresh()
   }
 
+  // Once, even when asked twice at the same time: it ends every terminal there is.
+  let setting: Promise<api.TerminalSetup> | undefined
+  const setUp = async () => { shells ??= await (setting ??= api.terminalSetup().finally(() => (setting = undefined))) }
   async function showTerminal() {
-    shells ??= await api.terminalSetup()
+    await setUp()
     terminalShown = true
     waiting = false
   }
@@ -642,7 +645,7 @@
         saved = false
         if (editors[s.id]?.conflicted()) error = `Nothing was run: ${s.path} changed on disk while you were typing. Choose which version to keep first.`
       }
-      if (!saved || !(await trust!.ask())) return null
+      if (!saved || !(await trust!.ask(job.words))) return null
       await showTerminal()
       await tick()
       return await terminals!.run(job)

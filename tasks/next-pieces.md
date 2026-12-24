@@ -35,7 +35,7 @@ A new command `foo_bar` needs four lines: `gui.rs` (`commands()`) and `build.rs`
 | Piece | Branch | Owns |
 |---|---|---|
 | 2 Run code | `stage/run` | `RunButton.svelte`, `run.svelte.ts`, `mockRun.ts`, `Viewer.svelte`, `Editor.svelte`, `noteView.ts`, `enhance.ts`, `live.ts`, `blocks.ts`, `prose.css`, `src/run.rs` |
-| 3 New agent | `stage/agents` | `AgentMenu.svelte`, `agents.svelte.ts`, `mockAgents.ts`, `src/agents.rs` |
+| 3 New agent | `stage/new-agent` | `AgentMenu.svelte`, `agents.svelte.ts`, `mockAgents.ts`, `src/agents.rs` |
 | 4 Split view | `stage/split` | `App.svelte`, `Terminals.svelte`, `term.ts`, `Titlebar.svelte`, new `Split*.svelte`, `split.ts` |
 | 5 Git | `stage/git` | `Git.svelte`, new `Git*.svelte`, `git.ts`, `mockGit.ts`, `Sidebar.svelte`, `src/git.rs` |
 
@@ -53,3 +53,15 @@ Nobody but the orchestrator touches: `api.ts`, `mock.ts`, `jobs.ts`, `Trust.svel
 - `node scripts/ui-logic-check.mjs` for pure logic.
 - `scripts/live-parts/NAME.mjs` is the same for the real app; only the orchestrator runs it.
 - Rust: write the tests, never run cargo here (this computer has too little memory for more than one build).
+
+## Wave 2, started beside wave 1
+
+Cut from the groundwork, so wave 1 isn't in these branches yet. Files wave 1 owns may only get the few
+lines that hook a piece in, each named in the report.
+
+| Piece | Branch | Owns |
+|---|---|---|
+| 6 Agent panel | design only until it is approved | nothing |
+| 7 Smart code editing | `stage/lsp` | `lsp.ts`, `mockLsp.ts`, `src/lsp.rs`, its lines in `Editor.svelte`, `package.json` |
+| 8 Tasks and preview | `stage/tasks` | `Project*.svelte`, `Preview*.svelte`, `project.ts`, `mockProject.ts`, `src/project.rs` |
+| 9 Updates | `stage/updates` | `Update*.svelte`, `update.ts`, `mockUpdate.ts`, `src/update.rs`, `tauri.conf.json`, `src-tauri/Cargo.toml`, `release.yml` |
