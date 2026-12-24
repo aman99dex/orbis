@@ -564,7 +564,7 @@ fn switch(folder: &Path, name: &str, new: bool, stop: &AtomicBool) -> Result<Str
     if !out.status.success() {
         // Git takes the answer of a hook that runs after the switch for its own.
         let on = read(folder, &["symbolic-ref", "--quiet", "--short", "HEAD"])?.stdout;
-        let there = String::from_utf8_lossy(&on).trim() == name;
+        let there = now.branch.as_deref() != Some(name) && String::from_utf8_lossy(&on).trim() == name;
         if there && stop.load(Relaxed) {
             return Ok("You stopped what was still running after the switch.".into());
         } else if there {

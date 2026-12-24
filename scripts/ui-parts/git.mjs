@@ -79,7 +79,7 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await shot('refused')
   await openItem('Note 9'); await palette()
   check('leaving and coming back keeps the message and the ticks', await until(`document.querySelector('.commit textarea')?.value === 'Three of them'`) && await has('Commit 3 files'))
-  await git(`g.wait = 5000`)
+  await git(`g.wait = 60000`)
   await click(await at('.commit .primary'))
   check('a slow commit says it goes on', await has('look for a window asking for a passphrase', '.git', 6000) && await js(`return document.querySelector('.commit .primary').disabled`))
   await openItem('Note 9'); await palette()
