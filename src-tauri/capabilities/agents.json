@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "agents",
+  "description": "What to run for the New agent menu. Starting it is terminal_run, after the trust question. See src/agents.rs.",
+  "windows": ["main"],
+  "permissions": ["allow-agent-words"]
+}

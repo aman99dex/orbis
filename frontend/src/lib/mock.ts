@@ -320,7 +320,8 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
     case 'agent_command': return 'claude mcp add orbis --scope user -- "C:\\Program Files\\Orbis\\orbis.exe" mcp -root "C:\\Users\\you\\Orbis"'
     case 'import_files': return []
     case 'export_zip': return ''
-    case 'import_zip': case 'open_external': case 'set_fullscreen': return null
+    case 'open_external': (window as any).__mock.opened = a.url; return null
+    case 'import_zip': case 'set_fullscreen': return null
     case 'memory_mode': return ''
     case 'bring_preview':
       brought = { folder: a.kind === 'notion' ? 'Notion' : 'My notes', pages: 3, databases: a.kind === 'notion' ? 1 : 0, files: 2, skipped: [{ name: '../evil.md', reason: 'points outside the folder' }] }

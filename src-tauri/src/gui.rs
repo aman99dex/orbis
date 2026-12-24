@@ -1055,6 +1055,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
         // run code (run.rs)
         crate::run::run_commands, crate::run::set_run_command, crate::run::run_snippet,
         // agents (agents.rs)
+        crate::agents::agent_words,
 
         // git (git.rs)
 
