@@ -10,11 +10,13 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   const palette = async () => { await key('k', 2); await type('git changes'); await key('Enter') }
   const boxes = () => js(`return [...document.querySelectorAll('.git li')].map((l) => l.querySelector('button').dataset.path + (l.querySelector('input').disabled ? ' off' : l.querySelector('input').checked ? ' yes' : ' no')).join()`)
 
+  await js(`window.__mock.git.above = 'C:\\\\work'`)
   check('a folder without Git has no Git button', !(await js(`return !!document.querySelector('[aria-label="Git changes"]')`)))
   await edit('Note 7'); await type('TYPED LAST')
   await palette()
   check('the palette opens the pane, and nothing runs yet', await has('Show changes') && (await calls()) === '')
   check('what was typed is on disk first', (await disk('notes/note-7.md')).includes('TYPED LAST'))
+  check('a repository further up is named before anything runs', await has('part of the repository in C:\\work'))
   await shot('trust')
   await click(await button('Show changes'))
   check('it asks for trust', await until(`document.querySelector('dialog[open] #trust-title')`) && (await calls()) === '')
@@ -56,7 +58,13 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await click(await row('notes/नोट é.md')); check('a new file has nothing on the left', await has('Not in Git yet', '.diff') && !(await js(`return !!document.querySelector('.diff .gone')`)))
   await click(await row('notes/note-2.md')); check('a removed one has nothing on the right', await until(`document.querySelector('.diff .gone') && !document.querySelector('.diff .added')`) && !(await text('.diff')).includes('Open file'))
   await click(await row('notes/note-1.md')); check('what isn’t text is said to be', await has('isn’t text', '.diff'))
-  await click(await row('notes/note-3.md')); check('and so are mere line endings', await has('Only the line endings changed', '.diff'))
+  await click(await row('notes/note-3.md')); check('and so are mere line endings', await has('Only the line endings changed, from LF to CRLF', '.diff'))
+
+  const three = await disk('notes/note-3.md')
+  await agentWrites('notes/note-3.md', three + 'if (admin\u202E) x\r\n'); await git(`g.as = { 'notes/note-3.md': { mode: 'It may be run as a program now' } }`); await refresh()
+  check('hidden characters are written out, and what else changed is said', await has('if (admin[U+202E]) x', '.diff') && await has('from LF to CRLF. It may be run as a program now.', '.diff'), await text('.diff'))
+  await shot('hidden')
+  await agentWrites('notes/note-3.md', three); await git('g.as = {}'); await refresh()
 
   // Committing chosen files.
   await click(await box('notes/note-1.md')); await click(await box('notes/note-2.md'))
@@ -71,7 +79,16 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await git(`g.wait = 5000`)
   await click(await at('.commit .primary'))
   check('a slow commit says it goes on', await has('look for a window asking for a passphrase', '.git', 6000) && await js(`return document.querySelector('.commit .primary').disabled`))
+  await openItem('Note 9'); await palette()
+  check('and still says so after leaving and coming back', await has('Still working'))
+  await shot('slow')
+  await click(await button('Stop'))
+  check('Stop ends it, and the message and the ticks stay', await has('Nothing was committed') && await has('Commit 3 files') && (await js(`return document.querySelector('.commit textarea').value`)) === 'Three of them')
   await git(`g.wait = 0`)
+  await agentWrites('notes/came later.md', 'x\n'); await until(`document.querySelectorAll('.git li').length === 6`)
+  check('a file that shows up after choosing is not ticked', (await boxes()).includes('notes/came later.md no') && (await text('.commit')).includes('Commit 3 files'), await boxes())
+  await js(`window.__mock.remove('notes/came later.md')`); await until(`document.querySelectorAll('.git li').length === 5`)
+  await click(await at('.commit .primary'))
   check('only the ticked files went in', await has('Committed 3 files', '.git', 6000) && (await boxes()) === 'notes/note-1.md yes,notes/note-2.md yes', await boxes())
   check('under that message', (await js(`return window.__mock.git.commits.at(-1)`)).startsWith('Three of them: notes/long-handbook.md, notes/note-3.md'))
 

@@ -7,6 +7,32 @@ export type Row = { a: number | null; old: string; b: number | null; now: string
 
 export const lines = (s: string) => (s ? s.replace(/\r?\n$/, '').split(/\r?\n/) : [])
 
+// Characters that draw nothing, or turn around the ones after them. Two more (U+200C and U+200D)
+// belong in Hindi, Persian and emoji, so they are only shown where they are all that differs.
+const HIDDEN = /[\x00-\x08\x0B-\x1F\x7F-\x9F\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g
+const JOINERS = /[\u200C\u200D]/g
+const mark = (c: string) => `[U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}]`
+
+/** Text with its hidden characters written out. `other` is what it is compared with. */
+export function seen(s: string, other?: string): string {
+  const joined = other !== undefined && s !== other && s.replace(JOINERS, '') === other.replace(JOINERS, '')
+  return (joined ? s.replace(JOINERS, mark) : s).replace(HIDDEN, mark)
+}
+/** The same for a name, which is one line. */
+export const seenName = (s: string, other?: string) => seen(s, other).replace(/[\n\t]/g, mark)
+
+const ends = (s: string) => {
+  const all = s.split('\n').length - 1, crlf = s.split('\r\n').length - 1
+  return !all ? '' : !crlf ? 'LF' : crlf === all ? 'CRLF' : 'mixed'
+}
+/** What changed in the line ends, which the rows leave out. `only`: nothing else did. */
+export function endings(old: string, now: string, only: boolean): string {
+  const a = ends(old), b = ends(now), which = only ? 'Only the line endings changed' : 'The line endings changed too'
+  if (a && b && a !== b) return `${which}, from ${a} to ${b}.`
+  if (old && now && old.endsWith('\n') !== now.endsWith('\n')) return now.endsWith('\n') ? 'The last line now ends with a line break.' : 'The last line no longer ends with a line break.'
+  return only ? 'Only some line endings changed.' : ''
+}
+
 /** Without hunks (the versions are too different to match up) everything old faces everything new. */
 export function rows(old: string[], now: string[], hunks: Hunk[] | null): Row[] {
   const out: Row[] = []

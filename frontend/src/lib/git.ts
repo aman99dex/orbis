@@ -8,6 +8,8 @@ export type GitFile = {
   staged: 'no' | 'yes' | 'part'
   /** Why it can't be committed from here. */
   why: string | null
+  /** What changed besides the text. */
+  mode: string | null
 }
 export type Repo = {
   installed: boolean; repo: boolean
@@ -20,7 +22,9 @@ export type Side = { kind: 'none' | 'text' | 'odd' | 'binary' | 'big'; text: str
 
 /** Whether the folder is in a repository, so whether the sidebar offers Git. */
 export const here = writable(false)
-export const lookHere = () => call<boolean>('git_here').then((yes) => here.set(yes), () => {})
+/** The folder further up whose repository this folder is in, if it has none of its own. */
+export const above = writable('')
+export const lookHere = () => call<{ here: boolean; above: string | null }>('git_here').then((r) => { here.set(r.here); above.set(r.above ?? '') }, () => {})
 
 export const state = () => call<Repo>('git_state')
 export const compare = (f: GitFile) => call<{ old: Side; new: Side }>('git_compare', { path: f.path, from: f.from })
@@ -28,4 +32,6 @@ export const compare = (f: GitFile) => call<{ old: Side; new: Side }>('git_compa
 export const commit = (paths: string[], message: string) => call<string>('git_commit', { paths, message })
 /** Git's warning about commits left on no branch, or ''. */
 export const goTo = (name: string, isNew: boolean) => call<string>('git_switch', { name, new: isNew })
+/** Ends the commit or switch that is running; that one then says how things are. */
+export const stop = () => call<null>('git_stop')
 export const init = () => call<null>('git_init')

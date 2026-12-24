@@ -1,7 +1,7 @@
 <script module lang="ts">
   import { SvelteMap } from 'svelte/reactivity'
   // Kept while you look at a file and come back; a commit may outlast the pane.
-  const kept = $state({ message: '', busy: '' })
+  const kept = $state({ message: '', busy: '', slow: false, stopping: false })
   const picks = new SvelteMap<string, boolean>()
 </script>
 
@@ -9,13 +9,16 @@
   import { onMount, tick } from 'svelte'
   import * as api from './api'
   import * as git from './git'
+  import { above } from './git'
   import GitDiff from './GitDiff.svelte'
+  import { seenName } from './gitRows'
   import Icon from './Icon.svelte'
   import { trust } from './jobs'
   import { menu } from './menu'
   import { isMod, modKey } from './platform'
 
-  let { onopen }: { onopen: (path: string) => void } = $props()
+  /** `saveTyped` puts on disk what is typed beside this pane, before a commit or a switch; false if it couldn't. */
+  let { onopen, saveTyped = async () => true }: { onopen: (path: string) => void; saveTyped?: () => Promise<boolean> } = $props()
 
   // Git runs what a repository's settings name, so nothing starts before the person trusts the folder.
   let trusted = $state<boolean | null>(null)
@@ -23,7 +26,6 @@
   let unread = $state('') // why the list couldn't be read
   let error = $state('')
   let notice = $state('')
-  let slow = $state(false)
   let chosen = $state('')
   let width = $state(1000)
   let picking = $state(false)
@@ -47,6 +49,7 @@
     loading = false
   }
   onMount(() => {
+    git.lookHere()
     api.trusted().then((yes) => { trusted = yes; load() }, (e) => { trusted = false; error = String(e) })
     return api.onVaultChanged(load)
   })
@@ -59,7 +62,13 @@
   const shown = $derived(files.find((f) => f.path === chosen) ?? (narrow ? undefined : files[0]))
   // Something staged already is the person's own choice, so only that starts out ticked.
   const staged = $derived(files.some((f) => f.staged !== 'no' && !f.why))
-  const ticked = (f: git.GitFile) => !f.why && (picks.get(f.path) ?? (staged ? f.staged !== 'no' : true))
+  // Once the person has chosen, the choice is theirs: a file that shows up later is not in it.
+  const ticked = (f: git.GitFile) => !f.why && (picks.size ? !!picks.get(f.path) : staged ? f.staged !== 'no' : true)
+  function pick(some: git.GitFile[], on: boolean) {
+    const now = files.map((f) => [f.path, ticked(f)] as const)
+    for (const [path, yes] of now) picks.set(path, yes)
+    for (const f of some) picks.set(f.path, on)
+  }
   const able = $derived(files.filter((f) => !f.why))
   const picked = $derived(files.filter(ticked))
   const count = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`
@@ -70,26 +79,31 @@
     if (kept.busy) return
     kept.busy = what
     error = notice = ''
-    const t = setTimeout(() => (slow = true), 4000)
+    const t = setTimeout(() => (kept.slow = true), 4000)
     try { notice = await f() } catch (e) { error = String(e) }
     clearTimeout(t)
-    slow = false
+    kept.slow = kept.stopping = false
     kept.busy = ''
     await load()
   }
+  const saved = async () => { if (!(await saveTyped())) throw 'What you typed beside this couldn’t be saved, so nothing was done.' }
+  const stop = () => { kept.stopping = true; git.stop().catch((e) => { kept.stopping = false; error = String(e) }) }
   const commit = () => repo?.branch && !repo.busy && picked.length && kept.message.trim() && act('Committing…', async () => {
-    const n = picked.length
-    const id = await git.commit(picked.map((f) => f.path), kept.message.trim())
+    const paths = picked.map((f) => f.path), n = paths.length
+    pick([], false)
+    await saved()
+    const id = await git.commit(paths, kept.message.trim())
     kept.message = ''
     picks.clear()
     return `Committed ${count(n)} (${id}).`
   })
   const goTo = (to: string, isNew = false) => act('Switching…', async () => {
     const along = files.length && !isNew ? ' What you haven’t committed came along.' : ''
+    await saved()
     const left = await git.goTo(to, isNew)
     naming = false
     picks.clear()
-    return `Now on ${to}.${along}${left ? `\n${left}` : ''}`
+    return `Now on ${seenName(to)}.${along}${left ? `\n${left}` : ''}`
   })
   const start = () => act('Starting…', async () => { await git.init(); return '' })
 
@@ -123,7 +137,7 @@
 <div class="git" bind:this={pane} bind:clientWidth={width}>
   {#if trusted === false}
     <div class="empty">
-      <p>Git keeps every version you commit. To show what changed here, Orbis runs the git on this computer, and a folder’s own Git settings can start other programs.</p>
+      <p>Git keeps every version you commit. To show what changed here, Orbis runs the git on this computer, and a folder’s own Git settings can start other programs.{#if $above}{' '}This folder is part of the repository in {seenName($above)}, so the settings of that one count.{/if}</p>
       <button class="primary" onclick={ask}>Show changes</button>
       {#if error}{@render told(error, 'bad')}{/if}
     </div>
@@ -145,12 +159,12 @@
     <div class="top">
       <div class="where">
         <button class="line branch" aria-haspopup="menu" aria-expanded={picking} disabled={!!kept.busy || !!repo.busy} title="Switch branch" onclick={() => (picking = !picking)}>
-          <Icon name="git" /><span>{repo.branch ?? 'No branch'}</span><Icon name="updown" />
+          <Icon name="git" /><span>{repo.branch === null ? 'No branch' : seenName(repo.branch)}</span><Icon name="updown" />
         </button>
         {#if picking}
           <div class="menu" role="menu" aria-label="Branches" {@attach (el) => menu(el, () => (picking = false)).destroy}>
             {#each repo.branches as b (b)}
-              <button role="menuitemradio" aria-checked={b === repo.branch} onclick={() => { picking = false; if (b !== repo?.branch) goTo(b) }}><span class="tick">{#if b === repo.branch}<Icon name="check" />{/if}</span>{b}</button>
+              <button role="menuitemradio" aria-checked={b === repo.branch} onclick={() => { picking = false; if (b !== repo?.branch) goTo(b) }}><span class="tick">{#if b === repo.branch}<Icon name="check" />{/if}</span>{seenName(b)}</button>
             {/each}
             {#if repo.branches.length}<hr />{/if}
             <button role="menuitem" onclick={() => { picking = false; name = ''; naming = true }}><span class="tick"><Icon name="plus" /></span>New branch</button>
@@ -167,6 +181,12 @@
       <button class="line again" onclick={() => { error = notice = ''; load() }}>Refresh</button>
     </div>
 
+    {#if kept.slow}
+      <div class="slow" role="status">
+        <p class="say">Still working. {kept.busy === 'Switching…' ? 'Large files or a hook can take a while. Until it is done nothing you type is saved.' : 'If you sign your commits, look for a window asking for a passphrase.'}</p>
+        <button class="line" disabled={kept.stopping} onclick={stop}>{kept.stopping ? 'Stopping…' : 'Stop'}</button>
+      </div>
+    {/if}
     {#if repo.busy}
       <p class="say">A {repo.busy} is in progress. Finish it, or call it off, in a terminal: <code>git {repo.busy} --continue</code> or <code>git {repo.busy} --abort</code>. Until then nothing can be committed or switched here.</p>
     {:else if !repo.branch}
@@ -184,15 +204,15 @@
           <div class="left">
             {#if able.length}
               <label class="all"><input type="checkbox" checked={picked.length === able.length} {@attach (el) => { el.indeterminate = picked.length > 0 && picked.length < able.length }}
-                onchange={(e) => { const on = e.currentTarget.checked; for (const f of able) picks.set(f.path, on) }} />{count(files.length)} changed</label>
+                onchange={(e) => pick(able, e.currentTarget.checked)} />{count(files.length)} changed</label>
             {/if}
             <ul aria-label="Changed files">
               {#each files as f (f.path)}
                 <li class={{ on: shown === f }}>
-                  <input type="checkbox" checked={ticked(f)} disabled={!!f.why} title={f.why} aria-label="Commit {f.path}" onchange={(e) => picks.set(f.path, e.currentTarget.checked)} />
-                  <button data-path={f.path} aria-current={shown === f} title={f.path} onclick={() => choose(f.path)}>
-                    <span class={['file', { gone: f.kind === 'removed' }]}>{base(f.path)}</span><small>{f.why?.includes('conflict') ? 'conflict' : KINDS[f.kind]}</small>
-                    {#if folder(f.path)}<small class="in">{folder(f.path)}</small>{/if}
+                  <input type="checkbox" checked={ticked(f)} disabled={!!f.why} title={f.why} aria-label="Commit {seenName(f.path)}" onchange={(e) => pick([f], e.currentTarget.checked)} />
+                  <button data-path={f.path} aria-current={shown === f} title={seenName(f.path)} onclick={() => choose(f.path)}>
+                    <span class={['file', { gone: f.kind === 'removed' }]}>{seenName(base(f.path))}</span><small>{f.why?.includes('conflict') ? 'conflict' : KINDS[f.kind]}</small>
+                    {#if folder(f.path)}<small class="in">{seenName(folder(f.path))}</small>{/if}
                     {#if f.staged === 'part' && !f.why}<small class="in">Partly staged. All of it will be committed.</small>{/if}
                   </button>
                 </li>
@@ -201,8 +221,7 @@
             {#if repo.more}<p class="say">{count(repo.more)} more can’t be shown. Use a terminal for those.</p>{/if}
             <form class="commit" onsubmit={(e) => { e.preventDefault(); commit() }}>
               <textarea bind:value={kept.message} rows="2" aria-label="What changed" placeholder="What changed?" onkeydown={(e) => { if (isMod(e) && e.key === 'Enter') { e.preventDefault(); commit() } }}></textarea>
-              <button class="primary" title="{modKey} Enter" disabled={!!kept.busy || !!repo.busy || !repo.branch || !picked.length || !kept.message.trim()}>{kept.busy || `Commit ${count(picked.length)}${repo.branch ? ` to ${repo.branch}` : ''}`}</button>
-              {#if slow}<p class="say" role="status">Still working. If you sign your commits, look for a window asking for a passphrase.</p>{/if}
+              <button class="primary" title="{modKey} Enter" disabled={!!kept.busy || !!repo.busy || !repo.branch || !picked.length || !kept.message.trim()}>{kept.busy || `Commit ${count(picked.length)}${repo.branch ? ` to ${seenName(repo.branch)}` : ''}`}</button>
             </form>
           </div>
         {/if}
@@ -231,6 +250,7 @@
   .menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 4px; }
   .tick { display: flex; flex: none; width: 17px; }
   .say { flex: none; margin: 0; color: var(--ink-2); overflow-wrap: anywhere; }
+  .slow { display: flex; flex: none; align-items: center; gap: 12px; }
   code { font: 13px var(--mono); }
   .told { flex: none; }
   .told p { margin: 0; font-weight: 600; overflow-wrap: anywhere; }

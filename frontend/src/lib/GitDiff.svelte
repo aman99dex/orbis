@@ -3,7 +3,7 @@
   import { SvelteSet } from 'svelte/reactivity'
   import { diffLines } from './changes'
   import { compare, type GitFile, type Side } from './git'
-  import { fold, lines, rows } from './gitRows'
+  import { endings, fold, lines, rows, seen, seenName } from './gitRows'
 
   /** `file` is a new object whenever the list was read again, and then the comparison is too. */
   let { file, onopen, onback }: { file: GitFile; onopen: (path: string) => void; onback?: () => void } = $props()
@@ -31,9 +31,13 @@
     if (a.kind === 'big' || b.kind === 'big') return `This file is too big to compare here. ${sizes}`
     if (!a.text && !b.text) return 'The file is empty.'
     if (a.text === b.text) return file.kind === 'renamed' ? 'Only the name changed.' : 'The text is the same.'
-    if (!differs) return 'Only the line endings changed.'
+    if (!differs) return endings(a.text, b.text, true)
     return a.kind === 'odd' || b.kind === 'odd' ? 'This file isn’t UTF-8 text, so some characters show as �.' : ''
   })
+  const extra = $derived([
+    cur && differs && cur.old.text && cur.new.text ? endings(cur.old.text, cur.new.text, false) : '',
+    file.mode ? `${file.mode}.` : '',
+  ].filter(Boolean).join(' '))
   const all = $derived.by(() => {
     if (!cur || !readable(cur.old) && cur.old.kind !== 'none' || !readable(cur.new) && cur.new.kind !== 'none') return []
     const a = lines(cur.old.text), b = lines(cur.new.text)
@@ -44,15 +48,16 @@
   const hidden = $derived(file.path.split('/').some((p) => p.startsWith('.') || p === 'node_modules' || p === '__pycache__'))
 </script>
 
-<section class="diff" aria-label="Changes in {file.path}">
+<section class="diff" aria-label="Changes in {seenName(file.path)}">
   <header>
     {#if onback}<button class="line" onclick={onback}>Back to the list</button>{/if}
-    <h3>{file.from ? `${file.from} → ${file.path}` : file.path}</h3>
+    <h3>{file.from ? `${seenName(file.from, file.path)} → ${seenName(file.path, file.from)}` : seenName(file.path)}</h3>
     {#if file.kind !== 'removed' && !hidden && !file.path.endsWith('/')}<button class="line" onclick={() => onopen(file.path)}>Open file</button>{/if}
   </header>
   {#if file.why}<p>{file.why}.</p>{/if}
   {#if error}<p class="bad" role="alert">{error}</p>{/if}
   {#if note}<p>{note}</p>{/if}
+  {#if extra}<p class="extra">{extra}</p>{/if}
   {#if differs}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (so that the keyboard can scroll it) -->
     <div class="scroll" tabindex="0" role="region" aria-label="Before and now, side by side">
@@ -66,8 +71,8 @@
             {:else}
               {#each p.rows as r}
                 <tr>
-                  <td class="n">{r.a ?? ''}</td><td class={{ gone: !r.same && r.a, none: !r.a }}>{r.old}</td>
-                  <td class="n">{r.b ?? ''}</td><td class={{ added: !r.same && r.b, none: !r.b }}>{r.now}</td>
+                  <td class="n">{r.a ?? ''}</td><td class={{ gone: !r.same && r.a, none: !r.a }}>{r.a && r.b && !r.same ? seen(r.old, r.now) : seen(r.old)}</td>
+                  <td class="n">{r.b ?? ''}</td><td class={{ added: !r.same && r.b, none: !r.b }}>{r.a && r.b && !r.same ? seen(r.now, r.old) : seen(r.now)}</td>
                 </tr>
               {/each}
             {/if}
