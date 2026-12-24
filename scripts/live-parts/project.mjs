@@ -146,17 +146,21 @@ export default async ({ A, check, until, js, shot, click, btn, screen, sleep, ty
     }
 
     // A PDF's frame has no sandbox. First that its link can be clicked at all, then where it can't go.
-    const press = async () => { await sleep(3000); await click(`document.querySelector('.stage iframe')`) }
+    // The viewer keeps the keyboard after a click, so the window is clicked before Ctrl+K again.
+    const press = async () => { await sleep(3000); await click(`document.querySelector('.stage iframe')`); await sleep(1000) }
+    const leave = () => click(`document.querySelector('.crumb')`)
     writeFileSync(join(web, 'zzlanded.html'), page('zzlanded', `<script>top.postMessage({ hostile: 'landed', value: 1 }, '*')</script>`))
     await js(`window.__said = []`)
     await open('zzcontrol.pdf', pdf('http://vault.localhost/web/zzlanded.html'))
     await press()
     const clickable = await until(() => js(`return window.__said.includes('landed: 1')`), 5000)
+    await leave()
     await open('zzlink.pdf', pdf(`http://${there}/from-pdf`))
     await press()
     await sleep(3000)
     await shot('pdf-link')
     check(clickable ? 'a PDF\'s link can\'t take its frame to a local server' : 'a PDF\'s link reached no local server (NOT PROVEN: the control link could not be clicked)', !hits.includes('/from-pdf'), hits.join())
+    await leave()
   } finally {
     site.closeAllConnections()
     site.close()
