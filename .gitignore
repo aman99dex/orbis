@@ -11,3 +11,4 @@ claude-docs/
 target/
 target-*/
 frontend/public/excalidraw/
+.env
