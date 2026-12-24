@@ -6,6 +6,7 @@
   import { buildTree, flatten, moved as renamed, parentOf, within, type Row, type Sort } from './tree'
   import { fileManager, modKey } from './platform'
   import { templates } from './notes'
+  import { here as inGit, lookHere } from './git'
 
   let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onnewfile, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, pins, onpin, onmove, onrenamefolder, ontrashfolder, onduplicate, ontheme, ontoday, onfromtemplate, onexportfile, onsize, onexport, onimportzip, onmemory, onconnect, onbring, onpane, onterminal }: {
     cards: Card[]; folders: string[]; changed: Set<string>; current: string | null
@@ -39,6 +40,9 @@
 
   const ROW = 32
   const uid = (key: string) => 'row-' + key.replace(/\s/g, '_')
+
+  // Git is offered only in a folder that has it. Looking for that runs nothing.
+  $effect(() => { if (info?.root) lookHere() })
 
   // Which folders are closed, remembered per vault.
   let closed = $state(new Set<string>())
@@ -364,6 +368,7 @@
       <Icon name="folder" /><span>{info?.name ?? 'Orbis'}<small>{info?.root ?? ''}</small></span><Icon name="updown" />
     </button>
     <button class="shell" aria-label="Terminal" title="Terminal (Ctrl `)" onclick={onterminal}><Icon name="terminal" /></button>
+    {#if $inGit}<button class="shell" aria-label="Git changes" title="Git changes" onclick={() => onpane('git')}><Icon name="git" /></button>{/if}
     <button class="gear" aria-label="Settings" aria-haspopup="menu" aria-expanded={open === 'settings'} title="Settings" onclick={() => show('settings')}><Icon name="settings" /></button>
   </div>
   {#if open === 'dir'}

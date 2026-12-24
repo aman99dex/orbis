@@ -1,6 +1,255 @@
-<script lang="ts">
-  // Piece 5: changed files, comparing, committing, branches.
-  let { onopen: _ }: { onopen: (path: string) => void } = $props()
+<script module lang="ts">
+  import { SvelteMap } from 'svelte/reactivity'
+  // Kept while you look at a file and come back; a commit may outlast the pane.
+  const kept = $state({ message: '', busy: '' })
+  const picks = new SvelteMap<string, boolean>()
 </script>
 
-<p>Git</p>
+<script lang="ts">
+  import { onMount, tick } from 'svelte'
+  import * as api from './api'
+  import * as git from './git'
+  import GitDiff from './GitDiff.svelte'
+  import Icon from './Icon.svelte'
+  import { trust } from './jobs'
+  import { menu } from './menu'
+  import { isMod, modKey } from './platform'
+
+  let { onopen }: { onopen: (path: string) => void } = $props()
+
+  // Git runs what a repository's settings name, so nothing starts before the person trusts the folder.
+  let trusted = $state<boolean | null>(null)
+  let repo = $state.raw<git.Repo | null>(null)
+  let unread = $state('') // why the list couldn't be read
+  let error = $state('')
+  let notice = $state('')
+  let slow = $state(false)
+  let chosen = $state('')
+  let width = $state(1000)
+  let picking = $state(false)
+  let naming = $state(false)
+  let name = $state('')
+  let pane = $state<HTMLElement>()
+
+  let loading = false, again = false
+  async function load() {
+    if (!trusted) return
+    if (loading) { again = true; return }
+    loading = true
+    do {
+      again = false
+      try {
+        repo = await git.state()
+        unread = ''
+        git.here.set(repo.repo)
+      } catch (e) { repo = null; unread = String(e) }
+    } while (again)
+    loading = false
+  }
+  onMount(() => {
+    api.trusted().then((yes) => { trusted = yes; load() }, (e) => { trusted = false; error = String(e) })
+    return api.onVaultChanged(load)
+  })
+  async function ask() {
+    if (await trust()) { trusted = true; await load() }
+  }
+
+  const files = $derived(repo?.files ?? [])
+  const narrow = $derived(width < 620)
+  const shown = $derived(files.find((f) => f.path === chosen) ?? (narrow ? undefined : files[0]))
+  // Something staged already is the person's own choice, so only that starts out ticked.
+  const staged = $derived(files.some((f) => f.staged !== 'no' && !f.why))
+  const ticked = (f: git.GitFile) => !f.why && (picks.get(f.path) ?? (staged ? f.staged !== 'no' : true))
+  const able = $derived(files.filter((f) => !f.why))
+  const picked = $derived(files.filter(ticked))
+  const count = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`
+  const KINDS = { new: 'new', changed: 'changed', removed: 'removed', renamed: 'renamed' }
+
+  /** One thing at a time; what went wrong is shown, git's own words under ours. */
+  async function act(what: string, f: () => Promise<string>) {
+    if (kept.busy) return
+    kept.busy = what
+    error = notice = ''
+    const t = setTimeout(() => (slow = true), 4000)
+    try { notice = await f() } catch (e) { error = String(e) }
+    clearTimeout(t)
+    slow = false
+    kept.busy = ''
+    await load()
+  }
+  const commit = () => repo?.branch && !repo.busy && picked.length && kept.message.trim() && act('Committing…', async () => {
+    const n = picked.length
+    const id = await git.commit(picked.map((f) => f.path), kept.message.trim())
+    kept.message = ''
+    picks.clear()
+    return `Committed ${count(n)} (${id}).`
+  })
+  const goTo = (to: string, isNew = false) => act('Switching…', async () => {
+    const along = files.length && !isNew ? ' What you haven’t committed came along.' : ''
+    const left = await git.goTo(to, isNew)
+    naming = false
+    picks.clear()
+    return `Now on ${to}.${along}${left ? `\n${left}` : ''}`
+  })
+  const start = () => act('Starting…', async () => { await git.init(); return '' })
+
+  async function back() {
+    const was = chosen
+    chosen = ''
+    await tick()
+    pane?.querySelector<HTMLElement>(`[data-path="${CSS.escape(was)}"]`)?.focus()
+  }
+  async function choose(path: string) {
+    chosen = path
+    await tick()
+    if (narrow) pane?.querySelector<HTMLElement>('.diff button')?.focus()
+  }
+  const first = (s: string) => s.split('\n', 1)[0]
+  const rest = (s: string) => s.slice(first(s).length + 1)
+  const base = (p: string) => p.slice(p.replace(/\/$/, '').lastIndexOf('/') + 1)
+  const folder = (p: string) => p.slice(0, -base(p).length - 1)
+</script>
+
+<svelte:window onfocus={load} />
+
+{#snippet told(text: string, cls: string)}
+  <div class={['told', cls]} role={cls === 'bad' ? 'alert' : 'status'}>
+    <p>{first(text)}</p>
+    {#if rest(text).trim()}<pre>{rest(text)}</pre>{/if}
+  </div>
+{/snippet}
+
+<div class="git" bind:this={pane} bind:clientWidth={width}>
+  {#if trusted === false}
+    <div class="empty">
+      <p>Git keeps every version you commit. To show what changed here, Orbis runs the git on this computer, and a folder’s own Git settings can start other programs.</p>
+      <button class="primary" onclick={ask}>Show changes</button>
+      {#if error}{@render told(error, 'bad')}{/if}
+    </div>
+  {:else if unread}
+    <div class="empty">{@render told(unread, 'bad')}<button class="line" onclick={load}>Try again</button></div>
+  {:else if repo && !repo.installed}
+    <div class="empty">
+      <p>Git isn’t installed on this computer. Get it from git-scm.com, then open Orbis again.</p>
+      <button class="line" onclick={() => api.openExternal('https://git-scm.com/downloads').catch((e) => (error = String(e)))}>Open git-scm.com</button>
+      {#if error}{@render told(error, 'bad')}{/if}
+    </div>
+  {:else if repo && !repo.repo}
+    <div class="empty">
+      <p>This folder isn’t a Git repository yet. Starting one lets you commit versions of your files and go back to them. It adds a hidden .git folder and changes none of your files. Nothing leaves this computer.</p>
+      <button class="primary" disabled={!!kept.busy} onclick={start}>Start a repository here</button>
+      {#if error}{@render told(error, 'bad')}{/if}
+    </div>
+  {:else if repo}
+    <div class="top">
+      <div class="where">
+        <button class="line branch" aria-haspopup="menu" aria-expanded={picking} disabled={!!kept.busy || !!repo.busy} title="Switch branch" onclick={() => (picking = !picking)}>
+          <Icon name="git" /><span>{repo.branch ?? 'No branch'}</span><Icon name="updown" />
+        </button>
+        {#if picking}
+          <div class="menu" role="menu" aria-label="Branches" {@attach (el) => menu(el, () => (picking = false)).destroy}>
+            {#each repo.branches as b (b)}
+              <button role="menuitemradio" aria-checked={b === repo.branch} onclick={() => { picking = false; if (b !== repo?.branch) goTo(b) }}><span class="tick">{#if b === repo.branch}<Icon name="check" />{/if}</span>{b}</button>
+            {/each}
+            {#if repo.branches.length}<hr />{/if}
+            <button role="menuitem" onclick={() => { picking = false; name = ''; naming = true }}><span class="tick"><Icon name="plus" /></span>New branch</button>
+          </div>
+        {/if}
+      </div>
+      {#if naming}
+        <form onsubmit={(e) => { e.preventDefault(); const to = name.trim().replace(/\s+/g, '-'); if (to) goTo(to, true) }}>
+          <input {@attach (el) => el.focus()} bind:value={name} aria-label="Name of the new branch" placeholder="Name of the new branch" spellcheck="false" onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); naming = false } }} />
+          <button class="line" type="submit" disabled={!name.trim() || !!kept.busy}>Make it</button>
+          <button type="button" onclick={() => (naming = false)}>Cancel</button>
+        </form>
+      {/if}
+      <button class="line again" onclick={load}>Refresh</button>
+    </div>
+
+    {#if repo.busy}
+      <p class="say">A {repo.busy} is in progress. Finish it, or call it off, in a terminal: <code>git {repo.busy} --continue</code> or <code>git {repo.busy} --abort</code>. Until then nothing can be committed or switched here.</p>
+    {:else if !repo.branch}
+      <p class="say">You are on an older or loose commit ({repo.head}), not on a branch. Make a new branch to commit here, or switch to one.</p>
+    {/if}
+    {#if repo.part}<p class="say">This folder is part of a larger repository. Only changes in this folder are listed.</p>{/if}
+    {#if error}{@render told(error, 'bad')}{/if}
+    {#if notice}{@render told(notice, '')}{/if}
+
+    {#if !files.length && !repo.more}
+      <div class="empty"><p>{repo.head ? 'Nothing has changed since the last commit.' : 'There is nothing here to commit yet.'}</p></div>
+    {:else}
+      <div class={['cols', { narrow }]}>
+        {#if !narrow || !shown}
+          <div class="left">
+            {#if able.length}
+              <label class="all"><input type="checkbox" checked={picked.length === able.length} {@attach (el) => { el.indeterminate = picked.length > 0 && picked.length < able.length }}
+                onchange={(e) => { const on = e.currentTarget.checked; for (const f of able) picks.set(f.path, on) }} />{count(files.length)} changed</label>
+            {/if}
+            <ul aria-label="Changed files">
+              {#each files as f (f.path)}
+                <li class={{ on: shown === f }}>
+                  <input type="checkbox" checked={ticked(f)} disabled={!!f.why} title={f.why} aria-label="Commit {f.path}" onchange={(e) => picks.set(f.path, e.currentTarget.checked)} />
+                  <button data-path={f.path} aria-current={shown === f} title={f.path} onclick={() => choose(f.path)}>
+                    <span class={['file', { gone: f.kind === 'removed' }]}>{base(f.path)}</span><small>{f.why?.includes('conflict') ? 'conflict' : KINDS[f.kind]}</small>
+                    {#if folder(f.path)}<small class="in">{folder(f.path)}</small>{/if}
+                    {#if f.staged === 'part' && !f.why}<small class="in">Partly staged. All of it is committed.</small>{/if}
+                  </button>
+                </li>
+              {/each}
+            </ul>
+            {#if repo.more}<p class="say">{count(repo.more)} more can’t be shown. Use a terminal for those.</p>{/if}
+            <form class="commit" onsubmit={(e) => { e.preventDefault(); commit() }}>
+              <textarea bind:value={kept.message} rows="2" aria-label="What changed" placeholder="What changed?" onkeydown={(e) => { if (isMod(e) && e.key === 'Enter') { e.preventDefault(); commit() } }}></textarea>
+              <button class="primary" title="{modKey} Enter" disabled={!!kept.busy || !!repo.busy || !repo.branch || !picked.length || !kept.message.trim()}>{kept.busy || `Commit ${count(picked.length)}${repo.branch ? ` to ${repo.branch}` : ''}`}</button>
+              {#if slow}<p class="say" role="status">Still working. If you sign your commits, look for a window asking for a passphrase.</p>{/if}
+            </form>
+          </div>
+        {/if}
+        {#if shown}<GitDiff file={shown} {onopen} onback={narrow ? back : undefined} />{/if}
+      </div>
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .git { display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 300px; padding: 12px 16px; }
+  .line { padding: 4px 10px; border: 1.5px solid var(--line); }
+  .empty { max-width: 560px; margin: 32px auto; }
+  .empty > p { margin: 0 0 12px; overflow-wrap: anywhere; }
+  .top { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .where { position: relative; min-width: 0; }
+  .branch { display: flex; align-items: center; gap: 7px; max-width: 320px; }
+  .branch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .top form { display: flex; flex: 1; gap: 6px; min-width: 240px; }
+  .top input { flex: 1; min-width: 0; max-width: 260px; }
+  .again { margin-left: auto; }
+  .menu { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; width: 260px; max-height: 320px; overflow-y: auto; padding: 6px; border-radius: 12px; background: var(--sheet); box-shadow: 0 10px 32px #17122b4d; }
+  .menu button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; padding: 2px 8px; text-align: left; font-weight: 500; line-height: 1.2; overflow-wrap: anywhere; }
+  .menu button:hover, .menu button:focus-visible { background: var(--sheet-2); }
+  .menu button:focus-visible { outline-offset: -2px; }
+  .menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 4px; }
+  .tick { display: flex; flex: none; width: 17px; }
+  .say { flex: none; margin: 0; color: var(--ink-2); overflow-wrap: anywhere; }
+  code { font: 13px var(--mono); }
+  .told { flex: none; }
+  .told p { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .told.bad p { color: var(--danger); }
+  .told pre { max-height: 140px; margin: 6px 0 0; overflow: auto; padding: 8px 12px; border-radius: 8px; background: var(--sheet-2); color: var(--ink-2); font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .cols { flex: 1; display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px; min-height: 0; }
+  .cols.narrow { grid-template-columns: minmax(0, 1fr); }
+  .left { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; }
+  .all { display: flex; flex: none; align-items: center; gap: 8px; min-height: 36px; padding: 0 6px; font-weight: 700; }
+  ul { flex: 1; min-height: 60px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+  li { display: flex; align-items: flex-start; gap: 2px; padding-left: 6px; border-radius: 8px; }
+  li:hover, li.on { background: var(--sheet-2); }
+  li input { flex: none; margin-top: 10px; }
+  li button { display: flex; flex: 1; flex-wrap: wrap; column-gap: 8px; min-width: 0; padding: 5px 8px; text-align: left; font-weight: 500; line-height: 1.3; }
+  li button:focus-visible { outline-offset: -2px; }
+  .file { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .file.gone { text-decoration: line-through; }
+  small { color: var(--ink-2); font-size: 14px; }
+  .in { width: 100%; overflow-wrap: anywhere; color: var(--ink-3); font-size: 13px; }
+  .commit { display: flex; flex: none; flex-direction: column; gap: 6px; }
+  textarea { resize: vertical; min-height: 40px; max-height: 200px; }
+  .commit .primary { overflow-wrap: anywhere; }
+</style>
