@@ -23,7 +23,7 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   check('a Python file has a Run button', await until(runButton))
   check('opening it ran nothing and asked nothing', (await count()) === 0 && !(await js(`return !!document.querySelector('dialog[open]')`)))
   await click(await at('.tools .run > button'))
-  check('the first Run asks for trust', await until(`document.querySelector('dialog[open] #trust-title')`) && (await count()) === 0)
+  check('the first Run asks for trust, showing the command', await until(`document.querySelector('dialog[open] #trust-title')`) && (await js(`return document.querySelector('#trust-why code')?.textContent`)) === 'python ./src/tool.py' && (await count()) === 0)
   await key('Escape')
   check('no means nothing runs', (await count()) === 0)
   await click(await at('.tools .run > button'))
@@ -126,8 +126,15 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await key('z', 2)
   check('and Ctrl+Z takes it out again', await until(`window.__mock.read('notes/blocks.md').includes('old')`, 8000))
 
+  // A run that fails says so on its tab, and what it printed can still be kept.
+  await set(`window.__mock.runCommands = { py: 'python fail {file}' }`)
+  await click(await button('Read')); await sleep(500)
+  await click(await blockRun(0))
+  check('a failed run is marked (failed)', await until(`[...document.querySelectorAll('.terminal [role=tab]')].some((t) => t.textContent.includes('(failed)'))`))
+  await set(`window.__mock.runCommands = {}`)
+
   // Dark, and the smallest window.
-  await set(`document.documentElement.dataset.theme = 'dark'`); await click(await button('Read')); await sleep(500)
+  await set(`document.documentElement.dataset.theme = 'dark'`); await sleep(500)
   await click(await blockRun(0)); await until(`document.querySelector('.prose .run-block button:nth-child(2):not([hidden])')`); await sleep(300)
   await shot('dark')
   await size(720, 480); await sleep(400)
@@ -137,5 +144,9 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await click(await at('.tools .run .more')); await shot('small-menu'); await click(await menuItem('Change command…')); await sleep(300); await shot('small-change'); await key('Escape')
 
   await load()
+  // A block in a folder not yet trusted: the question shows the command before anything runs.
+  await size(1320, 840); await agentWrites('notes/blocks.md', note); await sleep(600); await openItem('Blocks'); await click(await posOf(`document.querySelector('.prose .run-block button')`))
+  check('a block asks too, showing what would run', (await until(`document.querySelector('#trust-why code')?.textContent.includes('snippet-')`)) && (await count()) === 0)
+  await shot('trust-block'); await key('Escape')
   check('nothing runs after a restart by itself', (await count()) === 0)
 }
