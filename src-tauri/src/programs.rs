@@ -87,12 +87,17 @@ fn runnable(p: &Path) -> bool {
     p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// Windows runs .cmd and .bat files through its command prompt, which reads some characters as
-/// commands. Those are refused, not escaped: no escaping there is reliable.
+/// Whether Windows runs this through its command prompt, as it does what npm installs.
+pub fn is_batch(exe: &Path) -> bool {
+    exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+}
+
+/// The command prompt reads these as its own even between quotes. They are refused, not escaped:
+/// no escaping there is reliable.
 pub fn check_args<'a>(exe: &Path, args: impl IntoIterator<Item = &'a str>) -> Result<()> {
-    let script = exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    let batch = is_batch(exe);
     for a in args {
-        let bad = |c: char| c == '\0' || script && (c.is_control() || "\"%".contains(c) || "&|<>^()!".contains(c) && !a.contains(' '));
+        let bad = |c: char| c == '\0' || batch && (c.is_control() || "\"%".contains(c));
         if let Some(c) = a.chars().find(|c| bad(*c)) {
             bail!("{} can't be given {a:?}: it contains {c:?}", exe.file_stem().unwrap_or_default().to_string_lossy());
         }
@@ -187,10 +192,10 @@ mod tests {
     #[test]
     fn batch_files_get_no_command_characters() {
         let cmd = Path::new("npm.cmd");
-        for bad in ["a&calc", "%PATH%", "a\"b", "x\ny", "a & b\" c", "(x)"] {
+        for bad in ["%PATH%", "a\"b", "x\ny", "a & b\" c"] {
             assert!(check_args(cmd, [bad]).is_err(), "{bad}");
         }
-        for ok in ["run", "a b & c", r"C:\Program Files (x86)\x.json", "--flag=a,b", "नोट é"] {
+        for ok in ["run", "a b & c", "a&b", "(x)", r"C:\Program Files (x86)\x.json", "--flag=a,b", "नोट é"] {
             assert!(check_args(cmd, [ok]).is_ok(), "{ok}");
         }
         assert!(check_args(Path::new("python.exe"), ["a&b%\""]).is_ok());

@@ -35,7 +35,7 @@ A new command `foo_bar` needs four lines: `gui.rs` (`commands()`) and `build.rs`
 | Piece | Branch | Owns |
 |---|---|---|
 | 2 Run code | `stage/run` | `RunButton.svelte`, `run.svelte.ts`, `mockRun.ts`, `Viewer.svelte`, `Editor.svelte`, `noteView.ts`, `enhance.ts`, `live.ts`, `blocks.ts`, `prose.css`, `src/run.rs` |
-| 3 New agent | `stage/agents` | `AgentMenu.svelte`, `agents.svelte.ts`, `mockAgents.ts`, `src/agents.rs` |
+| 3 New agent | `stage/new-agent` | `AgentMenu.svelte`, `agents.svelte.ts`, `mockAgents.ts`, `src/agents.rs` |
 | 4 Split view | `stage/split` | `App.svelte`, `Terminals.svelte`, `term.ts`, `Titlebar.svelte`, new `Split*.svelte`, `split.ts` |
 | 5 Git | `stage/git` | `Git.svelte`, new `Git*.svelte`, `git.ts`, `mockGit.ts`, `Sidebar.svelte`, `src/git.rs` |
 

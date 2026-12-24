@@ -315,13 +315,30 @@ fn program(words: &[String], env: HashMap<String, String>, dir: &Path) -> Result
     let (name, args) = words.split_first().context("nothing to run")?;
     let exe = programs::find(name, dir).with_context(|| format!("{name} isn't installed on this computer"))?;
     programs::check_args(&exe, args.iter().map(String::as_str))?;
-    let mut cmd = CommandBuilder::new(exe);
-    cmd.args(args);
+    Ok(started(&exe, args, env))
+}
+
+fn started(exe: &Path, args: &[String], env: HashMap<String, String>) -> CommandBuilder {
+    let mut cmd = if programs::is_batch(exe) {
+        // Given a batch file, Windows starts its command prompt, which would take a & in an argument for
+        // the end of the command. A variable is put in before the line is read, so the quotes hold.
+        let words = std::iter::once(exe.to_string_lossy().into_owned()).chain(args.iter().cloned());
+        let line: Vec<String> = words.map(|w| format!("\"{w}{}\"", "\\".repeat(w.len() - w.trim_end_matches('\\').len()))).collect();
+        let prompt = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join(r"System32\cmd.exe");
+        let mut cmd = CommandBuilder::new(prompt);
+        cmd.args(["/d", "/v:off", "/c", "%ORBIS_LINE%"]);
+        cmd.env("ORBIS_LINE", line.join(" "));
+        cmd
+    } else {
+        let mut cmd = CommandBuilder::new(exe);
+        cmd.args(args);
+        cmd
+    };
     prepare(&mut cmd, programs::env());
     for (k, v) in env {
         cmd.env(k, v);
     }
-    Ok(cmd)
+    cmd
 }
 
 fn command(shell: &Shell) -> CommandBuilder {
@@ -527,14 +544,14 @@ mod tests {
     #[cfg(windows)]
     fn runs_a_batch_file() {
         let dir = tempfile::tempdir().unwrap();
-        let bat = dir.path().join("a tool.cmd");
-        std::fs::write(&bat, "@echo got [%~1] [%~2]\r\n@exit /b 4\r\n").unwrap();
-        let mut cmd = CommandBuilder::new(&bat);
-        cmd.args(["x y & z", "two"]);
-        prepare(&mut cmd, programs::env());
-        let mut r = Run::of(cmd, Some("tool".into()), dir.path());
+        let bat = dir.path().join("a tool & more.cmd");
+        // As in what npm installs: the words go on through `%*`.
+        std::fs::write(&bat, "@git -c alias.say=\"!f() { printf '<%%s>' \\\"$@\\\"; }; f\" say %*\r\n@exit /b 4\r\n").unwrap();
+        let args = ["x y & z", "a&echo.>pwned", r"C:\dir\"].map(String::from);
+        let mut r = Run::of(started(&bat, &args, HashMap::new()), Some("tool".into()), dir.path());
         assert_eq!(r.until(""), Some(4), "{:?}", r.seen);
-        assert!(r.seen.contains("got [x y & z] [two]"), "{:?}", r.seen);
+        assert!(r.seen.contains(r"<x y & z><a&echo.>pwned><C:\dir\>"), "{:?}", r.seen);
+        assert!(!dir.path().join("pwned").exists());
     }
 
     #[test]
