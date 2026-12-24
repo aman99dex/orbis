@@ -346,3 +346,87 @@ fn aliases_and_inline_tags() {
     ix.put("notes/a.md").unwrap();
     assert_eq!(ix.backlinks("notes/a.md").unwrap(), ["notes/b.md"]);
 }
+
+#[test]
+fn a_big_folder_is_listed_before_it_is_read() {
+    let ix = setup();
+    fs::create_dir(ix.v.root.join("code")).unwrap();
+    for i in 0..=500 {
+        ix.raw(&format!("code/f{i}.py"), "needle = 1\n");
+    }
+    let mut seen = 0;
+    ix.sync_listed(|| {
+        seen = ix.all().unwrap().len();
+        assert_eq!(ix.card("code/f7.py").unwrap().title, "f7.py");
+        assert!(ix.find("needle").is_empty());
+    })
+    .unwrap();
+    assert!(seen > 500);
+    assert_eq!(ix.search(&Query { text: "needle".into(), limit: 100, ..Default::default() }).unwrap().len(), 100);
+    // Cut short after the list: the next sync reads what is left.
+    ix.write(|db| { db.execute("UPDATE nodes SET mtime = -1 WHERE path = 'code/f7.py'", [])?; Ok(()) }).unwrap();
+    assert_eq!(ix.sync().unwrap(), 1);
+    ix.sync_listed(|| panic!("nothing is new")).unwrap();
+}
+
+#[test]
+fn finding_opens_only_code_that_can_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let ix = Index::open(Vault::open(dir.path()).unwrap()).unwrap();
+    let files = [
+        ("a.ts", "let  Total =\n  1".to_string()),
+        ("b.ts", "nothing".to_string()),
+        ("page.html", "<b class=\"total\">x</b>".to_string()),
+        ("long.js", format!("{}\ntotal", "x ".repeat(150_000))),
+        ("n.md", "total".to_string()),
+    ];
+    for (p, t) in &files {
+        ix.v.write_raw(p, t.as_bytes()).unwrap();
+    }
+    ix.sync().unwrap();
+    let find = |text: &str, regex| {
+        let found = ix.find(&Find { text: text.into(), regex, ..Default::default() }, "").unwrap();
+        found.files.into_iter().map(|f| f.path).collect::<Vec<_>>()
+    };
+    assert_eq!(ix.without(&Find { text: "total".into(), ..Default::default() }).unwrap(), HashSet::from(["b.ts".to_string()]));
+    assert_eq!(find("total", false), ["n.md", "a.ts", "long.js", "page.html"]);
+    assert_eq!(find("let  total", false), ["a.ts"]); // the spaces count, though the cache has them run together
+    assert_eq!(find("let total", false), Vec::<String>::new());
+    assert_eq!(find("^noth", true), ["b.ts"]);
+}
+
+/// BIG=folder cargo test -p orbis-index --release how_long -- --ignored --nocapture
+#[test]
+#[ignore]
+fn how_long() {
+    let root = std::path::PathBuf::from(std::env::var("BIG").unwrap());
+    let _ = fs::remove_dir_all(root.join(META_DIR));
+    let ix = Index::open(Vault::open(&root).unwrap()).unwrap();
+    let t = Instant::now();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut worst = Duration::ZERO;
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let one = Instant::now();
+                let _ = ix.card("project-1/src/part-1/file-1.ts");
+                worst = worst.max(one.elapsed());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            println!("longest wait of the window: {worst:?}");
+        });
+        ix.sync_listed(|| println!("listed after {:?}", t.elapsed())).unwrap();
+        println!("read after {:?}", t.elapsed());
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let t = Instant::now();
+    println!("cards: {} in {:?}", ix.all().unwrap().len(), t.elapsed());
+    let t = Instant::now();
+    ix.sync().unwrap();
+    println!("opened again: {:?}", t.elapsed());
+    for text in ["return", "nothing has this"] {
+        let t = Instant::now();
+        let found = ix.find(&Find { text: text.into(), ..Default::default() }, "").unwrap();
+        println!("find {text}: {:?}, {} files, cut short: {}", t.elapsed(), found.files.len(), found.capped);
+    }
+}

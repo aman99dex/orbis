@@ -4,6 +4,7 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   const SHIFT_CTRL = 2 + 8
 
   await agentWrites('notes/zeta.md', '---\ntags: project/alpha, chores\n---\n# Zeta\n\nThe zebra sleeps.\n- [ ] feed the zebra due: 2020-01-02\n- [ ] later @2999-01-01\n- [x] bought hay\nA #chores line.\n')
+  await agentWrites('src/pen.ts', 'export const okra = 1\n')
   await agentWrites('notes/yak.md', '# Yak\n\nA zebra visits. #project/beta\n')
 
   await key('f', SHIFT_CTRL)
@@ -11,6 +12,9 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await type('zebra')
   check('matches are grouped by note', await until(`document.querySelectorAll('.pane.find h3').length === 2 && document.querySelectorAll('.pane.find mark').length === 3`), await text('.pane.find'))
   await shot('find')
+  await key('a', 2); await type('okra')
+  check('code is searched too', await until(`document.querySelector('.pane.find h3')?.textContent.includes('pen.ts')`), await text('.pane.find'))
+  await key('a', 2); await type('zebra'); await until(`document.querySelectorAll('.pane.find h3').length === 2`)
   await click(await posOf(`[...document.querySelectorAll('.pane.find .go')].find(b => b.textContent.includes('sleeps'))`))
   await until(`document.querySelector('.cm-content')`)
   await type(' HERE')

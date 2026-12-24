@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
-use orbis_vault::{Card, META_DIR, Properties, Reference, Vault, is_md, plain_text, split_ext};
-use rusqlite::{Connection, ErrorCode, Row, TransactionBehavior, params, params_from_iter};
+use orbis_vault::{Card, Find, Found, META_DIR, Properties, Reference, Vault, default_title, is_md, plain_text, split_ext, type_of};
+use rusqlite::{Connection, ErrorCode, OpenFlags, Row, TransactionBehavior, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
 pub use pdf::{print_pdf_text, set_pdf_helper};
@@ -60,8 +60,8 @@ const CARD_COLS: &str = "n.path, n.type, n.title, n.summary, n.tags, n.project, 
 /// hundreds of files doesn't make everything a neighbor of everything.
 const MAX_HUB: i64 = 50;
 
-/// Files read per write transaction, so the other process is never locked out for long.
-const BATCH: usize = 500;
+/// Files read per write transaction, so the window and the other process never wait long.
+const BATCH: usize = 100;
 
 pub struct Index {
     pub v: Vault,
@@ -131,22 +131,67 @@ impl Index {
         Ok(Self { v, db: Mutex::new(db) })
     }
 
+    /// `Vault::find`, which opens only the code whose words here can match.
+    pub fn find(&self, find: &Find, with: &str) -> Result<Found> {
+        self.v.find(find, with, &self.without(find)?)
+    }
+
+    /// Code that surely has no match, as last read. The text kept here has its spaces run together,
+    /// is cut off in long files and lacks the tags of a page; a pattern is not tried on it at all.
+    fn without(&self, find: &Find) -> Result<HashSet<String>> {
+        let text = find.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if find.regex || text.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let re = orbis_vault::pattern(&Find { text, case: find.case, ..Default::default() })?;
+        // Its own connection, so the window's other questions don't wait for this one.
+        let db = Connection::open_with_flags(self.v.root.join(META_DIR).join("index.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        let mut st = db.prepare(
+            "SELECT n.path, f.body FROM nodes n JOIN fts f ON f.rowid = n.id
+             WHERE n.mtime <> -1 AND n.size <= 262144 AND n.path NOT LIKE '%.htm%' AND n.path NOT LIKE '%.svg'",
+        )?;
+        let mut rows = st.query([])?;
+        let mut out = HashSet::new();
+        while let Some(r) = rows.next()? {
+            if !re.is_match(r.get_ref(1)?.as_str()?) {
+                out.insert(r.get(0)?);
+            }
+        }
+        Ok(out)
+    }
+
     /// Indexes new/changed files, drops deleted ones; returns how many were (re)indexed.
     pub fn sync(&self) -> Result<usize> {
+        self.sync_listed(|| {})
+    }
+
+    /// `sync`, for a window that waits: when much is new, `listed` runs once every file is there by
+    /// name, before the slow part of reading them all.
+    pub fn sync_listed(&self, listed: impl FnOnce()) -> Result<usize> {
         let mut known: HashMap<String, Stamp> = {
             let db = self.db();
             let mut st = db.prepare("SELECT path, mtime, size FROM nodes")?;
             let rows = st.query_map([], |r| Ok((r.get(0)?, Stamp { mtime: r.get(1)?, size: r.get(2)? })))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        let mut changed = Vec::new();
+        let (mut changed, mut names) = (Vec::new(), Vec::new());
         self.v.walk(|rel, meta| {
             let stamp = self.stamp(&rel, &meta);
-            if known.remove(&rel) != Some(stamp) {
+            let old = known.remove(&rel);
+            if old.is_none() {
+                names.push(name_only(&rel, &meta));
+            }
+            if old != Some(stamp) {
                 changed.push((rel, stamp));
             }
             Ok(())
         })?;
+        if names.len() > 500 {
+            self.write(|db| names.iter().try_for_each(|d| insert(db, d)))?;
+            listed();
+        }
+        drop(names);
 
         let mut n = 0;
         for chunk in changed.chunks(BATCH) {
@@ -445,6 +490,18 @@ fn try_open(path: &Path) -> rusqlite::Result<Connection> {
 }
 
 /// Replaces whatever the cache holds for this file.
+/// A file not read yet. No real file has this stamp, so a sync that is cut short reads it next time.
+fn name_only(rel: &str, meta: &fs::Metadata) -> Doc {
+    let card = Card {
+        path: rel.into(),
+        kind: type_of(rel).into(),
+        title: default_title(rel, ""),
+        updated: meta.modified().unwrap_or(UNIX_EPOCH).into(),
+        ..Card::default()
+    };
+    Doc { card, text: String::new(), props: Properties::new(), inline: Vec::new(), stamp: Stamp { mtime: -1, size: -1 } }
+}
+
 fn insert(db: &Connection, d: &Doc) -> Result<()> {
     let c = &d.card;
     let rel = c.path.as_str();

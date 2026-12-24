@@ -26,7 +26,7 @@ User stories:
 | `writing` | Live formatting, `/` menu, tables, maths, diagrams, code colours, side by side, daily notes, templates | ui-shell |
 | `drawing` | Excalidraw files (`.excalidraw`, Obsidian's `.excalidraw.md`), shown inside notes | ui-shell |
 | `views` | `.view.json` files: table, board and calendar over notes' properties; Tags and Tasks pages | index, ui-shell |
-| `find` | Find and replace in all notes with preview and undo; rename and merge tags | vault |
+| `find` | Find and replace in all notes and code with preview and undo; rename and merge tags | vault |
 | `capture` | Small window from a global shortcut that adds a line to today's note | ui-shell |
 | `portability` | Zip export/import, reindex after import; bring in a Notion export or a folder of notes | vault, index |
 | `memory-bridge` | Optional forward to Agentic_Memory (`orbis_recall`) when configured | mcp |

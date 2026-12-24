@@ -74,7 +74,7 @@
 
 <div class="pane find">
   <div class="controls" role="search">
-    <input use:focus bind:value={text} aria-label="Find" placeholder="Find in all notes" spellcheck="false" onkeydown={(e) => e.key === 'Enter' && search()} />
+    <input use:focus bind:value={text} aria-label="Find" placeholder="Find in all notes and code" spellcheck="false" onkeydown={(e) => e.key === 'Enter' && search()} />
     <button aria-pressed={matchCase} onclick={() => (matchCase = !matchCase)}>Match case</button>
     <button aria-pressed={word} onclick={() => (word = !word)}>Whole word</button>
     <button aria-pressed={regex} onclick={() => (regex = !regex)}>Regular expression</button>
@@ -89,7 +89,7 @@
   <Undo bind:done what="replace" onchange={search} />
   {#if error}<p class="status bad" role="alert">{error}</p>{/if}
   {#if shown}
-    <p class="status" role="status">{lines ? `${lines} matching ${lines === 1 ? 'line' : 'lines'} in ${shown.found.files.length} ${shown.found.files.length === 1 ? 'note' : 'notes'}` : 'No matches'}{shown.found.capped ? '. There are more: narrow the search to see them' : ''}</p>
+    <p class="status" role="status">{lines ? `${lines} matching ${lines === 1 ? 'line' : 'lines'} in ${shown.found.files.length} ${shown.found.files.length === 1 ? 'file' : 'files'}` : 'No matches'}{shown.found.capped ? '. There are more: narrow the search to see them' : ''}</p>
     {#if shown.found.unreadable.length}<p class="status">Not searched (not UTF-8 text): {shown.found.unreadable.join(', ')}</p>{/if}
     {#each shown.found.files as f (f.path)}
       <h3 title={f.path}>{title(f.path)} <small>{f.path}</small></h3>
