@@ -99,7 +99,8 @@
     const lang = langOf(code), text = code.textContent ?? ''
     const same = blocksOf().filter((c) => langOf(c) === lang && c.textContent === text)
     const nth = same.indexOf(code as HTMLElement)
-    return nth < 0 ? null : { lang, code: text, nth }
+    const ending = blockEnding(lang), no = blocksOf().filter((c) => blockEnding(langOf(c)) === ending).indexOf(code as HTMLElement) + 1
+    return nth < 0 ? null : { lang, code: text, nth, no }
   }
   async function keep(b: Block, output: string) {
     let done = false

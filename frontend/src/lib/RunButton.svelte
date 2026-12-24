@@ -8,15 +8,16 @@
   // The Run button beside an open file's name. Shown only for files that can be run.
   let { doc }: { doc: Doc } = $props()
   let open = $state(false)
+  let more = $state<HTMLButtonElement>()
 </script>
 
 {#if runnable(doc)}
   <div class="run">
     <button onclick={() => runFile(doc.card.path)} title="Run this file"><Icon name="run" />Run</button>
-    <button class="more" aria-label="Run options" title="Run options" aria-haspopup="menu" aria-expanded={open} onclick={() => (open = !open)}>▾</button>
+    <button class="more" bind:this={more} aria-label="Run options" title="Run options" aria-haspopup="menu" aria-expanded={open} onclick={() => (open = !open)}>▾</button>
     {#if open}
       <div class="menu" role="menu" aria-label="Run options" {@attach (node) => menu(node, () => (open = false)).destroy}>
-        <button role="menuitem" onclick={() => { open = false; changeCommand(endingOf(doc.card.path)) }}>Change command…</button>
+        <button role="menuitem" onclick={() => { open = false; more!.focus(); changeCommand(endingOf(doc.card.path)) }}>Change command…</button>
       </div>
     {/if}
   </div>

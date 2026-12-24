@@ -72,7 +72,7 @@ export function cargoArgs(path: string, files: string[]): string[] | null {
 }
 
 /** One code block of a note: the `nth` (from 0) of those with this language and this text. */
-export type Block = { lang: string; code: string; nth: number }
+export type Block = { lang: string; code: string; nth: number; /** From 1, among those run the same way. */ no?: number }
 export type Fence = Block & {
   /** Lines of the body: the opening fence, and the line after the closing one. */
   from: number; to: number
@@ -85,15 +85,17 @@ const md = new MarkdownIt()
 
 /** The fenced blocks of a note's body (the text below its frontmatter). */
 export function fences(body: string): Fence[] {
-  const lines = body.split(/\r\n?|\n/), seen = new Map<string, number>(), out: Fence[] = []
+  const lines = body.split(/\r\n?|\n/), seen = new Map<string, number>(), numbered = new Map<string, number>(), out: Fence[] = []
   for (const t of md.parse(body, {})) {
     if (t.type !== 'fence' || !t.map) continue
     const [from, to] = t.map, lang = t.info.trim().split(/\s+/)[0], code = t.content
     const key = JSON.stringify([lang, code]), nth = seen.get(key) ?? 0
     seen.set(key, nth + 1)
+    const as = blockEnding(lang) ?? '', no = (numbered.get(as) ?? 0) + 1
+    numbered.set(as, no)
     const end = to - 1 > from ? /^([ \t>]*)(`{3,}|~{3,})[ \t]*$/.exec(lines[to - 1]) : null
     const closed = end && end[2][0] === t.markup[0] && end[2].length >= t.markup.length
-    out.push({ lang, code, nth, from, to, prefix: closed ? end[1] : null, level: t.level })
+    out.push({ lang, code, nth, no, from, to, prefix: closed ? end[1] : null, level: t.level })
   }
   return out
 }

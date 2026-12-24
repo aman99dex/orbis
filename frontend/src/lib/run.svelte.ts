@@ -47,9 +47,8 @@ async function start(ending: string, file: string | (() => Promise<string>), tit
     const have = await api.programs(names)
     const found = tries.find((t) => have.includes(t[0]))
     if (!found) {
-      const looked = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]
       if (mine.length) say(`${names[0]} isn’t installed`, `This folder runs .${ending} files with “${typed(mine)}”, and ${names[0]} wasn’t found on this computer.`, ending)
-      else say(`${kind.name} isn’t installed`, `Running .${ending} files needs ${kind.name}. Orbis looked for ${looked} on this computer and found none.`, ending)
+      else say(`${kind.name} isn’t installed`, `Running .${ending} files needs ${kind.name}, and Orbis didn't find it on this computer. Install ${kind.name}, restart Orbis, then press Run again.`, ending)
       return null
     }
     // A block's file is written with the mark; the person's own file is left as it is.
@@ -76,7 +75,7 @@ export const runActions = (doc: api.Doc | null): Command[] => !runnable(doc) ? [
 const offers = new Map<string, string>()
 const keyOf = (path: string, b: Block) => JSON.stringify([path, b.lang, b.code, b.nth])
 
-export type BlockButtons = HTMLSpanElement & { refresh: () => void }
+export type BlockButtons = HTMLSpanElement & { refresh: () => void; focusIf: (key: string) => boolean }
 /** Run, and after a run "Keep output", for one code block. `block` says which it is now (null: gone);
  *  `keep` writes the output into the note and throws if it can't. Call `refresh` once it is on the page. */
 export function blockButtons(path: string, block: () => Block | null, keep: (b: Block, output: string) => Promise<unknown>) {
@@ -91,7 +90,7 @@ export function blockButtons(path: string, block: () => Block | null, keep: (b: 
     b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); act() })
     return b
   }
-  button('Run', 'Run this code block', async () => {
+  const runs = button('Run', 'Run this code block', async () => {
     const b = block(), ending = b && blockEnding(b.lang)
     if (!b || !ending) return
     offers.delete(keyOf(path, b))
@@ -100,8 +99,12 @@ export function blockButtons(path: string, block: () => Block | null, keep: (b: 
     const ended = await start(ending, file, `${nameOf(path)} (block)`, `run:${path}`, path)
     if (ended?.text) offers.set(keyOf(path, b), ended.text)
     refreshAll()
+    // The run took the keyboard to its terminal: bring it back to the block, if it is still there.
+    if (ended && document.activeElement?.closest('.terminal')) {
+      for (const e of document.querySelectorAll<BlockButtons>('.run-block')) if (e.focusIf?.(keyOf(path, b))) break
+    }
   })
-  const kept = button('Keep output', 'Write what it printed under this block', async () => {
+  const kept = button('Keep output', 'Write this output under the block, replacing any output already there', async () => {
     const b = block(), output = b && offers.get(keyOf(path, b))
     if (!b || output === undefined || output === null) return
     try {
@@ -112,8 +115,19 @@ export function blockButtons(path: string, block: () => Block | null, keep: (b: 
   })
   kept.hidden = true
   el.refresh = () => {
-    const b = offers.size ? block() : null
+    const b = block()
     kept.hidden = !b || !offers.has(keyOf(path, b))
+    if (!b) return
+    // Which block is which, for someone who hears the buttons and doesn't see where they are.
+    const which = `${kindOf(blockEnding(b.lang)!)!.name} block ${b.no}`
+    runs.setAttribute('aria-label', `Run ${which}`)
+    kept.setAttribute('aria-label', `Keep output of ${which}`)
+  }
+  el.focusIf = (key) => {
+    const b = block()
+    if (!b || keyOf(path, b) !== key) return false
+    ;(kept.hidden ? runs : kept).focus()
+    return true
   }
   return el
 }

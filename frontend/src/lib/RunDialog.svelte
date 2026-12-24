@@ -34,7 +34,7 @@
     <form onsubmit={(e) => { e.preventDefault(); store(typed) }}>
       <!-- svelte-ignore a11y_autofocus -->
       <input autofocus bind:value={typed} aria-label="Command" spellcheck="false" autocomplete="off" />
-      <p>{'{file}'} stands for the file. It is one program and its words: no pipes or &amp;&amp;. Kept for this folder on this computer.</p>
+      <p>Write {'{file}'} where the file's name goes. Use one program and its options; | and &amp;&amp; don't work. This applies to this folder, on this computer.</p>
       {#if error}<p class="bad" role="alert">{error}</p>{/if}
       <footer>
         {#if custom}<button type="button" class="other" onclick={() => store('')}>Use the usual one</button>{/if}
