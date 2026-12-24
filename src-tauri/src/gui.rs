@@ -24,6 +24,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::capture;
 use crate::folders::{self, Folder, Saves};
+use crate::terminal;
 
 /// Largest text file the editor loads.
 const MAX_TEXT: usize = 8 << 20;
@@ -666,6 +667,7 @@ fn open_folder(handle: AppHandle, window: WebviewWindow, app: State<App>, path: 
         old.stop_watching();
         sync_behind(&handle, next);
     }
+    handle.state::<terminal::Terminals>().close_all(); // the page starts over, and so does its panel
     if let Err(e) = folders::remember(&app.recents, &dir) {
         eprintln!("orbis: {e:#}");
     }
@@ -993,6 +995,7 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
     if let Err(e) = folders::remember(&recents, &folder.ix.v.root) {
         eprintln!("orbis: {e:#}");
     }
+    handle.manage(terminal::Terminals::default());
     handle.manage(App { current: RwLock::new(folder.clone()), mem: Memory::from_env(), recents });
 
     let window = WebviewWindowBuilder::new(handle, "main", WebviewUrl::App("index.html".into()))
@@ -1015,6 +1018,7 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
     main.on_window_event(move |e| {
         if matches!(e, tauri::WindowEvent::Destroyed) {
             capture::capture_close(others.clone());
+            others.state::<terminal::Terminals>().close_all();
             if let Some(p) = others.get_webview_window("presenter") {
                 let _ = p.destroy();
             }
@@ -1031,7 +1035,8 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
         keep_change, undo_change,
         root, cards, search, open_doc, save_content, save_image, save_card, create, trash, import_files, neighbors,
         graph, history, restore, open_external, agent_command, export_zip, import_zip, memory_mode, memory_context,
-        recall, set_fullscreen, rows, set_property, references, create_text, set_block_external, bring_preview, bring_import, presenter, export_html, capture::set_capture_shortcut, capture::capture_append, capture::capture_close, find, replace, undo_rewrite, tags, retag, tasks, set_task, save_export
+        recall, set_fullscreen, rows, set_property, references, create_text, set_block_external, bring_preview, bring_import, presenter, export_html, capture::set_capture_shortcut, capture::capture_append, capture::capture_close, find, replace, undo_rewrite, tags, retag, tasks, set_task, save_export,
+        terminal::terminal_setup, terminal::terminal_open, terminal::terminal_write, terminal::terminal_drawn, terminal::terminal_resize, terminal::terminal_close, terminal::terminal_busy
     ]
 }
 

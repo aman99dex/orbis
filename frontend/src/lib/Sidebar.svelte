@@ -7,7 +7,7 @@
   import { fileManager, modKey } from './platform'
   import { templates } from './notes'
 
-  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onnewfile, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, pins, onpin, onmove, onrenamefolder, ontrashfolder, onduplicate, ontheme, ontoday, onfromtemplate, onexportfile, onsize, onexport, onimportzip, onmemory, onconnect, onbring, onpane }: {
+  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onnewfile, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, pins, onpin, onmove, onrenamefolder, ontrashfolder, onduplicate, ontheme, ontoday, onfromtemplate, onexportfile, onsize, onexport, onimportzip, onmemory, onconnect, onbring, onpane, onterminal }: {
     cards: Card[]; folders: string[]; changed: Set<string>; current: string | null
     info: FolderInfo | null; theme: string; memory: boolean
     onopen: (path: string, newTab?: boolean) => void
@@ -33,6 +33,7 @@
     onfolder: (path: string | null) => void
     ontheme: (t: string) => void
     onexport: () => void; onimportzip: () => void; onmemory: () => void; onconnect: () => void; onbring: () => void
+    onterminal: () => void
     onpane: (pane: 'find' | 'tags' | 'tasks') => void
   } = $props()
 
@@ -362,6 +363,7 @@
     <button class="folder" aria-haspopup="menu" aria-expanded={open === 'dir'} onclick={() => show('dir')} title={info?.root}>
       <Icon name="folder" /><span>{info?.name ?? 'Orbis'}<small>{info?.root ?? ''}</small></span><Icon name="updown" />
     </button>
+    <button class="shell" aria-label="Terminal" title="Terminal (Ctrl `)" onclick={onterminal}><Icon name="terminal" /></button>
     <button class="gear" aria-label="Settings" aria-haspopup="menu" aria-expanded={open === 'settings'} title="Settings" onclick={() => show('settings')}><Icon name="settings" /></button>
   </div>
   {#if open === 'dir'}
@@ -485,10 +487,10 @@
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .foot { display: flex; flex: none; gap: 4px; margin-top: 8px; }
   .folder { display: flex; flex: 1; min-width: 0; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 10px; background: var(--chrome-3); text-align: left; font-size: 15px; line-height: 1.2; }
-  .folder:hover, .gear:hover { background: var(--sheet); }
+  .folder:hover, .gear:hover, .shell:hover { background: var(--sheet); }
   .folder span { flex: 1; min-width: 0; }
   .folder small { display: block; font-size: 13px; font-weight: 500; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .gear { flex: none; display: grid; place-items: center; width: 38px; padding: 0; border-radius: 10px; background: var(--chrome-3); }
+  .gear, .shell { flex: none; display: grid; place-items: center; width: 38px; padding: 0; border-radius: 10px; background: var(--chrome-3); }
   .menu { position: absolute; z-index: 20; left: 10px; right: 10px; background: var(--sheet); border-radius: 12px; padding: 6px; box-shadow: 0 10px 32px #17122b4d; max-height: calc(100vh - 120px); overflow-y: auto; }
   .menu.float { position: fixed; right: auto; width: 224px; }
   .menu button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; padding: 2px 8px; border-radius: 8px; text-align: left; font-size: 15.5px; font-weight: 500; line-height: 1.2; }

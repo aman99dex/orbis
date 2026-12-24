@@ -106,9 +106,44 @@ const edges = (): Edge[] => [
 
 let view: Window | null = null
 
+// A pretend shell: it echoes, prints errors with a file name in them, floods, stays busy, and exits.
+type Shell = { say: (s: string) => void; line: string; size: string; busy: string; behind: number; end: (code: number) => void }
+const terminals = new Map<number, Shell>()
+let lastTerminal = 0
+function shellKey(id: number, s: Shell, k: string) {
+  const prompt = () => s.say('mock> ')
+  if (k === '\x03') { s.busy = ''; s.line = ''; s.say('^C\r\n'); return prompt() }
+  if (s.busy) return
+  if (k === '\x7f') { if (s.line) { s.line = s.line.slice(0, -1); s.say('\b \b') } return }
+  if (k !== '\r') { s.line += k; return s.say(k) }
+  const [cmd, ...rest] = s.line.trim().split(' ')
+  s.line = ''; s.say('\r\n')
+  if (cmd === 'exit') return s.end(Number(rest[0] ?? 0))
+  if (cmd === 'serve') { s.busy = 'serve'; return s.say('serving') }
+  if (cmd === 'size') s.say(s.size + '\r\n')
+  if (cmd === 'fail') s.say(`\x1b[31merror\x1b[0m in notes/long-handbook.md:${read('notes/long-handbook.md').trimEnd().split('\n').length} and nowhere/none.md:9\r\n`)
+  if (cmd === 'echo') s.say(rest.join(' ') + '\r\n')
+  if (cmd === 'flood') for (let i = 0; i < 3000; i++) s.say(`line ${i}\r\n`)
+  prompt()
+}
+
 export async function invoke(cmd: string, a: Record<string, any>): Promise<unknown> {
   switch (cmd) {
     case 'root': return 'mock'
+    case 'terminal_setup': terminals.clear(); return { shells: [{ name: 'Mock shell' }, { name: 'Other shell' }], windows: 0 }
+    case 'terminal_open': {
+      const id = ++lastTerminal, enc = new TextEncoder()
+      const s: Shell = { line: '', size: `${a.cols}x${a.rows}`, busy: '', behind: 0, end: (code) => { terminals.delete(id); a.out({ exit: code }) },
+        say: (t) => { const b = enc.encode(t); s.behind += b.length; a.out(b.buffer) } }
+      terminals.set(id, s)
+      setTimeout(() => s.say(`${a.shell} ready\r\nmock> `), 20)
+      return id
+    }
+    case 'terminal_write': { const s = terminals.get(a.id); if (s) for (const k of a.data) shellKey(a.id, s, k); return null }
+    case 'terminal_drawn': { const s = terminals.get(a.id); if (s) s.behind -= a.n; return null }
+    case 'terminal_resize': { const s = terminals.get(a.id); if (s) s.size = `${a.cols}x${a.rows}`; return null }
+    case 'terminal_close': terminals.delete(a.id); return null
+    case 'terminal_busy': return [...terminals].filter(([, s]) => s.busy).map(([id, s]) => ({ id, name: s.busy }))
     case 'cards': return all()
     case 'search': {
       const words = String(a.q).toLowerCase().split(/\s+/)

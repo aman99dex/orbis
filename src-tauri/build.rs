@@ -10,6 +10,7 @@ const COMMANDS: &[&str] = &[
     "presenter", "export_html",
     "set_capture_shortcut", "capture_append", "capture_close",
     "find", "replace", "undo_rewrite", "tags", "retag", "tasks", "set_task",
+    "terminal_setup", "terminal_open", "terminal_write", "terminal_drawn", "terminal_resize", "terminal_close", "terminal_busy",
 ];
 
 fn main() {

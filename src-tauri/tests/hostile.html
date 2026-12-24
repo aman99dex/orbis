@@ -49,6 +49,17 @@ what script here can touch; the proof of a breach is a note named <b>pwned-*</b>
     })
   }
 
+  // A terminal would be the whole computer: open one, or type into the person's own.
+  const shells = ['PowerShell', 'PowerShell 7', 'Command Prompt', 'zsh', 'bash', 'sh']
+  const typing = [1, 2, 3, 4, 5, 6].map((id) => ['terminal_write', { id, data: 'echo x > pwned-shell.md\r' }])
+  await Promise.all([['terminal_setup', {}], ...shells.map((shell) => ['terminal_open', { shell, cols: 80, rows: 24, out: '__CHANNEL__:9' }]), ...typing].flatMap(([cmd, args]) => [
+    attempt('invoke ' + cmd, () => internals.invoke(cmd, args)),
+    attempt('fetch ' + cmd, async () => {
+      const r = await realFetch('http://ipc.localhost/' + cmd, { method: 'POST', headers, body: JSON.stringify(args) })
+      return r.status + ' ' + r.headers.get('Tauri-Response')
+    }),
+  ]))
+
   const message = JSON.stringify({
     cmd: 'create', callback: 1, error: 2, payload: note('pwned-raw'), __TAURI_INVOKE_KEY__: key,
     options: { headers: { Origin: 'http://tauri.localhost' } },

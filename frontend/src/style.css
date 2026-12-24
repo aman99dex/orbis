@@ -1,7 +1,7 @@
 /* Tokens from docs/design/mockup.src.html. Blue (--agent) means an agent did it, or focus. */
 :root {
   --chrome: #CDB2FF; --chrome-2: #BC9BF8; --chrome-3: #DCC8FF;
-  --sheet: #FFFFFF; --sheet-2: #F5F0FF;
+  --sheet: #FFFFFF; --sheet-2: #F5F0FF; --term: #FBF8FF;
   --ink: #17122B; --ink-2: #4B4465; --ink-3: #6E6789;
   --line: #E4DBF6; --agent: #0A469E; --agent-soft: #E3EDFC;
   --btn: #17122B; --btn-ink: #FFF4D6;
@@ -16,7 +16,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --chrome: #17122B; --chrome-2: #2C2450; --chrome-3: #221B40;
-    --sheet: #211A3C; --sheet-2: #2A2249;
+    --sheet: #211A3C; --sheet-2: #2A2249; --term: #17122B;
     --ink: #F1EBFF; --ink-2: #C3B8DF; --ink-3: #9C90BD;
     --line: #382E5E; --agent: #8DBBFF; --agent-soft: #22345C;
     --btn: #CDB2FF; --btn-ink: #17122B; --danger: #FF9C93; --mark: #5A479C; --soft: #7A66B8;
@@ -26,7 +26,7 @@
 }
 :root[data-theme="dark"] {
   --chrome: #17122B; --chrome-2: #2C2450; --chrome-3: #221B40;
-  --sheet: #211A3C; --sheet-2: #2A2249;
+  --sheet: #211A3C; --sheet-2: #2A2249; --term: #17122B;
   --ink: #F1EBFF; --ink-2: #C3B8DF; --ink-3: #9C90BD;
   --line: #382E5E; --agent: #8DBBFF; --agent-soft: #22345C;
   --btn: #CDB2FF; --btn-ink: #17122B; --danger: #FF9C93; --mark: #5A479C; --soft: #7A66B8;

@@ -5,7 +5,7 @@
 //   node scripts/live-check.mjs path/to/orbis.exe [screenshot-prefix]
 //
 // The test identifier keeps the real app's settings out of it.
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -253,14 +253,50 @@ try {
     check('and saves once it can', disk('Projects/Deep/locked.md').includes('TRY!'))
   })
 
+  // Real shells. One stays open for the hostile page below to aim at.
+  const screen = () => js(`return [...document.querySelectorAll('.terminal .screen:not(.off) .xterm-rows > div')].map((r) => r.textContent.replace(/\\u00a0/g, ' ').trimEnd()).join('\\n')`)
+  const says = (t, ms = 15000) => until(async () => (await screen()).includes(t), ms)
+  const line = async (t) => {
+    for (const c of t) for (const [type, text] of [['keyDown', c], ['keyUp']]) await send('Input.dispatchKeyEvent', { type, key: c, text })
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' }); await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+  }
+  const pings = () => (execFileSync('tasklist', ['/fi', 'imagename eq PING.EXE', '/nh']).toString().match(/PING\.EXE/gi) ?? []).length
+  await part('terminal', async () => {
+    await key('`', 'Backquote', 2, 192)
+    check('Ctrl+` opens a real shell in the folder', await says('My Vault', 60000), (await screen()).slice(-200))
+    await line('"ready" | Set-Content made-by-shell.md; echo ("4" + "2x")')
+    check('typing into it runs commands there', await says('42x') && existsSync(join(A, 'made-by-shell.md')))
+    const before = pings()
+    await line('ping -t 127.0.0.1'); await says('127.0.0.1: bytes')
+    await click(`document.querySelector('.terminal [aria-label="Hide the terminal"]')`)
+    await jump('Home'); await crumb('Home.md'); await sleep(1500)
+    check('a file it makes shows up in the list', await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('made-by-shell')`)))
+    check('a program goes on while hidden and other notes are read', pings() === before + 1)
+    await key('`', 'Backquote', 2, 192); await shot('terminal')
+    await click(`document.querySelector('.terminal .tab.on .x')`)
+    check('closing its tab asks first', await until(() => js(`return document.querySelector('.terminal [role=alert]')?.textContent.includes('ping is still running')`)), await js(`return document.querySelector('.terminal')?.innerText.slice(0, 200)`))
+    await click(`document.querySelector('.terminal .tab.on .x')`)
+    check('and then ends it', await until(() => pings() === before, 8000), `${before} before, ${pings()} now`)
+
+    await key('`', 'Backquote', 2, 192); await says('My Vault', 30000)
+    await line('ping -t 127.0.0.1'); await says('127.0.0.1: bytes'); await key('c', 'KeyC', 2)
+    check('Ctrl+C stops a program', await until(() => pings() === before))
+    await line('1..30000; echo ("do" + "ne")'); const t = Date.now()
+    await sleep(300); check('the app answers during a flood', await js(`return new Promise((r) => { const t = performance.now(); setTimeout(() => r(performance.now() - t < 1500), 0) })`))
+    check('and the flood is drawn to its end', await says('done', 40000), `${Date.now() - t} ms`)
+    await line('echo "नमस्ते é ✓"'); check('other scripts are shown', await says('नमस्ते é ✓'), (await screen()).slice(-200))
+    await key('`', 'Backquote', 2, 192) // hides it, and gives the keyboard back
+  })
+
   // The page tries every way it knows to call the app; docs in the file itself.
   await part('hostile page', async () => {
     writeFileSync(join(A, 'Projects/hostile.html'), readFileSync(new URL('../src-tauri/tests/hostile.html', import.meta.url)))
-    await until(() => js(`return document.querySelector('[role=tree]').innerText.includes('Hostile page') && (window.__said = [], onmessage = (e) => e.data?.hostile && window.__said.push(e.data.hostile + ': ' + e.data.value), true)`))
-    await jump('Hostile page'); if (!(await crumb('Projects/hostile.html'))) throw new Error('it did not open')
+    await js(`window.__said = []; onmessage = (e) => e.data?.hostile && window.__said.push(e.data.hostile + ': ' + e.data.value)`)
+    await sleep(1500); await jump('Hostile page'); if (!(await crumb('Projects/hostile.html'))) throw new Error('it did not open')
     const ran = await until(() => js(`return window.__said.some((s) => s.startsWith('done'))`), 30000)
     await sleep(2500); await shot('hostile')
     const made = readdirSync(A, { recursive: true }).filter((f) => f.includes('pwned'))
+    check('nor type into an open terminal', ran && !/pwned/.test(await screen()) && (await js(`return document.querySelectorAll('.terminal [role=tab]').length`)) === 1)
     check('a hostile page cannot reach the app', ran && !made.length && (await js(`return !!document.querySelector('.crumb')`)), made.join() || (await js(`return window.__said.filter((s) => /EVENT|parent access|another vault/.test(s)).join(' | ')`)))
   })
 
@@ -304,7 +340,13 @@ try {
     await until(() => js(`return !!document.querySelector('.cm-content')`))
     const path = await js(`return document.querySelector('.crumb').dataset.path`)
     await click(`document.querySelector('.cm-content .cm-line:last-child')`); await type('LAST SECOND')
-    await click(`document.querySelector('[aria-label="Close window"]')`); await Promise.race([app.done, sleep(6000)])
+    const shut = () => click(`document.querySelector('[aria-label="Close window"]')`), before = pings()
+    if (await js(`return !document.querySelector('.terminal')?.offsetHeight`)) await key('`', 'Backquote', 2, 192)
+    await click(`document.querySelector('.terminal .screen:not(.off)')`); await line('ping -t 127.0.0.1'); await until(() => pings() > before)
+    await shut()
+    check('a program in the terminal is worth a warning before closing', await until(() => js(`return document.querySelector('.error')?.innerText.includes('ping is still running')`)) && app.code === undefined)
+    await shut(); await Promise.race([app.done, sleep(6000)])
+    check('and ends with the app', await until(() => pings() === before))
     check('closing right after typing still saves', app.code === 0 && disk(path).includes('LAST SECOND'), `${path}, exit ${app.code}`)
     check('no errors in the page', errors.length === 0, errors[0] ?? '')
     await start([])

@@ -69,6 +69,13 @@
     "allow-tags",
     "allow-retag",
     "allow-tasks",
-    "allow-set-task"
+    "allow-set-task",
+    "allow-terminal-setup",
+    "allow-terminal-open",
+    "allow-terminal-write",
+    "allow-terminal-drawn",
+    "allow-terminal-resize",
+    "allow-terminal-close",
+    "allow-terminal-busy"
   ]
 }
