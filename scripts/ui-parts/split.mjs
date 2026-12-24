@@ -141,7 +141,7 @@ export default async ({ send, check, js, until, size, click, key, type, shot: sn
   // Menus. The open file moves over and the one before it comes back.
   await agentWrites('notes/sides.md', '# Open to the side of the road\n'); await sleep(300)
   await key('k', 2); await type('open to the side')
-  check('a command’s whole name picks it, before notes with those words', await until(`document.querySelector('[role=option][aria-selected=true] .t')?.textContent === 'Open to the side'`) && await js(`return !!document.querySelector('[role=option] .s')`))
+  check('a command’s whole name picks it, before notes with those words', await until(`[...document.querySelectorAll('[role=option] .t')].some((t) => t.textContent.includes('of the road'))`) && await until(`document.querySelector('[role=option][aria-selected=true] .t')?.textContent === 'Open to the side'`), await js(`return [...document.querySelectorAll('[role=option]')].map((o) => (o.ariaSelected === 'true' ? '*' : '') + o.querySelector('.t').textContent).join(' | ')`))
   await key('Enter'); await sleep(500)
   check('Open to the side keeps the file and brings back the one before', await are(`${C} | ${A}*`), await sides())
   await click(await tab('Alpha'), 'right'); await click(await menuItem('Close'))
