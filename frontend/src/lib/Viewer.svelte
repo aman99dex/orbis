@@ -4,11 +4,15 @@
 </script>
 
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import * as api from './api'
   import { headings, stripFrontmatter, resolvePath } from './md'
   import Outline from './Outline.svelte'
-  import { bodyOffset, slug, toggleTask } from './changes'
+  import { bodyOffset, frontmatterLength, slug, toggleTask } from './changes'
+  import { blockButtons } from './run.svelte'
+  import { blockEnding, keepOutput, type Block } from './runPlan'
+  import { hideComments } from './obsidian'
+  import { markUnseen } from './enhance'
   import Changes from './Changes.svelte'
 
   let { doc, epoch = 0, shows = 0, onopen, onwiki, onexternal, onchange }: {
@@ -88,6 +92,47 @@
     setTimeout(() => (button.textContent = 'Copy'), 1500)
   }
 
+  // Run buttons on the note's own code blocks, added to the drawn page (and again when it is redrawn).
+  // Embedded notes get none: their output would have to go into another file.
+  const blocksOf = () => [...root?.querySelectorAll<HTMLElement>('.prose .code > pre > code') ?? []].filter((c) => !c.closest('.embed'))
+  const langOf = (code: Element) => code.className.match(/(?:^| )language-(\S+)/)?.[1] ?? ''
+  function blockOf(code: Element): Block | null {
+    const lang = langOf(code), text = code.textContent ?? ''
+    const same = blocksOf().filter((c) => langOf(c) === lang && c.textContent === text)
+    const nth = same.indexOf(code as HTMLElement)
+    const ending = blockEnding(lang), no = blocksOf().filter((c) => blockEnding(langOf(c)) === ending).indexOf(code as HTMLElement) + 1
+    return nth < 0 ? null : { lang, code: text, nth, no }
+  }
+  async function keep(b: Block, output: string) {
+    let done = false
+    await onchange!(async () => {
+      const d = await api.openDoc(path)
+      const next = keepOutput(d.content, frontmatterLength(d.content), b, output, hideComments)
+      if (next === null) throw 'The code block has changed since it ran. Run it again.'
+      await api.saveContent(path, next, d.revision)
+      done = true
+    })
+    // App has said why, in its own bar.
+    if (!done) throw 'The note couldn’t be saved, so the output was not written.'
+  }
+  $effect(() => {
+    if (kind !== 'md' || !root) return
+    const at = root, note = path // another note in the same reader starts over
+    const add = () => {
+      for (const code of blocksOf()) {
+        const box = code.parentElement!.parentElement!
+        if (!blockEnding(langOf(code)) || box.querySelector(':scope > .run-block')) continue
+        const buttons = blockButtons(note, () => blockOf(code), keep)
+        box.append(buttons)
+        buttons.refresh()
+      }
+    }
+    untrack(add)
+    const watch = new MutationObserver(add)
+    watch.observe(at, { childList: true, subtree: true })
+    return () => { watch.disconnect(); for (const e of at.querySelectorAll('.run-block')) e.remove() }
+  })
+
   function click(e: MouseEvent) {
     const t = e.target as HTMLElement
     // One write at a time, so a second tick is made against the first one's revision.
@@ -123,7 +168,7 @@
 {:else if kind === 'text'}
   <div bind:this={root}>
     <Changes {doc} {onchange} />
-    <pre class="text">{doc.content}</pre>
+    <pre class="text" {@attach (el) => { el.textContent = doc.content.replace(/^\uFEFF/, ''); markUnseen(el, /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g) }}></pre>
   </div>
 {:else}
   <div class="column" bind:this={root}>

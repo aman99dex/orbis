@@ -67,6 +67,7 @@
       return null
     }
     return new Promise((done) => {
+      said = '' // or the same ending twice is announced once
       const key = ++next, tab = { key, shell: job.title, title: '', ended: null, job, done }
       tabs = old >= 0 ? tabs.with(old, tab) : [...tabs, tab]
       active = key

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
   import { EditorView, basicSetup } from 'codemirror'
-  import { keymap } from '@codemirror/view'
+  import { highlightSpecialChars, keymap } from '@codemirror/view'
   import { Annotation, Compartment, EditorSelection, Prec, Transaction, type Text } from '@codemirror/state'
   import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
   import { languages } from '@codemirror/language-data'
@@ -302,6 +302,8 @@
           { key: 'Enter', run: (v) => completionStatus(v.state) !== 'active' && nextRow(v) },
         ])) : [],
         basicSetup,
+        // Ones basicSetup leaves unseen that turn or hide text, and so code that can run.
+        highlightSpecialChars({ addSpecialChars: /[\u202a-\u202c\u2060-\u2065\u2068]/g }),
         syntaxHighlighting(isNote ? orbisHighlight : codeColours),
         code ? [colours.of([]), indentOf(initial), keymap.of([indentWithTab])] : EditorView.lineWrapping,
         // The system's spell checker, for writing only; CodeMirror turns it off by default.

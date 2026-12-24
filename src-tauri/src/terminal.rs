@@ -278,8 +278,8 @@ fn shells() -> Vec<Shell> {
         let system = var("SystemRoot").join("System32");
         add("PowerShell", system.join(r"WindowsPowerShell\v1.0\powershell.exe"), &["-NoLogo"]);
         add("Command Prompt", system.join("cmd.exe"), &[]);
-        for base in [var("ProgramFiles"), var("LOCALAPPDATA").join("Programs")] {
-            add("Git Bash", base.join(r"Git\usr\bin\bash.exe"), &["--login", "-i"]);
+        for exe in programs::in_git(r"usr\bin\bash.exe") {
+            add("Git Bash", exe, &["--login", "-i"]);
         }
     }
     #[cfg(unix)]

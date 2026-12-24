@@ -9,6 +9,8 @@ import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate
 import { cards, vaultURL } from './api'
 import { findFile, frontmatterLength, resolvePath } from './changes'
 import { follow, type Follow } from './follow'
+import { blockButtons, type BlockButtons } from './run.svelte'
+import { blockEnding, fences, keepOutput, type Fence } from './runPlan'
 
 const mark = { resolve: 'Highlight', mark: 'HighlightMark' }
 
@@ -136,6 +138,40 @@ class Picture extends WidgetType {
   }
 }
 
+// The fences of a note, parsed once for each version of its text.
+const parsed = new WeakMap<object, Fence[]>()
+function fenceAt(s: EditorState, pos: number): Fence | null {
+  let all = parsed.get(s.doc)
+  if (!all) {
+    const text = s.doc.toString()
+    parsed.set(s.doc, (all = fences(text.slice(frontEnd(s)).replace(/^\uFEFF/, ''))))
+  }
+  const above = s.doc.lineAt(frontEnd(s)).number - 1, line = s.doc.lineAt(pos).number - 1
+  return all.find((f) => f.from + above === line) ?? null
+}
+
+/** Run (and Keep output) at the end of a code block's first line. */
+class Runner extends WidgetType {
+  constructor(readonly path: string, readonly source: string) { super() }
+  eq(o: Runner) { return o.source === this.source && o.path === this.path }
+  ignoreEvent() { return true }
+  updateDOM() { return false }
+  toDOM(view: EditorView) {
+    const el: BlockButtons = blockButtons(this.path, () => (el.isConnected ? fenceAt(view.state, view.posAtDOM(el)) : null), async (b, output) => {
+      // In the editor's own text, so nothing typed is lost, and Ctrl+Z takes it out again.
+      const text = view.state.doc.toString()
+      const next = keepOutput(text, frontmatterLength(text), b, output)
+      if (next === null) throw 'Close the code block first, or run it again if it has changed.'
+      let from = 0, end = 0
+      while (from < text.length && text[from] === next[from]) from++
+      while (end < text.length - from && end < next.length - from && text[text.length - 1 - end] === next[next.length - 1 - end]) end++
+      view.dispatch({ changes: { from, to: text.length - end, insert: next.slice(from, next.length - end) } })
+    })
+    requestAnimationFrame(() => el.refresh()) // on the page now, so it can tell which block it is on
+    return el
+  }
+}
+
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i
 const hide = Decoration.replace({})
 const line = (cls: string) => Decoration.line({ class: cls })
@@ -180,6 +216,9 @@ function decorate(view: EditorView, path: string): DecorationSet {
         else if (name === 'QuoteMark') { if (!onLine(state, from)) conceal(from, Math.min(to + 1, doc.lineAt(from).to)) }
         else if (name === 'FencedCode' || name === 'CodeBlock' || name === 'Table') {
           lines(from, to, 'cm-codeblock', lo, hi)
+          const info = name === 'FencedCode' && n.node.getChild('CodeInfo')
+          if (info && blockEnding(doc.sliceString(info.from, info.to).split(/\s+/)[0]))
+            out.push(Decoration.widget({ widget: new Runner(path, doc.sliceString(from, to)), side: 1 }).range(doc.lineAt(from).to))
           if (name !== 'Table') for (let at = doc.lineAt(Math.max(from, lo)).from; at <= Math.min(to, hi); at = doc.lineAt(at).to + 1) out.push(Decoration.line({ attributes: noSpell }).range(at))
         }
         else if (name === 'ListMark') {
@@ -247,6 +286,10 @@ const look = EditorView.theme({
   '.cm-line.cm-codeblock': { fontFamily: 'var(--mono)', fontSize: '.84em', background: 'var(--sheet-2)', padding: '0 10px' },
   // Table header cells are tagged as headings; keep every column the same width.
   '.cm-line.cm-codeblock span': { fontFamily: 'inherit', fontSize: 'inherit' },
+  '.cm-content .run-block': { float: 'right', display: 'inline-flex', gap: '4px' },
+  // No taller than its line, so the text below doesn't move.
+  '.cm-content .run-block button': { font: '600 12.5px/1.35 var(--ui)', padding: '0 8px', color: 'var(--ink-2)', background: 'var(--sheet)', border: '1px solid var(--line)', borderRadius: '6px' },
+  '.cm-content .run-block button[hidden]': { display: 'none' },
   '.cm-code': { fontFamily: 'var(--mono)', fontSize: '.88em', background: 'var(--sheet-2)', borderRadius: '4px', padding: '1px 3px' },
   '.cm-mark': { background: 'var(--mark)', borderRadius: '3px' },
   '.cm-link': { color: 'var(--agent)', textDecoration: 'underline', textUnderlineOffset: '3px' },
