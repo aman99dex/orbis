@@ -169,9 +169,9 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await agentWrites('notes/over.md', '# Over\n\n```sh\necho the real command\necho second\n```\n\n$\\smash{\\textcolor{yellow}{\\rule[4em]{6em}{1em}}}$ after\n\nend\n'); await sleep(600)
   await openItem('Over'); await click(await button('Read')); await sleep(700)
   // Where the raised bar is, and what is really on top there.
-  const onTop = (math, code) => js(`const m = document.querySelector('${math} .katex .rule'), r = m.getBoundingClientRect(), c = ${code}.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2
+  const onTop = (math, code) => js(`const m = document.querySelector('${math} .katex .katex-rule'), r = m.getBoundingClientRect(), c = ${code}.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2
     return { over: y < c.bottom && y > c.top, maths: !!document.elementFromPoint(x, y)?.closest('.math, .cm-drawn-inline') }`)
-  await until(`document.querySelector('.prose span.math .rule')`, 8000)
+  await until(`document.querySelector('.prose span.math .katex-rule')`, 8000)
   const read = await onTop('.prose span.math', `document.querySelector('.prose .code')`)
   const loose = (where) => set(`document.head.append(Object.assign(document.createElement('style'), { id: 'loose', textContent: '${where} { display: inline !important; contain: none !important } .prose .code { z-index: auto !important }' }))`)
   const tight = () => set(`document.getElementById('loose').remove()`)
@@ -182,7 +182,7 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await click(await button('Edit')); await sleep(700)
   // The block's lines in the editor, as one box.
   const codeLines = `((all) => ({ getBoundingClientRect: () => ({ top: all[0].getBoundingClientRect().top, bottom: all.at(-1).getBoundingClientRect().bottom }) }))([...document.querySelectorAll('.cm-line')].slice(...((t) => [t.findIndex((x) => x.includes('\`\`\`sh')), t.findIndex((x) => x.includes('echo second')) + 2])([...document.querySelectorAll('.cm-line')].map((l) => l.textContent))))`
-  await until(`document.querySelector('.cm-drawn-inline .rule')`, 8000)
+  await until(`document.querySelector('.cm-drawn-inline .katex-rule')`, 8000)
   const edit = await onTop('.cm-drawn-inline', codeLines)
   await loose('.cm-drawn-inline'); await sleep(200)
   const before2 = await onTop('.cm-drawn-inline', codeLines); await tight()
