@@ -32,6 +32,7 @@
     const tab = e.currentTarget as HTMLElement, id = e.pointerId, x0 = e.clientX, y0 = e.clientY
     let off = false
     const move = (ev: PointerEvent) => {
+      if (!ev.buttons) return end(ev) // released where it couldn't be seen
       if (off || (!drag && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6)) return
       if (!drag) tab.setPointerCapture(id) // a web page would swallow the moves over it
       drag = { path, x: ev.clientX, y: ev.clientY }

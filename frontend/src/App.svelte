@@ -933,6 +933,11 @@
     const pressed = (e: Event) => { if (e.type === 'keydown' ? !(e as KeyboardEvent).repeat : e.type === 'pointerdown' || !(e as MouseEvent).detail) press++ }
     const presses = ['pointerdown', 'keydown', 'click']
     for (const t of presses) window.addEventListener(t, pressed, true)
+    // A web page takes the mouse when it passes over, also from who captured it, and a drag would never end.
+    // So pages don't see the mouse from a press outside them until its release.
+    const hold = (e: PointerEvent) => { if (e.type === 'pointerdown' || !e.buttons) document.documentElement.toggleAttribute('data-held', e.type === 'pointerdown') }
+    const holds = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const
+    for (const t of holds) window.addEventListener(t, hold, true)
     const resized = () => (narrow = small.matches)
     // A click in a web page goes to its frame, so all that is seen of it here is where the keyboard went.
     // From one page straight into another not even that is told, so it is watched while a page has the keyboard.
@@ -994,7 +999,7 @@
       if (failed.length) error = `Couldn't update the links in ${failed.join(', ')}`
     }
     window.addEventListener('orbis:links', links)
-    return () => { for (const t of presses) window.removeEventListener(t, pressed, true); small.removeEventListener('change', resized); window.removeEventListener('blur', intoFrame); clearTimeout(watch); off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('keydown', early, true); window.removeEventListener('mousedown', side, true); window.removeEventListener('mouseup', side, true); window.removeEventListener('orbis:links', links) }
+    return () => { for (const t of presses) window.removeEventListener(t, pressed, true); for (const t of holds) window.removeEventListener(t, hold, true); small.removeEventListener('change', resized); window.removeEventListener('blur', intoFrame); clearTimeout(watch); off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('keydown', early, true); window.removeEventListener('mousedown', side, true); window.removeEventListener('mouseup', side, true); window.removeEventListener('orbis:links', links) }
   })
 
   const crumb = (d: api.Doc) => [...d.card.path.split('/').slice(0, -1), d.card.title].join(' / ')
@@ -1163,6 +1168,7 @@
   .two.on .crumb { color: var(--ink); font-weight: 700; }
   .two:not(.on) .crumb { color: var(--ink-3); }
   .stage:focus { outline: none; }
+  :global([data-held] iframe) { pointer-events: none; }
   /* A narrow side keeps what has no key of its own; the rest is a key or the palette away. */
   .tools { container: tools / inline-size; position: relative; z-index: 4; } /* a menu opened from it lies over the page */
   @container tools (max-width: 400px) { .tools .roomy { display: none; } }
