@@ -18,7 +18,6 @@
 
   async function toggle() {
     if (open) { open = false; return }
-    agents.failed = ''
     await look()
     // Never off the window.
     const r = button!.getBoundingClientRect()
@@ -29,17 +28,17 @@
 
 <button class="open" bind:this={button} aria-label="New agent" title="New agent" aria-haspopup="menu" aria-expanded={open} onclick={toggle}><Icon name="agent" /></button>
 {#if open && agents.found}
-  <div class="pop menu" style={place} role="menu" aria-label="New agent" {@attach show}>
-    {#if !agents.found.length}<p>No coding agent is installed on this computer.</p>{/if}
+  <div class="pop menu" style={place} role="menu" aria-label="New agent" aria-describedby="agents-about{agents.found.length ? '' : ' agents-none'}" {@attach show}>
+    <p id="agents-about">Coding agents are AI programs that can read and change files here.</p>
+    {#if !agents.found.length}<p id="agents-none">No coding agent is installed on this computer.</p>{/if}
     {#each AGENTS as a (a.program)}
-      <button role="menuitem" onclick={() => { open = false; if (agents.found?.includes(a.program)) start(a); else get(a) }}>
+      <button role="menuitem" onclick={() => { open = false; if (agents.found?.includes(a.program)) start(a); else { button?.focus(); get(a) } }}>
         {a.name}
-        {#if !agents.found.includes(a.program)}<small>Not installed. How to get it</small>{:else if a.alone}<small>Opens without a connection to Orbis</small>{/if}
+        {#if !agents.found.includes(a.program)}<small>Not installed. Get it, then restart Orbis</small>{:else if a.alone}<small>Not linked to Orbis: its changes aren't marked for undo</small>{/if}
       </button>
     {/each}
   </div>
 {/if}
-{#if agents.failed}<p class="pop failed" style={place} role="alert">{agents.failed}</p>{/if}
 
 <style>
   .open { display: flex; flex: none; padding: 6px; }
@@ -49,5 +48,5 @@
   .menu button:hover, .menu button:focus { background: var(--mark); }
   .menu p { margin: 0; padding: 6px 11px 8px; }
   small { color: var(--ink-2); font-size: 13px; }
-  .failed { margin: 0; padding: 8px 12px; color: var(--danger); }
+  .menu button:is(:hover, :focus) small { color: var(--ink); }
 </style>

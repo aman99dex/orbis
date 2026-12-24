@@ -31,7 +31,10 @@ fn words(agent: &str, exe: &Path, root: &Path, dir: &Path) -> Result<Vec<String>
             let mut hash = DefaultHasher::new();
             root.hash(&mut hash);
             let file = dir.join(format!("claude-{:016x}.json", hash.finish()));
-            let config = json!({ "mcpServers": { "orbis": { "command": exe, "args": args } } });
+            // Claude expands ${NAME} inside this file. Each `${` is written as the default of a
+            // variable nobody sets, which arrives as the literal text.
+            let literal = |s: &str| s.replace("${", "${ORBIS_NONE:-${}");
+            let config = json!({ "mcpServers": { "orbis": { "command": literal(exe), "args": args.map(literal) } } });
             std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&file, format!("{config:#}"))).with_context(|| format!("couldn't write {}", file.display()))?;
             vec!["claude".into(), "--mcp-config".into(), utf8(&file)?.into()]
         }
@@ -78,6 +81,14 @@ mod tests {
         // Each folder has its own file, so two agents in two folders don't cross.
         let other = words("claude", Path::new(EXE), Path::new("elsewhere"), &dir).unwrap();
         assert_ne!(other[2], w[2]);
+    }
+
+    #[test]
+    fn claude_is_not_left_to_expand_a_folders_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = words("claude", Path::new(EXE), Path::new(r"C:\a ${HOME} b"), tmp.path()).unwrap();
+        let said: serde_json::Value = serde_json::from_slice(&std::fs::read(&w[2]).unwrap()).unwrap();
+        assert_eq!(said["mcpServers"]["orbis"]["args"][2], r"C:\a ${ORBIS_NONE:-${}HOME} b");
     }
 
     #[test]

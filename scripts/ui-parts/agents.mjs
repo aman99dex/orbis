@@ -1,6 +1,6 @@
 // The Connect an agent dialog: setup text, the skill file, and whether an agent has been here.
 // And the New agent menu: which agents are installed, and what starting one runs.
-export default async ({ check, js, until, size, click, key, type, shot, button, menuItem, at, load }) => {
+export default async ({ check, js, until, size, click, key, type, shot, button, at, load }) => {
   await js(`window.__mock.agent('notes/agent-was-here.md', '# Agent was here\\n')`)
   await js(`window.__copied = []; navigator.clipboard.writeText = async (t) => { window.__copied.push(t) }`)
   await key('k', 2); await type('Connect an agent'); await key('Enter')
@@ -33,14 +33,17 @@ export default async ({ check, js, until, size, click, key, type, shot, button, 
     !(await js(`return document.querySelector('dialog[open]').textContent.includes('Gemini')`)), JSON.stringify(await offered()))
   await key('Enter')
   check('the first start in a folder asks for trust', await until(`document.querySelector('dialog[open] #trust-title')`) && (await ran()).length === 0)
-  await click(await button('Yes, I trust it'))
+  await until(`!document.querySelector('dialog[open] button:disabled')`); await click(await button('Yes, I trust it'))
   check('then Claude Code starts, given the servers file and nothing else', await until(`window.__mock.ran.length === 1`, 15000) &&
     JSON.stringify(await ran()) === JSON.stringify([{ words: ['claude', '--mcp-config', 'C:\\Users\\you\\AppData\\Roaming\\dev.orbis.desktop\\agents\\claude-1.json'], env: {} }]), JSON.stringify(await ran()))
+  const beside = () => js(`return document.querySelector('.terminal .ran span')?.textContent`)
+  check('saying beside the command that it is linked', (await beside()) === 'Linked to Orbis. Try asking: what is in my notes?', await beside())
   check('in a terminal tab with its name', await js(`return [...document.querySelectorAll('.terminal [role=tab]')].some((t) => t.textContent.startsWith('Claude Code'))`))
 
   await click(await at('.terminal [aria-label="New agent"]'))
   check('the menu lists all three in order, saying which is missing', await until(`${opened}.getAttribute('aria-expanded') === 'true'`) &&
-    JSON.stringify(await items()) === JSON.stringify(['Claude Code', 'Codex', 'Gemini CLI Not installed. How to get it']), JSON.stringify(await items()))
+    JSON.stringify(await items()) === JSON.stringify(['Claude Code', 'Codex', 'Gemini CLI Not installed. Get it, then restart Orbis']), JSON.stringify(await items()))
+  check('and says what a coding agent is', await js(`return document.getElementById(document.querySelector('[role=menu][aria-label="New agent"]').getAttribute('aria-describedby'))?.textContent.startsWith('Coding agents are AI programs')`))
   check('the keyboard is on the first', await js(`return document.activeElement?.textContent.trim() === 'Claude Code'`))
   const fits = () => js(`const r = document.querySelector('[role=menu][aria-label="New agent"]').getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight`)
   check('and it is all on screen', await fits())
@@ -54,12 +57,12 @@ export default async ({ check, js, until, size, click, key, type, shot, button, 
 
   await installed('gemini')
   await click(await at('.terminal [aria-label="New agent"]'))
-  check('Gemini says it opens without Orbis', await until(`document.querySelector('[role=menu][aria-label="New agent"]')?.textContent.includes('without a connection to Orbis')`), JSON.stringify(await items()))
-  await click(await menuItem('Gemini CLI Opens without a connection to Orbis').catch(() => at('[role=menu][aria-label="New agent"] [role=menuitem]:last-child')))
+  check('Gemini says it opens without Orbis', await until(`document.querySelector('[role=menu][aria-label="New agent"]')?.textContent.includes('its changes aren\\'t marked for undo')`), JSON.stringify(await items()))
+  await click(await at('[role=menu][aria-label="New agent"] [role=menuitem]:last-child'))
   check('and starts as it is', await until(`window.__mock.ran.length === 4`, 15000) && JSON.stringify((await ran())[3]) === '{"words":["gemini"],"env":{}}', JSON.stringify((await ran())[3]))
+  check('saying it is not linked', (await beside()) === 'Not linked to Orbis', await beside())
 
   await installed()
-  await js(`window.__opened = []`)
   await size(720, 480)
   await click(await at('.terminal [aria-label="New agent"]'))
   check('with none installed the menu says so', await until(`document.querySelector('[role=menu][aria-label="New agent"]')?.textContent.includes('No coding agent is installed')`))
@@ -67,6 +70,8 @@ export default async ({ check, js, until, size, click, key, type, shot, button, 
   await shot('agents-menu-none-small')
   await click(await at('[role=menu][aria-label="New agent"] [role=menuitem]'))
   check('and a missing one starts nothing', (await ran()).length === 4 && !(await js(`return !!document.querySelector('[role=menu][aria-label="New agent"]')`)))
+  check('but opens its official page', await until(`window.__mock.opened === 'https://code.claude.com/docs/en/setup'`), await js(`return window.__mock.opened`))
+  check('and leaves the keyboard on the button', await js(`return document.activeElement?.getAttribute('aria-label') === 'New agent'`))
   await palette('New agent')
   check('the palette says how to get one', await until(`document.querySelector('dialog[open]')?.textContent.includes('none installed')`), JSON.stringify(await offered()))
   await key('Escape')

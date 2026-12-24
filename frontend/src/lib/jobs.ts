@@ -6,6 +6,8 @@ export type Job = {
   words: string[]
   /** The tab's name. */
   title: string
+  /** A short line shown beside the command. */
+  note?: string
   /** Jobs of one slot share a tab: a new one takes the place of the last, once that has ended. */
   slot?: string
   env?: Record<string, string>
