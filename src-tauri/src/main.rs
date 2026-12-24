@@ -9,7 +9,9 @@ mod git;
 mod gui;
 mod programs;
 mod run;
+mod project;
 mod terminal;
+mod update;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

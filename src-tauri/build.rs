@@ -20,6 +20,11 @@ const COMMANDS: &[&str] = &[
     // git (git.rs, capabilities/git.json)
     "git_here", "git_state", "git_compare", "git_commit", "git_switch", "git_init", "git_stop",
 
+    // updates (update.rs, capabilities/update.json)
+    "update_offered", "update_check", "update_download", "update_others", "update_install",
+
+    // project scripts (project.rs, capabilities/project.json)
+    "project_scripts",
 ];
 
 fn main() {

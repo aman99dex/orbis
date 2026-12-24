@@ -23,6 +23,8 @@
   import Tasks from './lib/Tasks.svelte'
   import Trust from './lib/Trust.svelte'
   import Git from './lib/Git.svelte'
+  import Project from './lib/Project.svelte'
+  import Update from './lib/Update.svelte'
   import RunButton from './lib/RunButton.svelte'
   import SplitEdge from './lib/SplitEdge.svelte'
   import { companion, restore, type Saved } from './lib/split'
@@ -39,8 +41,8 @@
   import { moved, within } from './lib/tree'
   import { os } from './lib/platform'
 
-  type Mode = 'view' | 'edit' | 'orbit' | 'memory' | 'find' | 'tags' | 'tasks' | 'git'
-  const PANES = { git: 'Git', find: 'Find in all notes', tags: 'Tags', tasks: 'Tasks', orbit: 'Connections', memory: 'Memory' }
+  type Mode = 'view' | 'edit' | 'orbit' | 'memory' | 'find' | 'tags' | 'tasks' | 'git' | 'project'
+  const PANES = { project: 'Project scripts', git: 'Git', find: 'Find in all notes', tags: 'Tags', tasks: 'Tasks', orbit: 'Connections', memory: 'Memory' }
   let cards = $state<api.Card[]>([])
   let folders = $state<string[]>([])
   let changes = $state<api.AgentChange[]>([])
@@ -117,6 +119,7 @@
   let terminals = $state<Terminals>()
   let shells = $state.raw<api.TerminalSetup | null>(null) // set once a terminal is asked for
   let trust = $state<Trust>()
+  let update = $state<Update>()
   let theme = $state(read('orbis-theme'))
   let shortcuts = $state<Shortcuts>()
   let focusMode = $state(false)
@@ -688,6 +691,8 @@
   const toggleTerminal = () => (terminalShown && terminals?.focused() ? hideTerminal() : openTerminal())
   // Programs still running in a terminal are worth one warning before they are ended.
   let endWarned = '', warnedAt = 0
+  // An update restarts Orbis: first, typed text goes to disk and running programs get a warning.
+  const beforeUpdate = async () => (await leaveAll()) && mayEnd('Click Restart to install again')
   async function mayEnd(again: string) {
     const names = [...new Set((shells ? await api.terminalBusy().catch(() => []) : []).map((b) => b.name))].join(', ')
     if (!names || (endWarned === again && Date.now() - warnedAt < 15_000)) { endWarned = ''; return true }
@@ -830,7 +835,9 @@
     { label: 'Import a zip', icon: 'upload', run: importZip },
     { label: 'Show Git changes', icon: 'git', words: 'commit branch diff source control', run: () => setMode('git') },
     ...runActions(doc),
+    { label: 'Project scripts and preview', icon: 'run', words: 'npm pnpm yarn bun cargo make go dev server localhost website', run: () => setMode('project') },
     ...agentActions(),
+    ...(update?.commands() ?? []),
     { label: 'New table view', icon: 'file', run: () => openView('table') },
     { label: 'New board view', icon: 'file', run: () => openView('board') },
     { label: 'New calendar view', icon: 'file', run: () => openView('calendar') },
@@ -1071,6 +1078,8 @@
                 <Tasks {cards} onopen={(p, line) => from(s, () => openAt(p, line))} />
               {:else if s.mode === 'git'}
                 <Git onopen={(p) => from(s, () => open(p, { m: 'view' }))} saveTyped={async () => (await saveAll('Nothing was done')) && ((await cardPanel?.flush()) ?? true)} />
+              {:else if s.mode === 'project'}
+                <Project onerror={fail} />
               {:else if s.mode === 'memory'}
                 <Memory mode={memoryMode} />
               {:else if s.mode === 'orbit'}
@@ -1115,6 +1124,7 @@
       {/if}
       {#if half}<div class={['half', half]}></div>{/if}
     </div>
+    <Update bind:this={update} before={beforeUpdate} />
   </main>
 </div>
 

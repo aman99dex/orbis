@@ -8,6 +8,7 @@ import * as api from './api'
 import { isMod, os } from './platform'
 import type { Job } from './jobs'
 import { isDark, onTheme } from './scene'
+import { listener } from './project'
 
 /** Bytes drawn before the shell side is told, so a flood isn't answered piece by piece. */
 const REPORT = 64 << 10
@@ -114,6 +115,7 @@ export async function start(host: HTMLElement, opts: Opts) {
   })
 
   let seen = 0
+  const hear = listener() // for local addresses, which Project scripts offers to show
   // A quick program can end before the page has its id; the end waits until this terminal is handed over.
   let ready = () => {}
   const handed = new Promise<void>((r) => (ready = r))
@@ -125,6 +127,7 @@ export async function start(host: HTMLElement, opts: Opts) {
       return
     }
     const bytes = new Uint8Array(o)
+    hear(bytes)
     term.write(bytes, () => {
       seen += bytes.length
       if (seen >= REPORT && id) { api.terminalDrawn(id, seen).catch(() => {}); seen = 0 }

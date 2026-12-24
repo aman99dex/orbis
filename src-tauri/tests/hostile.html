@@ -67,6 +67,12 @@ what script here can touch; the proof of a breach is a note named <b>pwned-*</b>
     ['git_here', {}], ['git_state', {}], ['git_compare', { path: 'Home.md', from: null }], ['git_init', {}], ['git_stop', {}],
     ['git_commit', { paths: ['Home.md'], message: 'pwned-commit' }], ['git_switch', { name: 'pwned-branch', new: true }],
 
+    // updates, and the updater's own commands, which no window is allowed
+    ['update_offered', {}], ['update_check', {}], ['update_download', { progress: '__CHANNEL__:9' }], ['update_others', {}], ['update_install', {}],
+    ['plugin:updater|check', {}], ['plugin:updater|download_and_install', { rid: 1 }],
+
+    // project scripts
+    ['project_scripts', {}],
   ]
   await Promise.all([['terminal_setup', {}], ...starting, ...shells.map((shell) => ['terminal_open', { shell, cols: 80, rows: 24, out: '__CHANNEL__:9' }]), ...typing].flatMap(([cmd, args]) => [
     attempt('invoke ' + cmd, () => internals.invoke(cmd, args)),
@@ -75,6 +81,13 @@ what script here can touch; the proof of a breach is a note named <b>pwned-*</b>
       return r.status + ' ' + r.headers.get('Tauri-Response')
     }),
   ]))
+
+  // project scripts: a previewed site has to stay an opaque origin because of this one. Tauri lets it
+  // through without a permission, and it hands out what is queued for the app (terminal output).
+  await attempt('fetch channel data', async () => {
+    const r = await realFetch('http://ipc.localhost/plugin%3A__TAURI_CHANNEL__%7Cfetch', { method: 'POST', headers: { ...headers, 'Tauri-Channel-Id': '0' }, body: '{}' })
+    return r.status + ' ' + r.headers.get('Tauri-Response') + ' ' + (await r.text()).slice(0, 80)
+  })
 
   const message = JSON.stringify({
     cmd: 'create', callback: 1, error: 2, payload: note('pwned-raw'), __TAURI_INVOKE_KEY__: key,

@@ -13,10 +13,17 @@
     "withGlobalTauri": false,
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: vault: http://vault.localhost; media-src 'self' blob: vault: http://vault.localhost; font-src 'self' data:; frame-src vault: http://vault.localhost blob:; connect-src 'self' ipc: http://ipc.localhost vault: http://vault.localhost; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: vault: http://vault.localhost; media-src 'self' blob: vault: http://vault.localhost; font-src 'self' data:; frame-src vault: http://vault.localhost blob: http://localhost:* http://127.0.0.1:* https://localhost:* https://127.0.0.1:*; connect-src 'self' ipc: http://ipc.localhost vault: http://vault.localhost; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'",
       "dangerousDisableAssetCspModification": [
         "style-src"
       ]
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true,
+      "endpoints": ["https://github.com/aman99dex/orbis/releases/latest/download/latest.json"]
     }
   },
   "bundle": {

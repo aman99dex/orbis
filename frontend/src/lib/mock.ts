@@ -5,6 +5,8 @@ import { findCommands } from './mockFind'
 import { runCommands } from './mockRun'
 import { agentCommands } from './mockAgents'
 import { gitCommands } from './mockGit'
+import { updateCommands } from './mockUpdate'
+import { projectCommands } from './mockProject'
 
 const files = new Map<string, string>()
 const versions = new Map<string, { id: string; content: string }[]>()
@@ -340,7 +342,7 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
     case 'export_html': (window as any).__mock.exported = { name: a.name, html: a.html }; return `C:\\Users\\you\\${a.name}`
     default: {
       const with_ = { files, write, rev, emit }
-      const more = { ...findCommands(files, write, rev), ...runCommands(with_), ...agentCommands(with_), ...gitCommands(with_) }[cmd]
+      const more = { ...findCommands(files, write, rev), ...runCommands(with_), ...agentCommands(with_), ...gitCommands(with_), ...updateCommands(with_), ...projectCommands(with_) }[cmd]
       if (more) return more(a)
       throw `unknown command ${cmd}`
     }

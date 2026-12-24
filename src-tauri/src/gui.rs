@@ -928,10 +928,18 @@ pub(crate) fn is_app_url(url: &Url) -> bool {
 }
 
 /// What the main window may navigate to. Windows reports only top-level navigations here.
-/// WebKit reports frames too and can't be told apart, so the vault frame has to pass;
-/// if the window itself ever lands on a vault page, `trusted` refuses its commands.
+/// WebKit reports frames too and can't be told apart, so the vault frame and the preview of a
+/// local site have to pass; if the window itself ever lands on one, `trusted` refuses its commands.
 fn may_navigate(url: &Url) -> bool {
-    is_app_url(url) || (cfg!(not(windows)) && matches!(url.scheme(), "vault" | "about" | "blob"))
+    is_app_url(url) || (cfg!(not(windows)) && (matches!(url.scheme(), "vault" | "about" | "blob") || is_local_site(url)))
+}
+
+/// A site the preview may show: served by this computer, under its own names only.
+fn is_local_site(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
+        && url.username().is_empty()
+        && url.password().is_none()
 }
 
 /// True if the window is showing the app and the request (when it says) came from it.
@@ -1026,6 +1034,7 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
     #[cfg(target_os = "macos")]
     let window = window.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
     capture::init(handle); // before the page can ask for a shortcut
+    crate::update::init(handle);
     let main = window.build()?;
     // The other windows are no use alone and must not keep the app running.
     let others = handle.clone();
@@ -1060,6 +1069,11 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
         // git (git.rs)
         crate::git::git_here, crate::git::git_state, crate::git::git_compare, crate::git::git_commit, crate::git::git_switch, crate::git::git_init, crate::git::git_stop,
 
+        // updates (update.rs)
+        crate::update::update_offered, crate::update::update_check, crate::update::update_download, crate::update::update_others, crate::update::update_install,
+
+        // project scripts (project.rs)
+        crate::project::project_scripts,
     ]
 }
 
@@ -1161,6 +1175,16 @@ mod tests {
         assert!(is_app_url(&url(app_origin())));
         for bad in ["http://vault.localhost/a.html", "vault://localhost/a.html", "https://example.com/", "null:"] {
             assert!(!is_app_url(&url(bad)), "{bad}");
+        }
+        for good in ["http://localhost:3000/", "https://127.0.0.1:8443/a?b#c"] {
+            assert!(is_local_site(&url(good)), "{good}");
+            assert!(cfg!(windows) || may_navigate(&url(good)), "{good}");
+        }
+        for bad in [
+            "http://localhost.example.com:3000/", "http://vault.localhost:1/", "http://ipc.localhost/create", "http://127.0.0.2/", "http://0.0.0.0/",
+            "http://[::1]/", "http://user:pass@localhost:3000/", "http://user@127.0.0.1:1/", "http://localhost:80@example.com/", "ws://localhost:1/", "file://localhost/x",
+        ] {
+            assert!(!is_local_site(&url(bad)), "{bad}");
         }
         assert!(is_web("https://x.dev/a"));
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "HTTPx://a", "calc", "vault://localhost/a"] {
