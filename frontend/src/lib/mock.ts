@@ -124,7 +124,7 @@ function shellKey(id: number, s: Shell, k: string) {
   if (cmd === 'exit') return s.end(Number(rest[0] ?? 0))
   if (cmd === 'serve') { s.busy = 'serve'; return s.say('serving') }
   if (cmd === 'size') s.say(s.size + '\r\n')
-  if (cmd === 'fail') s.say(`\x1b[31merror\x1b[0m in notes/long-handbook.md:${read('notes/long-handbook.md').trimEnd().split('\n').length} and nowhere/none.md:9\r\n`)
+  if (cmd === 'fail') s.say(`\x1b[31merror\x1b[0m in notes/long-handbook.md:${read('notes/long-handbook.md').trimEnd().split('\n').length - 2} and nowhere/none.md:9\r\n`)
   if (cmd === 'echo') s.say(rest.join(' ') + '\r\n')
   if (cmd === 'flood') for (let i = 0; i < 3000; i++) s.say(`line ${i}\r\n`)
   prompt()
