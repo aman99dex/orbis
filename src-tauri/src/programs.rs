@@ -23,17 +23,26 @@ pub fn search_path() -> &'static OsStr {
         if let Some(p) = shell_path() {
             return p;
         }
-        std::env::var_os("PATH").unwrap_or_default()
+        let own = std::env::var_os("PATH").unwrap_or_default();
+        scrubbed().into_iter().find(|(k, _)| k == "PATH").map_or(own, |(_, v)| v.unwrap_or_default())
     })
 }
 
 #[cfg(unix)]
 fn shell_path() -> Option<OsString> {
-    use std::io::Read;
+    use std::io::{BufRead, BufReader};
     use std::os::unix::process::CommandExt;
     let shell = std::env::var_os("SHELL").filter(|s| Path::new(s).is_absolute())?;
     let mut cmd = Command::new(shell);
     cmd.args(["-l", "-i", "-c", r#"printf '\nORBIS_PATH=%s\n' "$PATH""#]);
+    for (k, v) in scrubbed() {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
+    }
+    // Not where Orbis was started: that may be the open folder, and these files of the person's may read what lies there.
+    cmd.current_dir(std::env::home_dir().unwrap_or_else(|| "/".into()));
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
     // SAFETY: only setsid, which is allowed there. An interactive shell would stop itself over our terminal.
     unsafe {
@@ -43,18 +52,24 @@ fn shell_path() -> Option<OsString> {
         })
     };
     let mut child = cmd.spawn().ok()?;
-    let mut out = child.stdout.take()?;
+    let mut out = BufReader::new(child.stdout.take()?);
     let (tx, rx) = std::sync::mpsc::channel();
+    // Line by line: something the shell's own files leave running can hold the pipe open for good.
     std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = out.read_to_string(&mut s);
-        let _ = tx.send(s);
+        let mut line = Vec::new();
+        while out.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+            if let Some(p) = line.strip_prefix(b"ORBIS_PATH=") {
+                let _ = tx.send(String::from_utf8_lossy(p).trim_end().to_string());
+                return;
+            }
+            line.clear();
+        }
     });
-    let said = rx.recv_timeout(std::time::Duration::from_secs(5));
-    let _ = child.kill();
+    let said = rx.recv_timeout(std::time::Duration::from_secs(10));
+    // SAFETY: only signals the group setsid made, whose leader isn't waited for yet.
+    unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
     let _ = child.wait();
-    let said = said.ok()?;
-    said.lines().filter_map(|l| l.strip_prefix("ORBIS_PATH=")).next_back().filter(|p| !p.is_empty()).map(Into::into)
+    said.ok().filter(|p| !p.is_empty()).map(Into::into)
 }
 
 /// The program called `name`, by its whole path. `folder` is the open one: a program lying in it
@@ -68,17 +83,31 @@ fn find_in(path: &OsStr, name: &str, folder: &Path) -> Option<PathBuf> {
         return None;
     }
     let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let folder = real(folder);
-    std::env::split_paths(path)
-        .filter(|d| d.is_absolute() && !real(d).starts_with(&folder))
+    outside(path, folder)
+        .into_iter()
         .flat_map(|d| endings.iter().map(move |e| d.join(format!("{name}{e}"))))
         .find(|p| runnable(p))
 }
 
+/// The places in `path` the open folder has no say in.
+fn outside(path: &OsStr, folder: &Path) -> Vec<PathBuf> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let folder = real(folder);
+    std::env::split_paths(path).filter(|d| d.is_absolute() && !real(d).starts_with(&folder)).collect()
+}
+
 #[cfg(windows)]
 fn runnable(p: &Path) -> bool {
-    p.symlink_metadata().is_ok_and(|m| !m.is_dir()) // programs from the Store are links `is_file` can't follow
+    p.symlink_metadata().is_ok_and(|m| !m.is_dir()) && !is_placeholder(p) // programs from the Store are links `is_file` can't follow
+}
+
+/// Without Python, Windows has a python.exe that only offers the Store. A real one from there has its folder beside it.
+#[cfg(windows)]
+fn is_placeholder(p: &Path) -> bool {
+    let starts = |n: &OsStr, with: &str| n.to_string_lossy().to_lowercase().starts_with(with);
+    let Some(dir) = p.parent().filter(|d| d.ends_with(r"Microsoft\WindowsApps")) else { return false };
+    p.file_name().is_some_and(|n| starts(n, "python"))
+        && !std::fs::read_dir(dir).is_ok_and(|mut all| all.any(|e| e.is_ok_and(|e| starts(&e.file_name(), "pythonsoftwarefoundation."))))
 }
 
 #[cfg(unix)]
@@ -87,12 +116,17 @@ fn runnable(p: &Path) -> bool {
     p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// Windows runs .cmd and .bat files through its command prompt, which reads some characters as
-/// commands. Those are refused, not escaped: no escaping there is reliable.
+/// Whether Windows runs this through its command prompt, as it does what npm installs.
+pub fn is_batch(exe: &Path) -> bool {
+    exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+}
+
+/// The command prompt reads these as its own even between quotes. They are refused, not escaped:
+/// no escaping there is reliable.
 pub fn check_args<'a>(exe: &Path, args: impl IntoIterator<Item = &'a str>) -> Result<()> {
-    let script = exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    let batch = is_batch(exe);
     for a in args {
-        let bad = |c: char| c == '\0' || script && (c.is_control() || "\"%".contains(c) || "&|<>^()!".contains(c) && !a.contains(' '));
+        let bad = |c: char| c == '\0' || batch && (c.is_control() || "\"%".contains(c));
         if let Some(c) = a.chars().find(|c| bad(*c)) {
             bail!("{} can't be given {a:?}: it contains {c:?}", exe.file_stem().unwrap_or_default().to_string_lossy());
         }
@@ -100,10 +134,19 @@ pub fn check_args<'a>(exe: &Path, args: impl IntoIterator<Item = &'a str>) -> Re
     Ok(())
 }
 
+/// The command prompt can't be in a network folder: it would go to C:\Windows and run there.
+pub fn check_folder(exe: &Path, folder: &Path) -> Result<()> {
+    if is_batch(exe) && folder.to_string_lossy().starts_with(r"\\") {
+        bail!("{} can't run in a network folder. Give the folder a drive letter first", exe.file_stem().unwrap_or_default().to_string_lossy());
+    }
+    Ok(())
+}
+
 /// What a program Orbis starts needs changed in its environment; None removes the variable.
-pub fn env() -> Vec<(OsString, Option<OsString>)> {
+pub fn env(folder: &Path) -> Vec<(OsString, Option<OsString>)> {
     let mut out = scrubbed();
-    out.push(("PATH".into(), Some(search_path().into())));
+    // Programs start others by name, so they get the same places to look in.
+    out.push(("PATH".into(), std::env::join_paths(outside(search_path(), folder)).ok()));
     // The command prompt would try the open folder before the PATH.
     out.push(("NoDefaultCurrentDirectoryInExePath".into(), Some("1".into())));
     out
@@ -124,11 +167,12 @@ fn without(value: &OsStr, mount: &Path) -> Option<OsString> {
 /// A program to talk to over pipes (git, a language server), started in the open folder with no window.
 #[allow(dead_code)] // the pieces that use it are on their way
 pub fn piped(name: &str, args: &[&str], folder: &Path) -> Result<Command> {
-    let exe = find(name, folder).with_context(|| format!("{name} isn't installed on this computer"))?;
+    let exe = find(name, folder).with_context(|| format!("{name} isn't installed on this computer. If you just installed it, restart Orbis"))?;
     check_args(&exe, args.iter().copied())?;
+    check_folder(&exe, folder)?;
     let mut cmd = Command::new(exe);
     cmd.args(args).current_dir(folder);
-    for (k, v) in env() {
+    for (k, v) in env(folder) {
         match v {
             Some(v) => cmd.env(k, v),
             None => cmd.env_remove(k),
@@ -152,10 +196,13 @@ pub fn trusted(app: State<App>) -> bool {
     app.trusted().is_ok()
 }
 
-/// The person's yes. Only the app's own question calls this.
+/// The person's yes to the folder they were shown. Only the app's own question calls this.
 #[tauri::command(async)]
-pub fn trust_folder(app: State<App>) -> Cmd<()> {
-    text(crate::folders::trust(&app.trust_file(), &app.folder().ix.v.root))
+pub fn trust_folder(app: State<App>, root: PathBuf) -> Cmd<()> {
+    if app.folder().ix.v.root != root {
+        return Err("another folder was opened".into());
+    }
+    text(crate::folders::trust(&app.trust_file(), &root))
 }
 
 #[cfg(test)]
@@ -185,12 +232,32 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn the_stores_python_placeholder_is_not_python() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(r"Microsoft\WindowsApps");
+        let exe = program(&dir, "python3");
+        let other = program(&dir, "winget");
+        let find = |n: &str| find_in(dir.as_os_str(), n, Path::new(r"C:\none"));
+        assert_eq!((find("python3"), find("winget")), (None, Some(other)));
+        std::fs::create_dir(dir.join("PythonSoftwareFoundation.Python.3.14_x")).unwrap();
+        assert_eq!(find("python3"), Some(exe));
+    }
+
+    #[test]
+    fn batch_files_stay_out_of_network_folders() {
+        let fine = |exe: &str, dir: &str| check_folder(Path::new(exe), Path::new(dir)).is_ok();
+        assert!(fine("a.cmd", r"C:\x") && fine("a.exe", r"\\server\x"));
+        assert!(!fine("a.cmd", r"\\server\x") && !fine("a.CMD", r"\\?\C:\x"));
+    }
+
+    #[test]
     fn batch_files_get_no_command_characters() {
         let cmd = Path::new("npm.cmd");
-        for bad in ["a&calc", "%PATH%", "a\"b", "x\ny", "a & b\" c", "(x)"] {
+        for bad in ["%PATH%", "a\"b", "x\ny", "a & b\" c"] {
             assert!(check_args(cmd, [bad]).is_err(), "{bad}");
         }
-        for ok in ["run", "a b & c", r"C:\Program Files (x86)\x.json", "--flag=a,b", "नोट é"] {
+        for ok in ["run", "a b & c", "a&b", "(x)", r"C:\Program Files (x86)\x.json", "--flag=a,b", "नोट é"] {
             assert!(check_args(cmd, [ok]).is_ok(), "{ok}");
         }
         assert!(check_args(Path::new("python.exe"), ["a&b%\""]).is_ok());

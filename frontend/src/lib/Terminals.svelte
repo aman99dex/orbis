@@ -8,7 +8,7 @@
   import Icon from './Icon.svelte'
   import { menu } from './menu'
   import type { Term } from './term'
-  import type { Ended, Job } from './jobs'
+  import { typed, type Ended, type Job } from './jobs'
   import AgentMenu from './AgentMenu.svelte'
 
   let { shown, setup, scale, root, files, onhide, onfile, onerror }: {
@@ -27,6 +27,7 @@
   let query = $state('')
   let missed = $state(false)
   let warning = $state('')
+  let said = $state('') // for screen readers, which can't see a program end
   let warned = 0
   let box = $state<HTMLElement>()
   const now = $derived(tabs.find((t) => t.key === active))
@@ -69,6 +70,9 @@
     })
   }
 
+  // Ctrl+C, as each system reports it.
+  const how = (code: number) => (code === 0 ? 'done' : code === 130 || code === 3221225786 ? 'stopped' : 'failed')
+
   // Runs once for each tab's own element.
   function mount(node: HTMLElement, key: number) {
     let gone = false, term: Term | undefined
@@ -84,7 +88,9 @@
           if (job) {
             const text = term?.text() ?? ''
             set(key, { ended: code })
-            term?.note(code === 0 ? 'Finished.' : `Ended with code ${code}.`)
+            const end = { done: 'Finished.', stopped: 'Stopped.', failed: `Failed (code ${code}).` }[how(code)]
+            term?.note(end)
+            said = `${shell}: ${end}`
             done?.({ code, text })
             return
           }
@@ -162,7 +168,7 @@
       {#each tabs as t, i (t.key)}
         <div class="tab" class:on={t.key === active} title={t.title || t.shell}>
           <button role="tab" aria-selected={t.key === active} tabindex={t.key === active ? 0 : -1} onclick={() => { active = t.key; focus() }} onkeydown={(e) => tabKeys(e, i)}
-            onauxclick={(e) => { if (e.button === 1) { e.preventDefault(); close(t.key) } }}>{t.shell}{t.ended === null ? '' : t.job && t.ended === 0 ? ' (done)' : ' (ended)'}</button>
+            onauxclick={(e) => { if (e.button === 1) { e.preventDefault(); close(t.key) } }}><span class="name">{t.shell}</span>{t.ended === null ? '' : t.job ? ` (${how(t.ended)})` : ' (ended)'}</button>
           <button class="x" aria-label="Close {t.shell}" onclick={() => close(t.key)}><Icon name="close" /></button>
         </div>
       {/each}
@@ -192,7 +198,13 @@
     <button class="icon" aria-label="Find in the terminal" title="Find in the terminal" aria-pressed={finding} onclick={() => (finding ? endFind() : showFind())}><Icon name="search" /></button>
     <button class="icon" aria-label="Hide the terminal" title="Hide the terminal (Ctrl `)" onclick={onhide}><Icon name="close" /></button>
   </header>
-  {#if now?.job}<p class="ran" title={now.job.words.join(' ')}>{now.job.words.join(' ')}</p>{/if}
+  <span class="sr" role="status">{said}</span>
+  {#if now?.job}
+    <div class="ran">
+      <code>{typed(now.job.words)}</code>
+      {#if now.ended === null && now.term}<button onclick={() => now.term?.stopJob()}>Stop</button>{/if}
+    </div>
+  {/if}
   {#if warning}<p role="alert">{warning}</p>{/if}
   <!-- Going back to the terminal answers the warning. -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -226,7 +238,11 @@
   .find { display: flex; align-items: center; gap: 8px; }
   .find input { width: 180px; padding: 2px 9px; }
   p { flex: none; margin: 0; padding: 3px 14px 5px; font-size: 14.5px; color: var(--danger); }
-  .ran { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font: 13px/1.5 var(--mono); }
+  .tab .name { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+  .ran { display: flex; flex: none; align-items: flex-start; gap: 10px; padding: 0 14px 5px; }
+  .ran code { flex: 1; min-width: 0; max-height: 3em; overflow: auto; color: var(--ink-3); font: 13px/1.5 var(--mono); overflow-wrap: anywhere; }
+  .ran button { flex: none; padding: 0 10px; border: 1px solid var(--line); font-size: 14px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .screens { position: relative; flex: 1; min-height: 0; }
   .screen { position: absolute; inset: 0 6px 8px 14px; }
   .off { visibility: hidden; }
