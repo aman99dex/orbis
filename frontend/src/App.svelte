@@ -31,6 +31,8 @@
   import { serve, type Job } from './lib/jobs'
   import { followRuns, runActions } from './lib/run.svelte'
   import { agentActions } from './lib/agents.svelte'
+  import AgentPanel from './lib/AgentPanel.svelte'
+  import { chat, saveWith, waiting as asking, working } from './lib/acp.svelte'
   import { isMod, modKey } from './lib/platform'
   import { agentName, ago, findFile, frontmatterLength } from './lib/changes'
   import skill from '../../docs/agent-skill/SKILL.md?raw'
@@ -91,7 +93,19 @@
   // With something beside the page the panel lies over it too, whatever the window's width.
   const tight = $derived(narrow || two || terminalBeside)
   const panelShown = $derived(tight ? over : drawing || code ? widePanel : panel)
+  let claude = $state(false) // the agent panel; its chat lives on while it is hidden
+  const toggleClaude = () => { claude = !claude; if (claude) focusMode = false }
+  /** Its button gets the keyboard back, or the page where there is no button. */
+  async function hideClaude() {
+    claude = false
+    await tick()
+    const button = document.querySelector<HTMLElement>('.tools .ask')
+    if (button?.offsetHeight) button.focus()
+    else focusPage()
+  }
+  saveWith(async () => (await saveAll('Nothing was done')) && ((await cardPanel?.flush()) ?? true))
   async function togglePanel() {
+    if (claude && innerWidth <= 1500) { claude = false; if (panelShown) return } // it took this one's place
     if (panelShown && !((await cardPanel?.flush()) ?? true)) return
     if (tight) over = !over
     else if (drawing || code) widePanel = !widePanel
@@ -702,10 +716,11 @@
   // An update restarts Orbis: first, typed text goes to disk and running programs get a warning.
   const beforeUpdate = async () => (await leaveAll()) && mayEnd('Click Restart to install again')
   async function mayEnd(again: string) {
-    const names = [...new Set((shells ? await api.terminalBusy().catch(() => []) : []).map((b) => b.name))].join(', ')
+    const busy = (shells ? await api.terminalBusy().catch(() => []) : []).map((b) => b.name)
+    const names = [...new Set([...busy, ...(working() ? ['Claude Code'] : [])])].join(', ')
     if (!names || (endWarned === again && Date.now() - warnedAt < 15_000)) { endWarned = ''; return true }
     endWarned = again; warnedAt = Date.now()
-    error = `${names} is still running in the terminal. ${again} to end it.`
+    error = `${names} is still running${busy.length ? ' in the terminal' : ''}. ${again} to end it.`
     return false
   }
 
@@ -847,6 +862,7 @@
     ...runActions(doc),
     { label: 'Project scripts and preview', icon: 'run', words: 'npm pnpm yarn bun cargo make go dev server localhost website', run: () => setMode('project') },
     ...agentActions(),
+    { label: 'Ask Claude', icon: 'agent', words: 'agent panel chat claude code', run: () => { claude = false; tick().then(toggleClaude) } },
     ...(update?.commands() ?? []),
     { label: 'New table view', icon: 'file', run: () => openView('table') },
     { label: 'New board view', icon: 'file', run: () => openView('board') },
@@ -1046,6 +1062,9 @@
     {#if missing && missing.from === current}<p class="bar notice" role="status"><span>No file named “{missing.name}” yet.</span><button onclick={createMissing}>Create it</button><button onclick={() => (missing = null)}>Dismiss</button></p>{/if}
     {#if notice}<p class="bar notice" role="status"><span>{notice}</span><button onclick={() => (notice = '')}>Dismiss</button></p>{/if}
 
+    {#if home && !two && !claude && asking()}<p class="bar notice"><span>Claude is waiting for your answer.</span><button onclick={toggleClaude}>Show it</button></p>{/if}
+
+    <div class="row">
     <div class="area" bind:this={area}>
       <div class={['body', { tight, short: !terminalBeside }]} style:--panel-right={two && isLeft(now) ? `${(1 - share) * 100}%` : '0px'}
         style:flex={terminalBeside ? `${share} 1 0` : undefined}>
@@ -1074,6 +1093,7 @@
                   {#if canPresent}<button class="primary roomy" onclick={present} title="F5">Present</button>{/if}
                   <button class="panel" aria-pressed={panelShown} aria-label="Info panel" title="Info panel" onclick={togglePanel}><Icon name="panel" /></button>
                 {/if}
+                {#if me}<button class={['panel ask', { asking: asking(), roomy: !asking() }]} aria-pressed={claude} aria-label={asking() ? 'Claude, waiting for your answer' : 'Claude'} title="Ask Claude" onclick={toggleClaude}><Icon name="agent" />{#if asking()}<span class="dot agent"></span>{/if}</button>{/if}
                 {#if two}<button class="panel shut" aria-label="Close the {left ? 'left' : 'right'} side" title="Close this side" onclick={() => closeSide(s)}><Icon name="close" /></button>{/if}
               </div>
             {/if}
@@ -1135,6 +1155,8 @@
       {/if}
       {#if half}<div class={['half', half]}></div>{/if}
     </div>
+    {#if claude}<AgentPanel folder={info?.name ?? ''} onopen={(p) => open(p)} onclose={hideClaude} />{/if}
+    </div>
     <Update bind:this={update} before={beforeUpdate} />
   </main>
 </div>
@@ -1142,6 +1164,9 @@
 {#if palette}
   <Palette {cards} {commands} onopen={openFile} onclose={() => (palette = false)} />
 {/if}
+
+<!-- What Claude does is said even while its panel is hidden. -->
+<span class="sr" role="status" data-claude>{chat.said}</span>
 
 <Shortcuts bind:this={shortcuts} {capture} />
 
@@ -1180,6 +1205,8 @@
   /* Rows and columns are pinned to the window: without that they grow to the content and nothing can scroll. */
   .app { --side: 248px; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-template-rows: 46px minmax(0, 1fr); height: 100vh; overflow: hidden; background: var(--chrome); }
   .sheet { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--sheet); border-radius: 12px 0 0 0; overflow: hidden; }
+  /* All that is open, and Claude beside it. */
+  .row { position: relative; flex: 1; display: flex; min-width: 0; min-height: 0; }
   /* The page, with the terminal under it or beside it. */
   .area { position: relative; flex: 1; display: flex; min-height: 0; min-width: 0; }
   .area:has(> .short) { flex-direction: column; }
@@ -1231,7 +1258,8 @@
 
   /* Focus mode: the page and nothing else. */
   .app.focus { grid-template-columns: minmax(0, 1fr); }
-  .app.focus :global(aside), .app.focus .panel { display: none; }
+  .app.focus :global(aside:not(.asking)), .app.focus .panel:not(.asking) { display: none; } /* a question from Claude stays */
+  .sr { position: absolute; top: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .app.focus .sheet { border-radius: 0; }
 
   @media (max-width: 900px) { .app { --side: 208px; } }

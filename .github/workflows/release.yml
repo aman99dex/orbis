@@ -88,6 +88,12 @@ jobs:
           $k = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
           New-Item $k -Force | Out-Null
           Set-ItemProperty $k 'orbis.exe' '--remote-debugging-port=9333 --remote-allow-origins=*'
+      # The real Claude Code for scripts/live-parts/acp.mjs, with a pretend model on this machine: no account, no key.
+      - shell: pwsh
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP/helper" --ignore-scripts --omit=optional --no-audit --no-fund "@agentclientprotocol/claude-agent-acp@0.119.2"
+          npm install --prefix "$env:RUNNER_TEMP/claude" --ignore-scripts --no-audit --no-fund "@anthropic-ai/claude-code-win32-x64@2.1.330"
+          "ACP_BIN=$env:RUNNER_TEMP\helper\node_modules\.bin;$env:RUNNER_TEMP\claude\node_modules\@anthropic-ai\claude-code-win32-x64" >> $env:GITHUB_ENV
       - run: node scripts/live-check.mjs target/debug/orbis.exe shots/live
       - if: success() || failure()
         run: node scripts/live-presenting.mjs target/debug/orbis.exe shots/talk

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "acp",
+  "description": "The agent panel: Claude Code beside the notes, asking before each change. See src/acp.rs.",
+  "windows": ["main"],
+  "permissions": ["allow-acp-need", "allow-acp-start", "allow-acp-prompt", "allow-acp-answer", "allow-acp-stop", "allow-acp-always"]
+}

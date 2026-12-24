@@ -12,12 +12,15 @@ use tauri::State;
 
 use crate::gui::{App, Cmd, text};
 
+/// This program, for an agent to run as its MCP server. Inside an AppImage the running binary lives in a temporary mount.
+pub fn own_exe() -> PathBuf {
+    std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok()).unwrap_or_else(|| "orbis".into())
+}
+
 /// The words that start this agent in the open folder.
 #[tauri::command(async)]
 pub fn agent_words(app: State<App>, agent: String) -> Cmd<Vec<String>> {
-    // Inside an AppImage the running binary lives in a temporary mount.
-    let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok()).unwrap_or_else(|| "orbis".into());
-    text(words(&agent, &exe, &app.folder().ix.v.root, &app.trust_file().with_file_name("agents")))
+    text(words(&agent, &own_exe(), &app.folder().ix.v.root, &app.trust_file().with_file_name("agents")))
 }
 
 /// `dir` is the app's own, for the one agent that reads its servers from a file.

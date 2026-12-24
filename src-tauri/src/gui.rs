@@ -22,6 +22,7 @@ use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use crate::acp;
 use crate::capture;
 use crate::folders::{self, Folder, Saves};
 use crate::terminal;
@@ -683,6 +684,7 @@ fn open_folder(handle: AppHandle, window: WebviewWindow, app: State<App>, path: 
     }
     handle.state::<terminal::Terminals>().close_all(); // the page starts over, and so does its panel
     handle.state::<crate::lsp::Servers>().close_all();
+    handle.state::<acp::Agent>().close();
     if let Err(e) = folders::remember(&app.recents, &dir) {
         eprintln!("orbis: {e:#}");
     }
@@ -1020,6 +1022,7 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
     }
     handle.manage(terminal::Terminals::default());
     handle.manage(crate::lsp::Servers::default());
+    handle.manage(acp::Agent::default());
     handle.manage(App { current: RwLock::new(folder.clone()), mem: Memory::from_env(), recents });
 
     let window = WebviewWindowBuilder::new(handle, "main", WebviewUrl::App("index.html".into()))
@@ -1045,6 +1048,7 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
             capture::capture_close(others.clone());
             others.state::<terminal::Terminals>().close_all();
             others.state::<crate::lsp::Servers>().close_all();
+            others.state::<acp::Agent>().close();
             if let Some(p) = others.get_webview_window("presenter") {
                 let _ = p.destroy();
             }
@@ -1074,6 +1078,9 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
 
         // code help (lsp.rs)
         crate::lsp::lsp_start, crate::lsp::lsp_send, crate::lsp::lsp_stop,
+
+        // agent panel (acp.rs)
+        acp::acp_need, acp::acp_start, acp::acp_prompt, acp::acp_answer, acp::acp_stop, acp::acp_always,
 
         // updates (update.rs)
         crate::update::update_offered, crate::update::update_check, crate::update::update_download, crate::update::update_others, crate::update::update_install,

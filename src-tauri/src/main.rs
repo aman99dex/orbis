@@ -1,6 +1,7 @@
 //! Orbis: a local-first context store for humans and coding agents.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod acp;
 mod agents;
 mod capture;
 mod files;

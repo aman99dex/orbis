@@ -23,6 +23,9 @@ const COMMANDS: &[&str] = &[
     // code help (lsp.rs, capabilities/lsp.json)
     "lsp_start", "lsp_send", "lsp_stop",
 
+    // agent panel (acp.rs, capabilities/acp.json)
+    "acp_need", "acp_start", "acp_prompt", "acp_answer", "acp_stop", "acp_always",
+
     // updates (update.rs, capabilities/update.json)
     "update_offered", "update_check", "update_download", "update_others", "update_install",
 

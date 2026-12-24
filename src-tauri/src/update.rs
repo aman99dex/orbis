@@ -107,13 +107,15 @@ pub fn update_offered(handle: AppHandle) -> bool {
 #[tauri::command]
 pub async fn update_check(handle: AppHandle) -> Cmd<Option<Ready>> {
     let state = handle.try_state::<Updates>().ok_or(OFF)?;
+    let agent = handle.clone();
     let updater = handle
         .updater_builder()
         .timeout(Duration::from_secs(20))
         // Windows runs this before it starts the installer, which may still refuse. The plugin's
         // own hook hides every window, so Orbis would go on unseen; with this one nothing is
-        // touched, and the exit that follows a started installer ends the terminals too.
-        .on_before_exit(|| {})
+        // touched, and the exit that follows a started installer ends the terminals too. Claude Code
+        // could outlast that, and the person has been warned.
+        .on_before_exit(move || drop(agent.state::<crate::acp::Agent>().close()))
         .build()
         .map_err(|e| e.to_string())?;
     let found = updater.check().await.map_err(|e| e.to_string())?;
@@ -231,6 +233,7 @@ pub fn update_install(handle: AppHandle) -> Cmd<()> {
         e.to_string()
     })?;
     handle.state::<Terminals>().close_all();
+    handle.state::<crate::acp::Agent>().close();
     handle.restart()
 }
 

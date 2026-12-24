@@ -299,13 +299,15 @@ try {
   await part('hostile page', async () => {
     writeFileSync(join(A, 'Projects/hostile.html'), readFileSync(new URL('../src-tauri/tests/hostile.html', import.meta.url), 'utf8').replace("'ORBIS_ROOT'", JSON.stringify(A)))
     const yes = join(process.env.APPDATA, 'dev.orbis.test', 'trusted.json') // the test app's own; earlier parts may have said yes
-    rmSync(yes, { force: true })
+    const always = join(process.env.APPDATA, 'dev.orbis.test', 'agent-always.json')
+    rmSync(yes, { force: true }); rmSync(always, { force: true })
     await js(`window.__said = []; onmessage = (e) => e.data?.hostile && window.__said.push(e.data.hostile + ': ' + e.data.value)`)
     await sleep(1500); await jump('Hostile page'); if (!(await crumb('Projects/hostile.html'))) throw new Error('it did not open')
     const ran = await until(() => js(`return window.__said.some((s) => s.startsWith('done'))`), 30000)
     await sleep(2500); await shot('hostile')
     const made = readdirSync(A, { recursive: true }).filter((f) => f.includes('pwned'))
     check('nor say yes to running programs', ran && !existsSync(yes))
+    check('nor let Claude write without asking', ran && !existsSync(always))
     check('nor type into an open terminal', ran && !/pwned/.test(await screen()) && (await js(`return document.querySelectorAll('.terminal [role=tab]').length`)) === 1)
     check('a hostile page cannot reach the app', ran && !made.length && (await js(`return !!document.querySelector('.crumb')`)), made.join() || (await js(`return window.__said.filter((s) => /EVENT|parent access|another vault/.test(s)).join(' | ')`)))
   })
