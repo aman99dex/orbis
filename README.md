@@ -16,9 +16,6 @@ to the same place. Your files stay on your machine. Written in Rust with [Tauri]
 
 ## Download
 
-> The downloads are still version 0.1.2, the older app for Windows and macOS. The Rust version described here, with
-> the Linux and `.dmg` files, arrives with 0.2.0. Until then, [build it yourself](#build-it-yourself).
-
 | Your computer | Download |
 |---|---|
 | **Windows 10/11** (installer, recommended) | [Orbis-Setup-windows-x64.exe](https://github.com/aman99dex/orbis/releases/latest/download/Orbis-Setup-windows-x64.exe): per-user install, no admin |
