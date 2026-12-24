@@ -6,6 +6,7 @@
   import { buildTree, flatten, moved as renamed, parentOf, within, type Row, type Sort } from './tree'
   import { fileManager, modKey } from './platform'
   import { templates } from './notes'
+  import { here as inGit, lookHere } from './git'
 
   let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onnewfile, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, pins, onpin, onbeside, onmove, onrenamefolder, ontrashfolder, onduplicate, ontheme, ontoday, onfromtemplate, onexportfile, onsize, onexport, onimportzip, onmemory, onconnect, onbring, onpane, onterminal }: {
     cards: Card[]; folders: string[]; changed: Set<string>; current: string | null
@@ -40,6 +41,9 @@
 
   const ROW = 32
   const uid = (key: string) => 'row-' + key.replace(/\s/g, '_')
+
+  // Git is offered only in a folder that has it. Looking for that runs nothing.
+  $effect(() => { if (info?.root) lookHere() })
 
   // Which folders are closed, remembered per vault.
   let closed = $state(new Set<string>())
@@ -322,6 +326,7 @@
     <button onclick={() => onpane('find')} title="Find in all notes ({modKey}+Shift+F)"><Icon name="search" />Find</button>
     <button onclick={() => onpane('tags')}><Icon name="tag" />Tags</button>
     <button onclick={() => onpane('tasks')}><Icon name="task" />Tasks</button>
+    {#if $inGit}<button class="only" aria-label="Git changes" title="Git changes" onclick={() => onpane('git')}><Icon name="git" /></button>{/if}
   </div>
 
   <div class="tree" class:droproot={drag?.over === ''} role="tree" tabindex="0" aria-label="Files and folders" aria-activedescendant={sel ? uid(sel) : undefined}
@@ -462,6 +467,9 @@
   @media (max-width: 900px) { .find .wide { display: none; } .find .slim { display: inline; } }
   .panes { display: flex; flex: none; gap: 4px; margin-bottom: 8px; }
   .panes button { display: flex; flex: 1; align-items: center; justify-content: center; gap: 5px; padding: 4px; font-size: 14.5px; color: var(--ink-2); }
+  .panes .only { flex: none; width: 30px; }
+  .panes:has(.only) { gap: 0; }
+  @media (max-width: 900px) { .panes:has(.only) button:not(.only) :global(.i) { display: none; } }
   .panes button:hover { background: var(--chrome-3); color: var(--ink); }
   .tree { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; scrollbar-width: thin; overflow-anchor: none; }
   .tree:focus-visible { outline-offset: -2px; border-radius: 8px; }
