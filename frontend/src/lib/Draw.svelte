@@ -7,8 +7,8 @@
   import { isMod } from './platform'
   import { isDark, loadExcalidraw, onTheme, parseScene } from './scene'
 
-  let { doc, onsaved, onerror, onchange }: {
-    doc: api.Doc; onsaved: (path: string, content: string, revision: string) => void; onerror: (e: string) => void
+  let { doc, active, onsaved, onerror, onchange }: {
+    doc: api.Doc; active: boolean; onsaved: (path: string, content: string, revision: string) => void; onerror: (e: string) => void
     onchange: (write: () => Promise<unknown>) => Promise<unknown>
   } = $props()
 
@@ -97,7 +97,7 @@
       if (canvas) canvas.load(raw, undoable)
       else {
         const mounted = lib!.mount(host.appendChild(Object.assign(document.createElement('div'), { className: 'excal' })), lib!.toScene(raw), {
-          dark: isDark(), onChange: changed,
+          dark: isDark(), focus: active, onChange: changed,
           menu: [['Export PNG', () => exportAs('png')], ['Export SVG', () => exportAs('svg')], ['Copy as PNG', copyPNG]],
           onLink: (url) => { if (/^https?:/i.test(url)) api.openExternal(url).catch((e) => onerror(String(e))) },
         })
