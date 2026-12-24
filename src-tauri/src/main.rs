@@ -4,6 +4,7 @@
 mod capture;
 mod files;
 mod folders;
+mod git;
 mod gui;
 mod programs;
 mod terminal;

@@ -1057,6 +1057,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
         // agents (agents.rs)
 
         // git (git.rs)
+        crate::git::git_here, crate::git::git_state, crate::git::git_compare, crate::git::git_commit, crate::git::git_switch, crate::git::git_init,
 
     ]
 }

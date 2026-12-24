@@ -60,6 +60,8 @@ what script here can touch; the proof of a breach is a note named <b>pwned-*</b>
     // agents
 
     // git
+    ['git_here', {}], ['git_state', {}], ['git_compare', { path: 'Home.md', from: null }], ['git_init', {}],
+    ['git_commit', { paths: ['Home.md'], message: 'pwned-commit' }], ['git_switch', { name: 'pwned-branch', new: true }],
 
   ]
   await Promise.all([['terminal_setup', {}], ...starting, ...shells.map((shell) => ['terminal_open', { shell, cols: 80, rows: 24, out: '__CHANNEL__:9' }]), ...typing].flatMap(([cmd, args]) => [
