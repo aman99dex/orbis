@@ -23,17 +23,24 @@ pub fn search_path() -> &'static OsStr {
         if let Some(p) = shell_path() {
             return p;
         }
-        std::env::var_os("PATH").unwrap_or_default()
+        let own = std::env::var_os("PATH").unwrap_or_default();
+        scrubbed().into_iter().find(|(k, _)| k == "PATH").map_or(own, |(_, v)| v.unwrap_or_default())
     })
 }
 
 #[cfg(unix)]
 fn shell_path() -> Option<OsString> {
-    use std::io::Read;
+    use std::io::{BufRead, BufReader};
     use std::os::unix::process::CommandExt;
     let shell = std::env::var_os("SHELL").filter(|s| Path::new(s).is_absolute())?;
     let mut cmd = Command::new(shell);
     cmd.args(["-l", "-i", "-c", r#"printf '\nORBIS_PATH=%s\n' "$PATH""#]);
+    for (k, v) in scrubbed() {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
+    }
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
     // SAFETY: only setsid, which is allowed there. An interactive shell would stop itself over our terminal.
     unsafe {
@@ -43,18 +50,23 @@ fn shell_path() -> Option<OsString> {
         })
     };
     let mut child = cmd.spawn().ok()?;
-    let mut out = child.stdout.take()?;
+    let mut out = BufReader::new(child.stdout.take()?);
     let (tx, rx) = std::sync::mpsc::channel();
+    // Line by line: something the shell's own files leave running can hold the pipe open for good.
     std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = out.read_to_string(&mut s);
-        let _ = tx.send(s);
+        let mut line = Vec::new();
+        while out.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+            if let Some(p) = line.strip_prefix(b"ORBIS_PATH=") {
+                let _ = tx.send(String::from_utf8_lossy(p).trim_end().to_string());
+                return;
+            }
+            line.clear();
+        }
     });
-    let said = rx.recv_timeout(std::time::Duration::from_secs(5));
+    let said = rx.recv_timeout(std::time::Duration::from_secs(10));
     let _ = child.kill();
     let _ = child.wait();
-    let said = said.ok()?;
-    said.lines().filter_map(|l| l.strip_prefix("ORBIS_PATH=")).next_back().filter(|p| !p.is_empty()).map(Into::into)
+    said.ok().filter(|p| !p.is_empty()).map(Into::into)
 }
 
 /// The program called `name`, by its whole path. `folder` is the open one: a program lying in it
@@ -78,7 +90,16 @@ fn find_in(path: &OsStr, name: &str, folder: &Path) -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn runnable(p: &Path) -> bool {
-    p.symlink_metadata().is_ok_and(|m| !m.is_dir()) // programs from the Store are links `is_file` can't follow
+    p.symlink_metadata().is_ok_and(|m| !m.is_dir()) && !is_placeholder(p) // programs from the Store are links `is_file` can't follow
+}
+
+/// Without Python, Windows has a python.exe that only offers the Store. A real one from there has its folder beside it.
+#[cfg(windows)]
+fn is_placeholder(p: &Path) -> bool {
+    let starts = |n: &OsStr, with: &str| n.to_string_lossy().to_lowercase().starts_with(with);
+    let Some(dir) = p.parent().filter(|d| d.ends_with(r"Microsoft\WindowsApps")) else { return false };
+    p.file_name().is_some_and(|n| starts(n, "python"))
+        && !std::fs::read_dir(dir).is_ok_and(|mut all| all.any(|e| e.is_ok_and(|e| starts(&e.file_name(), "pythonsoftwarefoundation."))))
 }
 
 #[cfg(unix)]
@@ -129,7 +150,7 @@ fn without(value: &OsStr, mount: &Path) -> Option<OsString> {
 /// A program to talk to over pipes (git, a language server), started in the open folder with no window.
 #[allow(dead_code)] // the pieces that use it are on their way
 pub fn piped(name: &str, args: &[&str], folder: &Path) -> Result<Command> {
-    let exe = find(name, folder).with_context(|| format!("{name} isn't installed on this computer"))?;
+    let exe = find(name, folder).with_context(|| format!("{name} isn't installed on this computer. If you just installed it, restart Orbis"))?;
     check_args(&exe, args.iter().copied())?;
     let mut cmd = Command::new(exe);
     cmd.args(args).current_dir(folder);
@@ -187,6 +208,19 @@ mod tests {
         for bad in ["", "none", "./git", "tools/git", "..", r"C:\x", "c:git"] {
             assert_eq!(find_in(&path, bad, &vault), None, "{bad}");
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn the_stores_python_placeholder_is_not_python() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(r"Microsoft\WindowsApps");
+        let exe = program(&dir, "python3");
+        let other = program(&dir, "winget");
+        let find = |n: &str| find_in(dir.as_os_str(), n, Path::new(r"C:\none"));
+        assert_eq!((find("python3"), find("winget")), (None, Some(other)));
+        std::fs::create_dir(dir.join("PythonSoftwareFoundation.Python.3.14_x")).unwrap();
+        assert_eq!(find("python3"), Some(exe));
     }
 
     #[test]

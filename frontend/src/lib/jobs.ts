@@ -10,8 +10,12 @@ export type Job = {
   slot?: string
   env?: Record<string, string>
 }
-/** How a job ended, and all it printed. */
+/** How a job ended, and what its terminal still shows of what it printed: the last 10,000 lines, and
+ *  nothing from before it cleared the screen. */
 export type Ended = { code: number; text: string }
+
+/** The words as a person would type them. Only ever shown. */
+export const typed = (words: string[]) => words.map((w) => (/\s|^$/.test(w) ? `"${w}"` : w)).join(' ')
 
 type Host = { run: (job: Job) => Promise<Ended | null>; trust: () => Promise<boolean> }
 let host: Host

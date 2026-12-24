@@ -313,7 +313,7 @@ fn prepare(cmd: &mut CommandBuilder, env: Vec<(OsString, Option<OsString>)>) {
 /// name can't turn into a command.
 fn program(words: &[String], env: HashMap<String, String>, dir: &Path) -> Result<CommandBuilder> {
     let (name, args) = words.split_first().context("nothing to run")?;
-    let exe = programs::find(name, dir).with_context(|| format!("{name} isn't installed on this computer"))?;
+    let exe = programs::find(name, dir).with_context(|| format!("{name} isn't installed on this computer. If you just installed it, restart Orbis"))?;
     programs::check_args(&exe, args.iter().map(String::as_str))?;
     Ok(started(&exe, args, env))
 }
@@ -392,9 +392,16 @@ pub fn terminal_open(app: State<App>, terms: State<Terminals>, shell: String, co
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub fn terminal_run(app: State<App>, terms: State<Terminals>, words: Vec<String>, env: HashMap<String, String>, cols: u16, rows: u16, out: Channel<InvokeResponseBody>) -> Cmd<u32> {
-    let dir = text(app.trusted())?.ix.v.root.clone();
-    let cmd = text(program(&words, env, &dir))?;
-    text(terms.start(cmd, Some(words[0].clone()), &dir, cols, rows, sender(out)).with_context(|| format!("couldn't start {}", words[0])))
+    let folder = text(app.trusted())?;
+    let dir = &folder.ix.v.root;
+    let cmd = text(program(&words, env, dir))?;
+    let id = text(terms.start(cmd, Some(words[0].clone()), dir, cols, rows, sender(out)).with_context(|| format!("couldn't start {}", words[0])))?;
+    // Another folder was opened meanwhile, and its page knows nothing of this one.
+    if !Arc::ptr_eq(&folder, &app.folder()) {
+        terms.close(id);
+        return Err("another folder was opened".into());
+    }
+    Ok(id)
 }
 
 fn sender(out: Channel<InvokeResponseBody>) -> impl Fn(Out) + Send + Sync + 'static {
