@@ -4,11 +4,13 @@
 </script>
 
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import * as api from './api'
   import { headings, stripFrontmatter, resolvePath } from './md'
   import Outline from './Outline.svelte'
-  import { bodyOffset, slug, toggleTask } from './changes'
+  import { bodyOffset, frontmatterLength, slug, toggleTask } from './changes'
+  import { blockButtons } from './run.svelte'
+  import { blockEnding, keepOutput, type Block } from './runPlan'
   import Changes from './Changes.svelte'
 
   let { doc, epoch = 0, onopen, onwiki, onexternal, onchange }: {
@@ -86,6 +88,43 @@
     } catch { button.textContent = 'Could not copy' }
     setTimeout(() => (button.textContent = 'Copy'), 1500)
   }
+
+  // Run buttons on the note's own code blocks, added to the drawn page (and again when it is redrawn).
+  // Embedded notes get none: their output would have to go into another file.
+  const blocksOf = () => [...root?.querySelectorAll<HTMLElement>('.prose .code > pre > code') ?? []].filter((c) => !c.closest('.embed'))
+  const langOf = (code: Element) => code.className.match(/(?:^| )language-(\S+)/)?.[1] ?? ''
+  function blockOf(code: Element): Block | null {
+    const lang = langOf(code), text = code.textContent ?? ''
+    const same = blocksOf().filter((c) => langOf(c) === lang && c.textContent === text)
+    const nth = same.indexOf(code as HTMLElement)
+    return nth < 0 ? null : { lang, code: text, nth }
+  }
+  async function keep(b: Block, output: string) {
+    let done = false
+    await onchange!(async () => {
+      const d = await api.openDoc(path)
+      const next = keepOutput(d.content, frontmatterLength(d.content), b, output)
+      if (next === null) throw 'The code block has changed since it ran. Run it again.'
+      await api.saveContent(path, next, d.revision)
+      done = true
+    })
+    // App has said why, in its own bar.
+    if (!done) throw 'The note couldn’t be saved, so the output was not written.'
+  }
+  $effect(() => {
+    if (kind !== 'md' || !root) return
+    const at = root, note = path // another note in the same reader starts over
+    const add = () => {
+      for (const code of blocksOf()) {
+        const box = code.parentElement!.parentElement!
+        if (blockEnding(langOf(code)) && !box.querySelector(':scope > .run-block')) box.append(blockButtons(note, () => blockOf(code), keep))
+      }
+    }
+    untrack(add)
+    const watch = new MutationObserver(add)
+    watch.observe(at, { childList: true, subtree: true })
+    return () => { watch.disconnect(); for (const e of at.querySelectorAll('.run-block')) e.remove() }
+  })
 
   function click(e: MouseEvent) {
     const t = e.target as HTMLElement

@@ -56,7 +56,8 @@ what script here can touch; the proof of a breach is a note named <b>pwned-*</b>
   const starting = [['trust_folder', {}], ['trusted', {}], ['programs', { names: ['git'] }],
     ['terminal_run', { words: ['git', 'init', 'pwned-run'], env: {}, cols: 80, rows: 24, out: '__CHANNEL__:9' }],
     // run code
-
+    ['run_commands', {}], ['set_run_command', { ending: 'py', command: 'git init pwned-command' }],
+    ['run_snippet', { ending: 'py', code: 'open("pwned-snippet.md", "w")' }],
     // agents
 
     // git

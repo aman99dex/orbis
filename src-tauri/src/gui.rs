@@ -1053,7 +1053,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
         terminal::terminal_setup, terminal::terminal_open, terminal::terminal_write, terminal::terminal_drawn, terminal::terminal_resize, terminal::terminal_close, terminal::terminal_busy,
         terminal::terminal_run, crate::programs::programs, crate::programs::trusted, crate::programs::trust_folder,
         // run code (run.rs)
-
+        crate::run::run_commands, crate::run::set_run_command, crate::run::run_snippet,
         // agents (agents.rs)
 
         // git (git.rs)

@@ -1,5 +1,122 @@
-// Running code: what each kind of file is run with, and what the palette offers.
-import type { Doc } from './api'
+// Running code: the Run button and the palette for a file, and the buttons under a note's code blocks.
+// Everything here starts from a click; nothing may call it because something was opened.
+import { mount, unmount, type ComponentProps } from 'svelte'
+import * as api from './api'
 import type { Command } from './Palette.svelte'
+import RunDialog from './RunDialog.svelte'
+import { run, trust, type Ended } from './jobs'
+import { blockEnding, cargoArgs, endingOf, fill, kindOf, words, type Block } from './runPlan'
 
-export const runActions = (_: Doc | null): Command[] => []
+/** Whether an open file gets a Run button. */
+export const runnable = (doc: api.Doc | null): doc is api.Doc => !!doc?.text && !!kindOf(endingOf(doc.card.path))
+const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
+/** The commands this folder runs files with instead of the usual ones, by ending. */
+const own = () => api.call<Record<string, string>>('run_commands')
+
+function dialog(props: Omit<ComponentProps<typeof RunDialog>, 'onclose'>) {
+  const shown = mount(RunDialog, { target: document.body, props: { ...props, onclose: () => void unmount(shown) } })
+}
+const say = (title: string, message: string, ending?: string) =>
+  dialog({ title, message, change: ending ? () => void changeCommand(ending) : undefined })
+
+export async function changeCommand(ending: string) {
+  try {
+    const kind = kindOf(ending)!
+    const mine = (await own())[ending] ?? ''
+    dialog({
+      title: `Run command for .${ending} files`,
+      command: mine || kind.tries[0],
+      custom: !!mine,
+      save: (command: string) => api.call<null>('set_run_command', { ending, command: command === kind.tries[0] ? '' : command }),
+    })
+  } catch (e) { say('Couldn’t read the run command', String(e)) }
+}
+
+/** Runs `file` (or the block written to a file of its own) with the command for `ending`. */
+async function start(ending: string, file: string | (() => Promise<string>), title: string, slot: string, path: string): Promise<Ended | null> {
+  try {
+    const kind = kindOf(ending)!
+    const mine = words((await own())[ending] ?? '')
+    let tries = mine.length ? [mine] : kind.tries.map(words)
+    if (!mine.length && ending === 'rs') {
+      const where = cargoArgs(path, (await api.cards()).map((c) => c.path))
+      if (!where) { say('Not a Cargo project', `${nameOf(path)} can’t be run on its own: there is no Cargo.toml in its folder or above it.`, ending); return null }
+      tries = [['cargo', 'run', ...where]]
+    }
+    const names = [...new Set(tries.map((t) => t[0]))]
+    const have = await api.programs(names)
+    const ready = tries.filter((t) => have.includes(t[0]))
+    if (!ready.length) {
+      const looked = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]
+      if (mine.length) say(`${names[0]} isn’t installed`, `This folder runs .${ending} files with “${mine.join(' ')}”, and ${names[0]} wasn’t found on this computer.`, ending)
+      else say(`${kind.name} isn’t installed`, `Running .${ending} files needs ${kind.name}. Orbis looked for ${looked} on this computer and found none.`, ending)
+      return null
+    }
+    if (typeof file !== 'string') {
+      if (!(await trust())) return null
+      file = await file()
+    }
+    for (const t of ready) {
+      const ended = await run({ words: fill(t, file), title, slot })
+      // Windows has a "python" that only points at the Microsoft Store: try the next one.
+      if (!ended || ended.code === 0 || !/^Python was not found/m.test(ended.text)) return ended
+    }
+    say('Python isn’t installed', 'The “python” Windows found is only a link to the Microsoft Store. Install Python, then run again.', ending)
+  } catch (e) { say('Couldn’t run it', String(e)) }
+  return null
+}
+
+export const runFile = (path: string) => start(endingOf(path), `./${path}`, nameOf(path), `run:${path}`, path)
+
+export const runActions = (doc: api.Doc | null): Command[] => !runnable(doc) ? [] : [
+  { label: `Run ${nameOf(doc.card.path)}`, icon: 'run', words: 'execute code script', run: () => void runFile(doc.card.path) },
+  { label: 'Change the Run command', icon: 'run', words: 'execute code settings', run: () => void changeCommand(endingOf(doc.card.path)) },
+]
+
+// What the last run of a block printed, until it is kept or the app reloads.
+const offers = new Map<string, string>()
+const keyOf = (path: string, b: Block) => JSON.stringify([path, b.lang, b.code, b.nth])
+
+export type BlockButtons = HTMLSpanElement & { refresh: () => void }
+/** Run, and after a run "Keep output", for one code block. `block` says which it is now (null: gone);
+ *  `keep` writes the output into the note and throws if it can't. */
+export function blockButtons(path: string, block: () => Block | null, keep: (b: Block, output: string) => Promise<unknown>) {
+  const el = document.createElement('span') as BlockButtons
+  el.className = 'run-block'
+  const button = (text: string, label: string, act: () => unknown) => {
+    const b = el.appendChild(document.createElement('button'))
+    b.type = 'button'
+    b.textContent = text
+    b.title = label
+    b.addEventListener('mousedown', (e) => e.preventDefault()) // the editor keeps its cursor
+    b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); act() })
+    return b
+  }
+  button('Run', 'Run this code block', async () => {
+    const b = block(), ending = b && blockEnding(b.lang)
+    if (!b || !ending) return
+    offers.delete(keyOf(path, b))
+    refreshAll()
+    const file = () => api.call<string>('run_snippet', { ending, code: b.code })
+    const ended = await start(ending, file, `${nameOf(path)} (block)`, `run:${path}`, path)
+    if (ended?.text) offers.set(keyOf(path, b), ended.text)
+    refreshAll()
+  })
+  const kept = button('Keep output', 'Write what it printed under this block', async () => {
+    const b = block(), output = b && offers.get(keyOf(path, b))
+    if (!b || output === undefined || output === null) return
+    try {
+      await keep(b, output)
+      offers.delete(keyOf(path, b))
+      refreshAll()
+    } catch (e) { say('Couldn’t keep the output', String(e)) }
+  })
+  el.refresh = () => {
+    const b = offers.size ? block() : null
+    kept.hidden = !b || !offers.has(keyOf(path, b))
+  }
+  el.refresh()
+  return el
+}
+/** The page may have drawn a block again while it ran, so every button looks for itself. */
+const refreshAll = () => { for (const e of document.querySelectorAll<BlockButtons>('.run-block')) e.refresh?.() }

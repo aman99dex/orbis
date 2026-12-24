@@ -13,7 +13,7 @@ const COMMANDS: &[&str] = &[
     "terminal_setup", "terminal_open", "terminal_write", "terminal_drawn", "terminal_resize", "terminal_close", "terminal_busy",
     "terminal_run", "programs", "trusted", "trust_folder",
     // run code (run.rs, capabilities/run.json)
-
+    "run_commands", "set_run_command", "run_snippet",
     // agents (agents.rs, capabilities/agents.json)
 
     // git (git.rs, capabilities/git.json)

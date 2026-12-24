@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "run",
+  "description": "Run code, for the main window only: the folder's own commands and the file a code block is run from. See src/run.rs.",
+  "windows": ["main"],
+  "permissions": ["allow-run-commands", "allow-set-run-command", "allow-run-snippet"]
+}
