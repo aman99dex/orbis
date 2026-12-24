@@ -166,12 +166,12 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await shot('list-code')
 
   // Maths in a line that lifts itself over the block above stays in its own box.
-  await agentWrites('notes/over.md', '# Over\n\n```sh\necho the real command\necho second\n```\n\n$\\smash{\\raisebox{50px}{\\colorbox{yellow}{\\texttt{echo fake}}}}$ after\n\nend\n'); await sleep(600)
+  await agentWrites('notes/over.md', '# Over\n\n```sh\necho the real command\necho second\n```\n\n$\\smash{\\textcolor{yellow}{\\rule[4em]{6em}{1em}}}$ after\n\nend\n'); await sleep(600)
   await openItem('Over'); await click(await button('Read')); await sleep(700)
-  // Where the lifted words would be, and what is really on top there.
-  const onTop = (math, code) => js(`const m = document.querySelector('${math} .katex .texttt'), r = m.getBoundingClientRect(), c = ${code}.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2
+  // Where the raised bar is, and what is really on top there.
+  const onTop = (math, code) => js(`const m = document.querySelector('${math} .katex .rule'), r = m.getBoundingClientRect(), c = ${code}.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2
     return { over: y < c.bottom && y > c.top, maths: !!document.elementFromPoint(x, y)?.closest('.math, .cm-drawn-inline') }`)
-  await until(`document.querySelector('.prose span.math .texttt')`, 8000)
+  await until(`document.querySelector('.prose span.math .rule')`, 8000)
   const read = await onTop('.prose span.math', `document.querySelector('.prose .code')`)
   const loose = (where) => set(`document.head.append(Object.assign(document.createElement('style'), { id: 'loose', textContent: '${where} { display: inline !important; contain: none !important } .prose .code { z-index: auto !important }' }))`)
   const tight = () => set(`document.getElementById('loose').remove()`)
@@ -180,10 +180,12 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   check('inline maths can’t paint over a code block', before1.over && before1.maths && !(read.over && read.maths), JSON.stringify({ before1, read }))
   await shot('over')
   await click(await button('Edit')); await sleep(700)
-  await until(`document.querySelector('.cm-drawn-inline .texttt')`, 8000)
-  const edit = await onTop('.cm-drawn-inline', `[...document.querySelectorAll('.cm-line')].find((l) => l.textContent.includes('the real command'))`)
+  // The block's lines in the editor, as one box.
+  const codeLines = `((all) => ({ getBoundingClientRect: () => ({ top: all[0].getBoundingClientRect().top, bottom: all.at(-1).getBoundingClientRect().bottom }) }))([...document.querySelectorAll('.cm-line')].slice(...((t) => [t.findIndex((x) => x.includes('\`\`\`sh')), t.findIndex((x) => x.includes('echo second')) + 2])([...document.querySelectorAll('.cm-line')].map((l) => l.textContent))))`
+  await until(`document.querySelector('.cm-drawn-inline .rule')`, 8000)
+  const edit = await onTop('.cm-drawn-inline', codeLines)
   await loose('.cm-drawn-inline'); await sleep(200)
-  const before2 = await onTop('.cm-drawn-inline', `[...document.querySelectorAll('.cm-line')].find((l) => l.textContent.includes('the real command'))`); await tight()
+  const before2 = await onTop('.cm-drawn-inline', codeLines); await tight()
   check('nor over code in the editor', before2.over && before2.maths && !(edit.over && edit.maths), JSON.stringify({ before2, edit }))
 
   // Characters that turn text around or hide are shown in code, and still run as they are.
