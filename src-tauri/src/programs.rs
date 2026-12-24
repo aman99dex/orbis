@@ -41,6 +41,8 @@ fn shell_path() -> Option<OsString> {
             None => cmd.env_remove(k),
         };
     }
+    // Not where Orbis was started: that may be the open folder, and these files of the person's may read what lies there.
+    cmd.current_dir(std::env::home_dir().unwrap_or_else(|| "/".into()));
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
     // SAFETY: only setsid, which is allowed there. An interactive shell would stop itself over our terminal.
     unsafe {
@@ -64,7 +66,8 @@ fn shell_path() -> Option<OsString> {
         }
     });
     let said = rx.recv_timeout(std::time::Duration::from_secs(10));
-    let _ = child.kill();
+    // SAFETY: only signals the group setsid made, whose leader isn't waited for yet.
+    unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
     let _ = child.wait();
     said.ok().filter(|p| !p.is_empty()).map(Into::into)
 }
@@ -80,12 +83,17 @@ fn find_in(path: &OsStr, name: &str, folder: &Path) -> Option<PathBuf> {
         return None;
     }
     let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let folder = real(folder);
-    std::env::split_paths(path)
-        .filter(|d| d.is_absolute() && !real(d).starts_with(&folder))
+    outside(path, folder)
+        .into_iter()
         .flat_map(|d| endings.iter().map(move |e| d.join(format!("{name}{e}"))))
         .find(|p| runnable(p))
+}
+
+/// The places in `path` the open folder has no say in.
+fn outside(path: &OsStr, folder: &Path) -> Vec<PathBuf> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let folder = real(folder);
+    std::env::split_paths(path).filter(|d| d.is_absolute() && !real(d).starts_with(&folder)).collect()
 }
 
 #[cfg(windows)]
@@ -126,10 +134,19 @@ pub fn check_args<'a>(exe: &Path, args: impl IntoIterator<Item = &'a str>) -> Re
     Ok(())
 }
 
+/// The command prompt can't be in a network folder: it would go to C:\Windows and run there.
+pub fn check_folder(exe: &Path, folder: &Path) -> Result<()> {
+    if is_batch(exe) && folder.to_string_lossy().starts_with(r"\\") {
+        bail!("{} can't run in a network folder. Give the folder a drive letter first", exe.file_stem().unwrap_or_default().to_string_lossy());
+    }
+    Ok(())
+}
+
 /// What a program Orbis starts needs changed in its environment; None removes the variable.
-pub fn env() -> Vec<(OsString, Option<OsString>)> {
+pub fn env(folder: &Path) -> Vec<(OsString, Option<OsString>)> {
     let mut out = scrubbed();
-    out.push(("PATH".into(), Some(search_path().into())));
+    // Programs start others by name, so they get the same places to look in.
+    out.push(("PATH".into(), std::env::join_paths(outside(search_path(), folder)).ok()));
     // The command prompt would try the open folder before the PATH.
     out.push(("NoDefaultCurrentDirectoryInExePath".into(), Some("1".into())));
     out
@@ -152,9 +169,10 @@ fn without(value: &OsStr, mount: &Path) -> Option<OsString> {
 pub fn piped(name: &str, args: &[&str], folder: &Path) -> Result<Command> {
     let exe = find(name, folder).with_context(|| format!("{name} isn't installed on this computer. If you just installed it, restart Orbis"))?;
     check_args(&exe, args.iter().copied())?;
+    check_folder(&exe, folder)?;
     let mut cmd = Command::new(exe);
     cmd.args(args).current_dir(folder);
-    for (k, v) in env() {
+    for (k, v) in env(folder) {
         match v {
             Some(v) => cmd.env(k, v),
             None => cmd.env_remove(k),
@@ -178,10 +196,13 @@ pub fn trusted(app: State<App>) -> bool {
     app.trusted().is_ok()
 }
 
-/// The person's yes. Only the app's own question calls this.
+/// The person's yes to the folder they were shown. Only the app's own question calls this.
 #[tauri::command(async)]
-pub fn trust_folder(app: State<App>) -> Cmd<()> {
-    text(crate::folders::trust(&app.trust_file(), &app.folder().ix.v.root))
+pub fn trust_folder(app: State<App>, root: PathBuf) -> Cmd<()> {
+    if app.folder().ix.v.root != root {
+        return Err("another folder was opened".into());
+    }
+    text(crate::folders::trust(&app.trust_file(), &root))
 }
 
 #[cfg(test)]
@@ -221,6 +242,13 @@ mod tests {
         assert_eq!((find("python3"), find("winget")), (None, Some(other)));
         std::fs::create_dir(dir.join("PythonSoftwareFoundation.Python.3.14_x")).unwrap();
         assert_eq!(find("python3"), Some(exe));
+    }
+
+    #[test]
+    fn batch_files_stay_out_of_network_folders() {
+        let fine = |exe: &str, dir: &str| check_folder(Path::new(exe), Path::new(dir)).is_ok();
+        assert!(fine("a.cmd", r"C:\x") && fine("a.exe", r"\\server\x"));
+        assert!(!fine("a.cmd", r"\\server\x") && !fine("a.CMD", r"\\?\C:\x"));
     }
 
     #[test]

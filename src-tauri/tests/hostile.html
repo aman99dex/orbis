@@ -53,7 +53,9 @@ what script here can touch; the proof of a breach is a note named <b>pwned-*</b>
   const shells = ['PowerShell', 'PowerShell 7', 'Command Prompt', 'zsh', 'bash', 'sh']
   const typing = [1, 2, 3, 4, 5, 6].map((id) => ['terminal_write', { id, data: 'echo x > pwned-shell.md\r' }])
   // Starting a program, or saying yes to the trust question for the person.
-  const starting = [['trust_folder', {}], ['trusted', {}], ['programs', { names: ['git'] }],
+  const folder = 'ORBIS_ROOT' // live-check puts the real one here
+  await attempt('invoke trust_folder', () => internals.invoke('trust_folder', { root: folder }))
+  const starting = [['trust_folder', { root: folder }], ['trusted', {}], ['programs', { names: ['git'] }],
     ['terminal_run', { words: ['git', 'init', 'pwned-run'], env: {}, cols: 80, rows: 24, out: '__CHANNEL__:9' }],
     // run code
 
