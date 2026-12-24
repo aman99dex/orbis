@@ -208,6 +208,7 @@
   {#if now?.job}
     <div class="ran">
       <code>{typed(now.job.words)}</code>
+      {#if now.job.note}<span>{now.job.note}</span>{/if}
       {#if now.ended === null && now.term}<button onclick={() => now.term?.stopJob()}>Stop</button>{/if}
     </div>
   {/if}
@@ -250,6 +251,7 @@
   .tab .name { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
   .ran { display: flex; flex: none; align-items: flex-start; gap: 10px; padding: 0 14px 5px; }
   .ran code { flex: 1; min-width: 0; max-height: 3em; overflow: auto; color: var(--ink-3); font: 13px/1.5 var(--mono); overflow-wrap: anywhere; }
+  .ran span { flex: none; max-width: 50%; font-size: 13px; color: var(--ink-2); }
   .ran button { flex: none; padding: 0 10px; border: 1px solid var(--line); font-size: 14px; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .screens { position: relative; flex: 1; min-height: 0; }

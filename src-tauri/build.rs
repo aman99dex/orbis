@@ -15,6 +15,7 @@ const COMMANDS: &[&str] = &[
     // run code (run.rs, capabilities/run.json)
 
     // agents (agents.rs, capabilities/agents.json)
+    "agent_words",
 
     // git (git.rs, capabilities/git.json)
 
