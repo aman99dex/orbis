@@ -16,11 +16,13 @@ A plain terminal tab is your own shell and doesn't ask: what you type there runs
 - **Run:** your press of the button or the palette entry. A folder's files can't choose the command,
   but what they contain decides what the program does. `cargo run`, for one, also runs build scripts.
 - **New agent:** your choice from the menu. The agent then works as it does in any terminal, under its
-  own settings, the folder's included.
+  own settings, the folder's included. What it reads is sent to the company that makes it, and files
+  it edits directly aren't marked for undo.
 - **Git:** the Git pane. While it is open it looks again when files change or you come back to the
   window. A repository's own settings can make git run programs; looking switches off hooks, the file
   monitor and diff programs, but not clean filters (git-crypt, Git LFS). A commit or a switch is your
-  click, and runs your hooks, filters and signing.
+  click, and runs your hooks, filters and signing. In a partial clone, git downloads the
+  files it needs.
 
 ## Agents over MCP
 

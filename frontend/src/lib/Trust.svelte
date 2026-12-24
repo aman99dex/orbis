@@ -11,13 +11,12 @@
   /** True at once for a folder already trusted; otherwise asks, showing what is about to run. */
   export async function ask(run: string[] = []): Promise<boolean> {
     if (await api.trusted()) return true
+    if (dialog?.open) return false // one answer is for the one command it shows
     words = run
-    if (!dialog?.open) {
-      // A note decides where its Run button is: the second click of a double click must not land on yes.
-      soon = true
-      setTimeout(() => (soon = false), 700)
-      dialog?.showModal()
-    }
+    // A note decides where its Run button is: the second click of a double click must not land on yes.
+    soon = true
+    setTimeout(() => (soon = false), 700)
+    dialog?.showModal()
     return new Promise((r) => waiting.push(r))
   }
   function answer(yes: boolean) {

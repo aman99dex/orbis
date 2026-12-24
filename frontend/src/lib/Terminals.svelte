@@ -63,7 +63,7 @@
     if (old >= 0 && tabs[old].ended === null) {
       active = tabs[old].key
       await focus()
-      warning = `${job.title} is still running. Stop it with Ctrl+C, then run it again.`
+      warning = `${job.title} is still running. Press Stop, then run it again.`
       return null
     }
     return new Promise((done) => {
@@ -130,6 +130,13 @@
       if (busy.length) { warned = key; warning = `${names(busy)} is still running here. Close the tab again to end it.`; return }
     }
     drop(key)
+  }
+  /** Closes the tab in front if the keyboard is in it and its program has ended. */
+  export function closeEnded() {
+    const t = tabs.find((t) => t.key === active)
+    if (!t || t.ended === null || !box?.contains(document.activeElement)) return false
+    drop(t.key)
+    return true
   }
   const names = (b: { name: string }[]) => [...new Set(b.map((x) => x.name))].join(', ')
 
@@ -224,7 +231,7 @@
 </section>
 
 <style>
-  .terminal { position: relative; display: flex; flex: none; flex-direction: column; max-height: 75%; min-height: 0; border-top: 1px solid var(--line); background: var(--term); }
+  .terminal { position: relative; display: flex; flex: none; flex-direction: column; max-height: min(75%, 100% - 220px); min-height: 0; border-top: 1px solid var(--line); background: var(--term); }
   .aside { order: 2; max-height: none; min-width: min(220px, 50%); border-top: 0; }
   .aside header { flex-wrap: wrap; height: auto; min-height: 48px; }
   .hidden { display: none; }

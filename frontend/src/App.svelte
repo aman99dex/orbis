@@ -27,7 +27,7 @@
   import SplitEdge from './lib/SplitEdge.svelte'
   import { companion, restore, type Saved } from './lib/split'
   import { serve, type Job } from './lib/jobs'
-  import { runActions } from './lib/run.svelte'
+  import { followRuns, runActions } from './lib/run.svelte'
   import { agentActions } from './lib/agents.svelte'
   import { isMod, modKey } from './lib/platform'
   import { agentName, ago, findFile, frontmatterLength } from './lib/changes'
@@ -180,6 +180,7 @@
   function follow(from: string, to: string) {
     const next = (p: string) => moved(p, from, to)
     tabs = tabs.map(next); pins = pins.map(next)
+    followRuns(next)
     for (const s of sides) s.visited = s.visited.map(next)
     for (const p of [...fresh]) if (next(p) !== p) { fresh.delete(p); fresh.add(next(p)) }
     sidebar?.moved(from, to)
@@ -246,6 +247,15 @@
   async function leaveAll() {
     let ok = true
     for (const s of [...sides]) if (!(await leave(s))) ok = false
+    return ok
+  }
+  /** Saves both sides without leaving them, so unlike `leaveAll` it never lets typed text go. */
+  async function saveAll(otherwise: string) {
+    let ok = true
+    for (const s of [...sides]) if (!((await editors[s.id]?.flush()) ?? true)) {
+      ok = false
+      if (editors[s.id]?.conflicted()) error = `${otherwise}: ${s.path} changed on disk while you were typing. Choose which version to keep first.`
+    }
     return ok
   }
   let nav = 0
@@ -443,7 +453,7 @@
       if (s.path !== p || !shown(s)) return
       if (cards.some((c) => c.path === p)) fail(e)
       else if (ed?.unsaved() || (s.id === now.id && cardPanel?.unsaved())) error = `${p} was removed on disk. Your unsaved text is still here; copy it before leaving.`
-      else { s.path = null; s.doc = null; if (two) drop(s); tabs = tabs.filter((t) => t !== p) }
+      else { s.path = null; s.doc = null; if (two && reading(s.mode)) drop(s); tabs = tabs.filter((t) => t !== p) }
     }
   }
   const reloadAll = () => Promise.all([...sides].map(reload))
@@ -658,12 +668,7 @@
   // Programs run for the person (code, agents, project tasks). Always from a click; see lib/jobs.ts.
   async function run(job: Job) {
     try {
-      let saved = true
-      for (const s of [...sides]) if (!((await editors[s.id]?.flush()) ?? true)) {
-        saved = false
-        if (editors[s.id]?.conflicted()) error = `Nothing was run: ${s.path} changed on disk while you were typing. Choose which version to keep first.`
-      }
-      if (!saved || !(await trust!.ask(job.words))) return null
+      if (!(await saveAll('Nothing was run')) || !(await trust!.ask(job.words))) return null
       await showTerminal()
       await tick()
       return await terminals!.run(job)
@@ -813,9 +818,6 @@
     { label: 'Find and replace in all notes', icon: 'search', hint: `${modKey} Shift F`, run: () => setMode('find') },
     { label: 'Show all tags', icon: 'tag', run: () => setMode('tags') },
     { label: 'Show all tasks', icon: 'task', run: () => setMode('tasks') },
-    { label: 'Show Git changes', icon: 'git', words: 'commit branch diff source control', run: () => setMode('git') },
-    ...runActions(doc),
-    ...agentActions(),
     { label: 'Show connections', icon: 'graph', hint: `${modKey} G`, run: () => setMode('orbit') },
     ...(canPresent ? [{ label: 'Present this document', icon: 'present' as const, hint: 'F5', run: present }] : []),
     ...(doc?.card.type === 'note' && doc.text ? ([['Export as PDF', 'pdf'], ['Export slides as PDF', 'slides'], ['Export as HTML', 'html']] as const)
@@ -826,6 +828,9 @@
     ...(templates(cards).length ? [] : [{ label: 'New template', icon: 'note' as const, run: newTemplate }]),
     { label: 'Export everything as a zip', icon: 'file', words: 'export download backup', run: exportZip },
     { label: 'Import a zip', icon: 'upload', run: importZip },
+    { label: 'Show Git changes', icon: 'git', words: 'commit branch diff source control', run: () => setMode('git') },
+    ...runActions(doc),
+    ...agentActions(),
     { label: 'New table view', icon: 'file', run: () => openView('table') },
     { label: 'New board view', icon: 'file', run: () => openView('board') },
     { label: 'New calendar view', icon: 'file', run: () => openView('calendar') },
@@ -912,6 +917,8 @@
     const keys = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return // the editor or a menu has used it
       const mod = isMod(e), k = e.key.toLowerCase()
+      // The web view's own reload would end every terminal, and its print shows the app instead of the note.
+      if ((mod && (k === 'r' || k === 'p')) || e.key === 'F5') e.preventDefault()
       if (presenting || document.querySelector('dialog[open]')) {
         if (mod && k === 'k') { e.preventDefault(); palette = false }
         return
@@ -920,7 +927,7 @@
       else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); setMode('find') }
       else if (mod && k === 'n') { e.preventDefault(); create('note') }
       else if (mod && k === 'd') { e.preventDefault(); openDaily() }
-      else if (mod && k === 'w') { e.preventDefault(); if (current) closeTab(current); else if (two) closeSide() }
+      else if (mod && k === 'w') { e.preventDefault(); if (terminals?.closeEnded()) return; if (current) closeTab(current); else if (two) closeSide() }
       else if (e.ctrlKey && e.key === 'Tab') { e.preventDefault(); cycle(e.shiftKey ? -1 : 1) }
       else if (mod && k === 'e' && doc?.text && !drawing && !code) { e.preventDefault(); toggleMode('edit') }
       else if (mod && k === 'g') { e.preventDefault(); toggleMode('orbit') }
@@ -1034,7 +1041,7 @@
               <div class="tools">
                 {#if !reading(s.mode)}
                   <span class="crumb" data-path="">{PANES[s.mode as keyof typeof PANES]}</span>
-                  <button onclick={() => from(s, () => setMode('view'))}>Close</button>
+                  <button onclick={() => from(s, () => setMode('view'))}>{s.path ? 'Back to file' : 'Back to Home'}</button>
                 {:else if d}
                   <span class="crumb" data-path={d.card.path} title={d.card.path}>{crumb(d)}</span>
                 {:else}
@@ -1063,7 +1070,7 @@
               {:else if s.mode === 'tasks'}
                 <Tasks {cards} onopen={(p, line) => from(s, () => openAt(p, line))} />
               {:else if s.mode === 'git'}
-                <Git onopen={(p) => from(s, () => open(p, { m: 'view' }))} />
+                <Git onopen={(p) => from(s, () => open(p, { m: 'view' }))} saveTyped={async () => (await saveAll('Nothing was done')) && ((await cardPanel?.flush()) ?? true)} />
               {:else if s.mode === 'memory'}
                 <Memory mode={memoryMode} />
               {:else if s.mode === 'orbit'}

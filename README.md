@@ -72,7 +72,7 @@ On a Mac, read `Ctrl` as `⌘`. `Ctrl /` in the app lists every shortcut.
   Codex or Gemini CLI, if installed, when you choose one.
 - **Split.** Two files, or a file and the terminal, side by side: drag a tab to one side, or *Open to the side*.
 - **Git.** With git installed, see what changed, commit the files you tick and switch branches. It never
-  fetches, pushes or throws changes away.
+  pulls, pushes or throws changes away.
 - **Read anything.** HTML pages, PDFs and images open in the same window. HTML runs in a sandbox that can't
   reach the app or your other files.
 - **Work with agents.** What an agent changes through Orbis is marked in the note with its name, and you keep or

@@ -110,7 +110,7 @@ export async function start(host: HTMLElement, opts: Opts) {
     // Left to the browser, which pastes; the terminal then brackets it for programs that ask.
     if (os !== 'mac' && ctrl && k === 'v' && (e.shiftKey || os === 'windows')) return false
     if (isMod(e) && k === 'f' && (os === 'mac' || e.shiftKey)) { e.preventDefault(); e.stopPropagation(); opts.onsearch(); return false }
-    return !(e.ctrlKey && k === 'tab')
+    return !(e.ctrlKey && k === 'tab') && !(over && isMod(e)) // nothing runs here, so Ctrl+K and the like go to the app
   })
 
   let seen = 0

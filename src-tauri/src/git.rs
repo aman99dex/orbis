@@ -8,7 +8,7 @@
 //!   Clean filters are left on: without them git-crypt or LFS files would all look changed;
 //! - a commit or a switch is the person's own click, so their hooks, filters and signing do run.
 //!
-//! Nothing here forces, discards, fetches or pushes. Where git refuses, its own words are shown.
+//! Nothing here forces, discards, pulls or pushes; git itself downloads missing files in a partial clone. Where git refuses, its own words are shown.
 
 use std::collections::HashSet;
 use std::io::{Read, Write};

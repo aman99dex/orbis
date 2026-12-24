@@ -186,7 +186,6 @@ fn without(value: &OsStr, mount: &Path) -> Option<OsString> {
 }
 
 /// A program to talk to over pipes (git, a language server), started in the open folder with no window.
-#[allow(dead_code)] // the pieces that use it are on their way
 pub fn piped(name: &str, args: &[&str], folder: &Path) -> Result<Command> {
     let exe = find(name, folder).with_context(|| format!("{name} isn't installed on this computer. If you just installed it, restart Orbis"))?;
     check_args(&exe, args.iter().copied())?;

@@ -29,7 +29,7 @@
 <button class="open" bind:this={button} aria-label="New agent" title="New agent" aria-haspopup="menu" aria-expanded={open} onclick={toggle}><Icon name="agent" /></button>
 {#if open && agents.found}
   <div class="pop menu" style={place} role="menu" aria-label="New agent" aria-describedby="agents-about{agents.found.length ? '' : ' agents-none'}" {@attach show}>
-    <p id="agents-about">Coding agents are AI programs that can read and change files here.</p>
+    <p id="agents-about">Coding agents are AI programs that can read and change files here. What they read is sent to the company that makes them. Files they edit directly aren’t marked for undo.</p>
     {#if !agents.found.length}<p id="agents-none">No coding agent is installed on this computer.</p>{/if}
     {#each AGENTS as a (a.program)}
       <button role="menuitem" onclick={() => { open = false; if (agents.found?.includes(a.program)) start(a); else { button?.focus(); get(a) } }}>

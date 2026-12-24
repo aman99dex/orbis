@@ -40,8 +40,9 @@ export default async ({ check, js, until, size, click, key, type, shot, button, 
   check('saying beside the command that it is linked', (await beside()) === 'Linked to Orbis. Try asking: what is in my notes?', await beside())
   check('in a terminal tab with its name', await js(`return [...document.querySelectorAll('.terminal [role=tab]')].some((t) => t.textContent.startsWith('Claude Code'))`))
 
+  await until(`[...document.querySelectorAll('.terminal [role=tab]')].some((t) => t.textContent === 'Claude Code (done)')`) // the longer name moves the button
   await click(await at('.terminal [aria-label="New agent"]'))
-  check('the menu lists all three in order, saying which is missing', await until(`${opened}.getAttribute('aria-expanded') === 'true'`) &&
+  check('the menu lists all three in order, saying which is missing', await until(`document.querySelectorAll('[role=menu][aria-label="New agent"] [role=menuitem]').length === 3`) &&
     JSON.stringify(await items()) === JSON.stringify(['Claude Code', 'Codex', 'Gemini CLI Not installed. Get it, then restart Orbis']), JSON.stringify(await items()))
   check('and says what a coding agent is', await js(`return document.getElementById(document.querySelector('[role=menu][aria-label="New agent"]').getAttribute('aria-describedby'))?.textContent.startsWith('Coding agents are AI programs')`))
   check('the keyboard is on the first', await js(`return document.activeElement?.textContent.trim() === 'Claude Code'`))

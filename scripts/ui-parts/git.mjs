@@ -87,6 +87,8 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await shot('slow')
   await click(await button('Stop'))
   check('Stop ends it, and the message and the ticks stay', await has('Nothing was committed') && await has('Commit 3 files') && (await js(`return document.querySelector('.commit textarea').value`)) === 'Three of them')
+  await git(`g.wait = 60000`); await click(await at('.commit .primary')); await openItem('Note 9'); await git(`g.stop()`); await new Promise((r) => setTimeout(r, 300)); await palette()
+  check('and one that failed meanwhile says so on the way back', await has('Nothing was committed'))
   await git(`g.wait = 0`)
   await agentWrites('notes/came later.md', 'x\n'); await until(`document.querySelectorAll('.git li').length === 6`)
   check('a file that shows up after choosing is not ticked', (await boxes()).includes('notes/came later.md no') && (await text('.commit')).includes('Commit 3 files'), await boxes())

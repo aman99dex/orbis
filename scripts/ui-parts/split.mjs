@@ -194,7 +194,7 @@ export default async ({ send, check, js, until, size, click, key, type, shot: sn
   for (const pane of ['Find', 'Tags', 'Tasks']) {
     await click(await byText('.panes button', pane)); await sleep(300)
     check(`${pane} opens in the active side`, await js(`return !!document.querySelector('.doc.on .pane') && !document.querySelector('.doc:not(.on) .pane')`))
-    await click(await byText('.doc.on .tools button', 'Close'))
+    await click(await byText('.doc.on .tools button', 'Back to file'))
   }
   await key('F6'); await key('F5'); await sleep(500)
   check('slides are of the active side', await js(`return !!document.querySelector('.deck') && document.querySelector('.count')?.textContent.includes('/')`) || await js(`return !!document.querySelector('.deck')`))

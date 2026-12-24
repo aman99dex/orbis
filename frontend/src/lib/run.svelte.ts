@@ -73,6 +73,16 @@ export const runActions = (doc: api.Doc | null): Command[] => !runnable(doc) ? [
 
 // What the last run of a block printed, until it is kept or the app reloads.
 const offers = new Map<string, string>()
+/** Runs still going, with the path their note has now. */
+const going = new Set<{ path: string }>()
+export function followRuns(next: (path: string) => string) {
+  for (const g of going) g.path = next(g.path)
+  for (const [key, text] of [...offers]) {
+    const [path, ...rest] = JSON.parse(key)
+    offers.delete(key)
+    offers.set(JSON.stringify([next(path), ...rest]), text)
+  }
+}
 const keyOf = (path: string, b: Block) => JSON.stringify([path, b.lang, b.code, b.nth])
 
 export type BlockButtons = HTMLSpanElement & { refresh: () => void; focusIf: (key: string) => boolean }
@@ -96,12 +106,15 @@ export function blockButtons(path: string, block: () => Block | null, keep: (b: 
     offers.delete(keyOf(path, b))
     refreshAll()
     const file = () => api.call<string>('run_snippet', { ending, code: b.code })
+    const note = { path }
+    going.add(note)
     const ended = await start(ending, file, `${nameOf(path)} (block)`, `run:${path}`, path)
-    if (ended?.text) offers.set(keyOf(path, b), ended.text)
+    going.delete(note)
+    if (ended?.text) offers.set(keyOf(note.path, b), ended.text)
     refreshAll()
     // The run took the keyboard to its terminal: bring it back to the block, if it is still there.
     if (ended && document.activeElement?.closest('.terminal')) {
-      for (const e of document.querySelectorAll<BlockButtons>('.run-block')) if (e.focusIf?.(keyOf(path, b))) break
+      for (const e of document.querySelectorAll<BlockButtons>('.run-block')) if (e.focusIf?.(keyOf(note.path, b))) break
     }
   })
   const kept = button('Keep output', 'Write this output under the block, replacing any output already there', async () => {

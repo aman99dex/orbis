@@ -47,10 +47,11 @@
     loading = false
   }
   onMount(() => {
-    if (!kept.busy) kept.error = kept.notice = ''
     git.lookHere()
     api.trusted().then((yes) => { trusted = yes; load() }, (e) => { trusted = false; kept.error = String(e) })
-    return api.onVaultChanged(load)
+    const off = api.onVaultChanged(load)
+    // Cleared on the way out, so what a commit says after that waits for the person's return.
+    return () => { off(); kept.error = kept.notice = '' }
   })
   async function ask() {
     if (await trust()) { trusted = true; await load() }
