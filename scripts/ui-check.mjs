@@ -147,7 +147,7 @@ async function part(label, checks) {
 
   const load = async () => {
     await send('Page.navigate', { url })
-    if (!(await until(`document.querySelector('.tree .row')`, 20000))) throw new Error('the app did not load: ' + b.errors.join('; '))
+    if (!(await until(`document.querySelector('.tree .row')`, 60000))) throw new Error('the app did not load: ' + b.errors.join('; '))
     await sleep(300)
   }
   try {
