@@ -20,7 +20,7 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   check('it asks for trust', await until(`document.querySelector('dialog[open] #trust-title')`) && (await calls()) === '')
   await click(await button('No, don’t run anything'))
   check('"no" runs nothing', await has('Show changes') && (await calls()) === '')
-  await click(await button('Show changes')); await until(`document.querySelector('dialog[open]')`)
+  await click(await button('Show changes')); await until(`document.querySelector('dialog[open]') && !document.querySelector('dialog[open] button:disabled')`)
   await click(await button('Yes, I trust it'))
   check('"yes" looks, and offers to start a repository', await has('isn’t a Git repository') && (await calls()) === 'state', await calls())
   await shot('none')
