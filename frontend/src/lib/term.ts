@@ -72,7 +72,7 @@ export async function start(host: HTMLElement, opts: Opts) {
       const links: ILink[] = []
       for (const m of text.matchAll(PATH)) {
         const file = opts.find(m[1])
-        if (file) links.push({ text: m[0], range: { start: place(m.index), end: place(m.index + m[0].length - 1) }, activate: (e) => { if (isMod(e)) opts.onfile(file, Number(m[2] ?? m[3] ?? 1)) } })
+        if (file) links.push({ text: m[0], range: { start: place(m.index), end: place(m.index + m[0].length - 1) }, activate: (e) => { if (isMod(e)) opts.onfile(file, Math.max(0, Number(m[2] ?? m[3] ?? 1) - 1)) } })
       }
       done(links)
     },
