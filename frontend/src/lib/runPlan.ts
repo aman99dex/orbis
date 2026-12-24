@@ -102,7 +102,8 @@ export function keepOutput(content: string, bodyStart: number, block: Block, out
   const lines = content.match(/[^\n]*\n|[^\n]+$/g) ?? []
   const above = content.slice(0, bodyStart).split('\n').length - 1
   const eol = content.includes('\r\n') ? '\r\n' : '\n'
-  let text = output.replace(/\r/g, '').replace(/[ \t]+$/gm, '').replace(/\n+$/, '')
+  // Windows' terminal puts an empty line before what a program prints.
+  let text = output.replace(/\r/g, '').replace(/[ \t]+$/gm, '').replace(/^\n+|\n+$/g, '')
   if (text.length > MAX_KEPT) text = '… (the start is cut off)\n' + text.slice(-MAX_KEPT)
   // Longer than any run of backticks inside, so nothing in the output can close the block.
   const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)))

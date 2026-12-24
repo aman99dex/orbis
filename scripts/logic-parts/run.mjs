@@ -26,6 +26,7 @@ assert.equal(keepOutput(note, 0, { ...py(0), code: 'b\n' }, 'x'), null)
 const front = '---\r\ntitle: T\r\n---\r\n```js\r\n1\r\n```'
 assert.equal(keepOutput(front, front.indexOf('```'), { lang: 'js', code: '1\n', nth: 0 }, 'a\r\nb  '), front + '\r\n```output\r\na\r\nb\r\n```\r\n')
 assert.equal(keepOutput('\uFEFF```js\n1\n```\n', 0, { lang: 'js', code: '1\n', nth: 0 }, 'o'), '\uFEFF```js\n1\n```\n```output\no\n```\n')
+assert.equal(keepOutput('```js\n1\n```\n', 0, { lang: 'js', code: '1\n', nth: 0 }, '\n  \n  a\n\n'), '```js\n1\n```\n```output\n  a\n```\n')
 // Never closed: nothing is written.
 assert.equal(keepOutput('```js\n1\n', 0, { lang: 'js', code: '1\n', nth: 0 }, 'o'), null)
 // In a list and a quote the output keeps their depth; tildes work too.

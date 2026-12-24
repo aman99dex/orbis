@@ -113,7 +113,13 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   // While editing.
   await agentWrites('notes/blocks.md', note); await sleep(600)
   await click(await button('Edit'))
-  check('the editor has the buttons too', await until(`document.querySelectorAll('.cm-content .run-block').length === 3`), await js(`return String(document.querySelectorAll('.cm-content .run-block').length)`))
+  // The js block's output from above is still waiting: the editor once drew a blank page then.
+  const drawn = () => js(`return document.querySelector('.cm-content')?.textContent ?? ''`)
+  check('with output waiting, the editor shows the text and the buttons', (await until(`document.querySelectorAll('.cm-content .run-block').length === 3 && document.querySelector('.cm-content .run-block button:nth-child(2):not([hidden])')`)) && (await drawn()).includes('First:') && (await drawn()).includes('The end.'), await drawn())
+  await click(await button('Side by side')); await sleep(600)
+  check('and side by side', (await drawn()).includes('The end.') && (await js(`return document.querySelector('.preview .prose')?.textContent.includes('The end.')`)), await drawn())
+  await shot('side-by-side')
+  await click(await button('Side by side')); await sleep(300)
   await click(await posOf(`[...document.querySelectorAll('.cm-line')].find((l) => l.textContent === 'The end.')`)); await key('End'); await type(' UNSAVED')
   const n = await count()
   await click(await posOf(`document.querySelectorAll('.cm-content .run-block')[0].querySelector('button')`))
@@ -121,7 +127,9 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   check('and offers to keep', await until(`document.querySelector('.cm-content .run-block button:nth-child(2):not([hidden])')`))
   await shot('editor')
   await click(await posOf(`[...document.querySelectorAll('.cm-line')].find((l) => l.textContent.startsWith('The end.'))`)); await key('End'); await type(' MORE')
-  await click(await posOf(`document.querySelector('.cm-content .run-block button:nth-child(2):not([hidden])')`))
+  const keep = `document.querySelector('.cm-content .run-block button:nth-child(2):not([hidden])')`
+  await posOf(keep); await sleep(400) // the editor may still be settling after the scroll
+  await click(await posOf(keep))
   check('Keep output writes it with what was typed meanwhile', await until(`(window.__mock.read('notes/blocks.md') ?? '').includes('\`\`\`output\\nran python') && window.__mock.read('notes/blocks.md').includes('The end. UNSAVED MORE')`, 8000) && !(await disk('notes/blocks.md')).includes('old') && !(await js(`return !!document.querySelector('.conflict')`)), await disk('notes/blocks.md'))
   await key('z', 2)
   check('and Ctrl+Z takes it out again', await until(`window.__mock.read('notes/blocks.md').includes('old')`, 8000))
@@ -134,7 +142,7 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await set(`window.__mock.runCommands = {}`)
 
   // Dark, and the smallest window.
-  await set(`document.documentElement.dataset.theme = 'dark'`); await sleep(500)
+  await set(`document.documentElement.dataset.theme = 'dark'`); await click(await button('Read')); await sleep(500)
   await click(await blockRun(0)); await until(`document.querySelector('.prose .run-block button:nth-child(2):not([hidden])')`); await sleep(300)
   await shot('dark')
   await size(720, 480); await sleep(400)
