@@ -161,6 +161,7 @@ fn drain(mut pipe: impl std::io::Read + Send + 'static) -> mpsc::Receiver<Vec<u8
 fn look_path(name: &str) -> Option<String> {
     let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
     std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|d| d.is_absolute()) // "." would be the open folder
         .flat_map(|d| exts.iter().map(move |e| d.join(format!("{name}{e}"))))
         .find(|p| p.is_file())
         .map(|p| p.to_string_lossy().into_owned())
