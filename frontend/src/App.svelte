@@ -500,7 +500,7 @@
       return await terminals!.run(job)
     } catch (e) { fail(e); return null }
   }
-  serve({ run, trust: () => trust!.ask() })
+  serve({ run, trust: () => trust!.ask(), fail })
   function hideTerminal() {
     terminalShown = false
     document.querySelector<HTMLElement>('.stage .cm-content')?.focus()
@@ -874,7 +874,7 @@
 
 <Shortcuts bind:this={shortcuts} {capture} />
 
-<Trust bind:this={trust} folder={info?.name ?? ''} onerror={fail} />
+<Trust bind:this={trust} folder={info?.name ?? ''} root={info?.root ?? ''} onerror={fail} />
 
 <BringIn bind:this={bringIn} onfolder={() => openFolder(null)} ondone={refresh} />
 

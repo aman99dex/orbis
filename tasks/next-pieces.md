@@ -61,7 +61,7 @@ lines that hook a piece in, each named in the report.
 
 | Piece | Branch | Owns |
 |---|---|---|
-| 6 Agent panel | design only until it is approved | nothing |
+| 6 Agent panel | `stage/acp` | `AgentPanel.svelte`, `acp.svelte.ts`, `mockAcp.ts`, `src/acp.rs`, `scripts/fake-acp.mjs`; design in `agent-panel.md` |
 | 7 Smart code editing | `stage/lsp` | `lsp.ts`, `mockLsp.ts`, `src/lsp.rs`, its lines in `Editor.svelte`, `package.json` |
 | 8 Tasks and preview | `stage/tasks` | `Project*.svelte`, `Preview*.svelte`, `project.ts`, `mockProject.ts`, `src/project.rs` |
 | 9 Updates | `stage/updates` | `Update*.svelte`, `update.ts`, `mockUpdate.ts`, `src/update.rs`, `tauri.conf.json`, `src-tauri/Cargo.toml`, `release.yml` |
