@@ -107,7 +107,7 @@ pub fn update_offered(handle: AppHandle) -> bool {
 #[tauri::command]
 pub async fn update_check(handle: AppHandle) -> Cmd<Option<Ready>> {
     let state = handle.try_state::<Updates>().ok_or(OFF)?;
-    let agent = handle.clone();
+    let at_exit = handle.clone();
     let updater = handle
         .updater_builder()
         .timeout(Duration::from_secs(20))
@@ -115,7 +115,10 @@ pub async fn update_check(handle: AppHandle) -> Cmd<Option<Ready>> {
         // own hook hides every window, so Orbis would go on unseen; with this one nothing is
         // touched, and the exit that follows a started installer ends the terminals too. Claude Code
         // could outlast that, and the person has been warned.
-        .on_before_exit(move || drop(agent.state::<crate::acp::Agent>().close()))
+        .on_before_exit(move || {
+            at_exit.state::<crate::acp::Agent>().close();
+            at_exit.state::<crate::lsp::Servers>().close_all();
+        })
         .build()
         .map_err(|e| e.to_string())?;
     let found = updater.check().await.map_err(|e| e.to_string())?;
@@ -175,7 +178,7 @@ fn running(_: &Path) -> usize {
     0
 }
 
-/// Processes of exactly this program, besides this one and those it started itself (the PDF reader).
+/// Processes of exactly this program, besides this one and those started under it (the PDF reader, the agent panel's `orbis mcp`).
 #[cfg(windows)]
 fn running(exe: &Path) -> usize {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -183,6 +186,7 @@ fn running(exe: &Path) -> usize {
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     let me = std::process::id();
     let want = exe.to_string_lossy().to_lowercase();
+    let (mut all, mut ours) = (Vec::new(), vec![me]);
     let mut found = 0;
     // SAFETY: the documented way to list processes; sizes are set before the calls that read them,
     // and every handle opened is closed.
@@ -195,8 +199,18 @@ fn running(exe: &Path) -> usize {
         e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
         let mut more = Process32FirstW(snap, &mut e);
         while more != 0 {
-            if e.th32ProcessID != me && e.th32ParentProcessID != me {
-                let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID);
+            all.push((e.th32ProcessID, e.th32ParentProcessID));
+            more = Process32NextW(snap, &mut e);
+        }
+        CloseHandle(snap);
+        let mut i = 0;
+        while let Some(&parent) = ours.get(i) {
+            ours.extend(all.iter().filter(|(id, p)| *p == parent && !ours.contains(id)).map(|(id, _)| *id).collect::<Vec<_>>());
+            i += 1;
+        }
+        for (id, _) in all {
+            if !ours.contains(&id) {
+                let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
                 if !process.is_null() {
                     let mut path = [0u16; 1024];
                     let mut len = path.len() as u32;
@@ -206,9 +220,7 @@ fn running(exe: &Path) -> usize {
                     CloseHandle(process);
                 }
             }
-            more = Process32NextW(snap, &mut e);
         }
-        CloseHandle(snap);
     }
     found
 }
@@ -234,6 +246,7 @@ pub fn update_install(handle: AppHandle) -> Cmd<()> {
     })?;
     handle.state::<Terminals>().close_all();
     handle.state::<crate::acp::Agent>().close();
+    handle.state::<crate::lsp::Servers>().close_all();
     handle.restart()
 }
 
@@ -283,15 +296,21 @@ mod tests {
     #[test]
     fn finds_others_running_from_a_path() {
         let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
-        // cmd is our child; the ping it starts is not.
-        let mut shell = std::process::Command::new(system.join("cmd.exe")).args(["/c", "ping -n 6 127.0.0.1 >nul"]).spawn().unwrap();
         let ping = system.join("ping.exe");
-        let seen = (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(50));
-            running(&ping) > 0
-        });
+        let run = |args: &str| std::process::Command::new(system.join("cmd.exe")).args(["/c", args]).spawn().unwrap();
+        let seen = || {
+            (0..40).any(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                running(&ping) > 0
+            })
+        };
+        // Started under us, at whatever depth, it is ours.
+        let mut shell = run("ping -n 4 127.0.0.1 >nul");
+        assert!(!seen());
         shell.wait().unwrap();
-        assert!(seen);
+        // This shell ends at once, so its ping is on its own.
+        run("start /b ping -n 6 127.0.0.1 >nul").wait().unwrap();
+        assert!(seen());
         assert_eq!(running(&system.join("no-such-program.exe")), 0);
     }
 

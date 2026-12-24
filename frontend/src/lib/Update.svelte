@@ -122,7 +122,7 @@
     {:else if ready.downloaded}
       <button onclick={restart}>Restart to install</button>
     {:else}
-      <button onclick={download}>Install</button>
+      <button onclick={download}>Download</button>
     {/if}
     <button onclick={dismiss}>Later</button>
   {:else if said && !busy}

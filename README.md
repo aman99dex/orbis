@@ -27,6 +27,9 @@ sends them somewhere. Written in Rust with [Tauri](https://tauri.app).
 
 All versions and checksums (`SHA256SUMS.txt`): [Releases](https://github.com/aman99dex/orbis/releases).
 
+**Updates:** from the first signed release on, the Windows installer's copy, the macOS app and the AppImage look
+once a day and install only when you click. You can turn the looking off: [docs/updates.md](docs/updates.md).
+
 ### First launch
 
 The builds aren't code-signed, so your system warns you once.
@@ -66,10 +69,16 @@ On a Mac, read `Ctrl` as `⌘`. `Ctrl /` in the app lists every shortcut.
   Make one with **New → Code file**, and rename it to change its type.
 - **Run.** A button on a script or a note's code block runs it in the terminal, with the Python, Node, Go or other
   tool you have installed. Output goes into a note only when you press **Keep output**.
+- **Code help.** *Turn on code help* under a code file gives completion, errors and definitions, from a language
+  server you have installed (rust-analyzer, typescript-language-server, pyright, gopls, clangd and others).
+- **Projects.** The palette's *Project scripts and preview* lists package.json, Cargo, Make and Go commands, to run
+  with a click, and shows a local site in a sealed frame.
 - **Terminal.** ``Ctrl+` `` opens your own shell (PowerShell, Command Prompt, Git Bash, zsh, bash) in the folder, in
   tabs. Programs go on while you read other notes, `Ctrl`+click opens a file that was printed, and nothing runs until
   you open it. Pages and agents connected over MCP can't reach it. **New agent** in its bar starts Claude Code,
   Codex or Gemini CLI, if installed, when you choose one.
+- **Ask Claude.** A panel where Claude Code shows each change for you to accept before it is written. It needs
+  Claude Code, signed in, and a helper (Node 22) that the panel offers to install. What it reads goes to Anthropic.
 - **Split.** Two files, or a file and the terminal, side by side: drag a tab to one side, or *Open to the side*.
 - **Git.** With git installed, see what changed, commit the files you tick and switch branches. It never
   pulls, pushes or throws changes away.

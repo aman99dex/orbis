@@ -138,10 +138,10 @@ export default async ({ b, send, check, js, until, size, wheel, click, key, type
   check('Escape answers nothing', (await calls('answer')).length === answers && !(await js(`return !!document.querySelector('.claude')`)))
   await click(await at('.tools .ask')); await until(ready)
   await click(await at('.claude [aria-label="Close"]'))
-  check('hidden, the button says a question waits', await js(`return !document.querySelector('.claude') && !!document.querySelector('[aria-label="Claude, waiting for your answer"] .dot')`))
+  check('hidden, the button says a question waits', await js(`return !document.querySelector('.claude') && !!document.querySelector('[aria-label="Ask Claude, waiting for your answer"] .dot')`))
   await key('k', 2); await type('Open another folder'); await key('Enter')
   check('leaving the folder warns that Claude is working', await until(`document.querySelector('.error')?.textContent.includes('Claude Code is still running. ')`), await js(`return document.querySelector('.error')?.textContent`))
-  await click(await button('Dismiss')); await click(await at('[aria-label^="Claude, waiting"]'))
+  await click(await button('Dismiss')); await click(await at('[aria-label^="Ask Claude, waiting"]'))
   check('and the chat is still there', await until(ready) && await js(`return ${has('Shorten it')}`))
 
   // Small and dark.
@@ -187,7 +187,9 @@ export default async ({ b, send, check, js, until, size, wheel, click, key, type
   check('in its editor too', await until(`${sideOf}.querySelector('.cm-content').textContent.includes('second change')`))
   await shot('acp-split')
   await key('`', 2); await until(`document.querySelector('.terminal')?.offsetHeight`)
+  await js(`const l = document.querySelector('.claude .log'); l.scrollTop = l.scrollHeight; await new Promise((r) => setTimeout(r, 200))`)
   await size(720, 480); await ask('notes/eight.md', '8\n'); await until(ready); await shot('acp-split-small')
+  check('a new question comes into view in a window made smaller', await until(`(() => { const r = document.querySelector('.change.open .answer').getBoundingClientRect(), l = document.querySelector('.claude .log').getBoundingClientRect(); return r.top >= l.top && r.bottom <= l.bottom })()`))
   check('at 720x480, with two sides and the terminal, both answers and the message are on screen', await js(`document.querySelector('.change.open .answer').scrollIntoView({ block: 'nearest' }); return document.documentElement.scrollWidth <= 720 && [...document.querySelectorAll('.change.open .answer button, .claude form textarea, .claude form button')].every((e) => { const r = e.getBoundingClientRect(); return r.width && r.top >= 0 && r.bottom <= innerHeight && r.right <= innerWidth && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === e })`))
   await click(await at('.claude textarea')); await key('Escape')
   check('hidden there, a small side still has the button while a question waits', await js(`const b = document.querySelector('.tools .ask'); return !document.querySelector('.claude') && b === document.activeElement && b.getBoundingClientRect().right <= innerWidth`))

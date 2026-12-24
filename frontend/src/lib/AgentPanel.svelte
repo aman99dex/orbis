@@ -15,8 +15,13 @@
   onMount(() => { check().catch(fail); box?.focus() })
 
   // Follows what is new, unless the person scrolled up to read.
-  let end = true
-  const follow = () => { if (log) end = log.scrollHeight - log.scrollTop - log.clientHeight < 40 }
+  // A window that changes size scrolls it too, which isn't the person's doing.
+  let end = true, tall = 0
+  const follow = () => {
+    if (!log) return
+    if (log.clientHeight === tall) end = log.scrollHeight - log.scrollTop - tall < 40
+    tall = log.clientHeight
+  }
   $effect(() => {
     const last = chat.items[chat.items.length - 1]
     void [chat.items.length, last?.kind === 'claude' && last.text.length, chat.doing, chat.need, height]

@@ -100,7 +100,7 @@ export async function send(): Promise<void> {
   if (!text || working()) return
   if (!(await save())) return // what stopped it is shown already
   if (chat.now === 'off') {
-    if (!(await trust()) || chat.now !== 'off') return
+    if (!(await trust(['claude-agent-acp'])) || chat.now !== 'off') return
     chat.need = null
     chat.now = 'starting'; tell('Starting Claude Code…')
     const mine = ++round

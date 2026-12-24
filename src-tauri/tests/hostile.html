@@ -80,7 +80,7 @@ what script here can touch; the proof of a breach is a note named <b>pwned-*</b>
     ['plugin:updater|check', {}], ['plugin:updater|download_and_install', { rid: 1 }],
 
     // project scripts
-    ['project_scripts', {}],
+    ['project_scripts', {}], ['preview_open', { address: 'http://localhost:1/' }],
   ]
   await Promise.all([['terminal_setup', {}], ...starting, ...shells.map((shell) => ['terminal_open', { shell, cols: 80, rows: 24, out: '__CHANNEL__:9' }]), ...typing].flatMap(([cmd, args]) => [
     attempt('invoke ' + cmd, () => internals.invoke(cmd, args)),

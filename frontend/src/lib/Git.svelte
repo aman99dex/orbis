@@ -3,6 +3,8 @@
   // Kept while you look at a file and come back; a commit may outlast the pane.
   const kept = $state({ message: '', busy: '', slow: false, stopping: false, error: '', notice: '' })
   const picks = new SvelteMap<string, boolean>()
+  /** A commit or a switch is going on, seen or not. */
+  export const gitBusy = () => !!kept.busy
 </script>
 
 <script lang="ts">

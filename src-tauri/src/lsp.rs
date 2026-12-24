@@ -131,7 +131,9 @@ impl Servers {
             let soon = Duration::from_millis(500);
             let why = all_read.recv_timeout(soon).ok().flatten();
             let log = log.recv_timeout(soon).unwrap_or_default();
-            if lock(&all.open).remove(&id).is_some() {
+            let gone = lock(&all.open).remove(&id);
+            if let Some(s) = gone {
+                s.tree.kill(); // what it started may still go on
                 out(Out::Exit(last_words(&log).or(why).unwrap_or_default()));
             }
         });
@@ -207,12 +209,13 @@ pub struct Started {
 /// `{"exit": why}`. Bytes, because Tauri runs JSON sent this way as script, and this isn't ours.
 #[tauri::command(async)]
 pub fn lsp_start(app: State<App>, servers: State<Servers>, lang: String, out: Channel<InvokeResponseBody>) -> Cmd<Started> {
-    let f = text(app.trusted())?;
+    let f = app.folder();
     let root = &f.ix.v.root;
     let lang = LANGS.iter().find(|l| l.id == lang).ok_or("there is no code help for that language")?;
     let Some(&(name, args)) = lang.servers.iter().find(|(n, _)| programs::find(n, root).is_some()) else {
         return Err(format!("Code help for {} needs a language server. Install {}, then try again.", lang.name, lang.install));
     };
+    text(app.trusted())?; // looking for one above runs nothing
     servers.close_if(|_, s| s.lang == lang.id); // one left by an earlier load of the page
     let cmd = text(programs::piped(name, args, root))?;
     let send = move |o| {

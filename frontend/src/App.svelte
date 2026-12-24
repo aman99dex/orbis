@@ -22,7 +22,8 @@
   import Tags from './lib/Tags.svelte'
   import Tasks from './lib/Tasks.svelte'
   import Trust from './lib/Trust.svelte'
-  import Git from './lib/Git.svelte'
+  import Git, { gitBusy } from './lib/Git.svelte'
+  import { stop as stopGit } from './lib/git'
   import Project from './lib/Project.svelte'
   import Update from './lib/Update.svelte'
   import RunButton from './lib/RunButton.svelte'
@@ -95,6 +96,8 @@
   const panelShown = $derived(tight ? over : drawing || code ? widePanel : panel)
   let claude = $state(false) // the agent panel; its chat lives on while it is hidden
   const toggleClaude = () => { claude = !claude; if (claude) focusMode = false }
+  /** In a narrow window the panel lies over the page, so it goes when something opens there. */
+  const aroundClaude = () => { if (innerWidth <= 1100) claude = false }
   /** Its button gets the keyboard back, or the page where there is no button. */
   async function hideClaude() {
     claude = false
@@ -694,6 +697,7 @@
   async function run(job: Job) {
     try {
       if (!(await saveAll('Nothing was run')) || !(await trust!.ask(job.words))) return null
+      aroundClaude()
       await showTerminal()
       await tick()
       return await terminals!.run(job)
@@ -717,10 +721,17 @@
   const beforeUpdate = async () => (await leaveAll()) && mayEnd('Click Restart to install again')
   async function mayEnd(again: string) {
     const busy = (shells ? await api.terminalBusy().catch(() => []) : []).map((b) => b.name)
-    const names = [...new Set([...busy, ...(working() ? ['Claude Code'] : [])])].join(', ')
-    if (!names || (endWarned === again && Date.now() - warnedAt < 15_000)) { endWarned = ''; return true }
+    const names = [...new Set([...busy, ...(working() ? ['Claude Code'] : []), ...(gitBusy() ? ['Git'] : [])])].join(', ')
+    if (!names || (endWarned === again && Date.now() - warnedAt < 15_000)) {
+      endWarned = ''
+      if (gitBusy()) { // stopped by us, it leaves no lock behind
+        await stopGit().catch(() => {})
+        for (let i = 0; gitBusy() && i < 50; i++) await new Promise((r) => setTimeout(r, 100))
+      }
+      return true
+    }
     endWarned = again; warnedAt = Date.now()
-    error = `${names} is still running${busy.length ? ' in the terminal' : ''}. ${again} to end it.`
+    error = `${names} is still running${busy.length && !working() && !gitBusy() ? ' in the terminal' : ''}. ${again} to end it.`
     return false
   }
 
@@ -858,17 +869,17 @@
     ...(templates(cards).length ? [] : [{ label: 'New template', icon: 'note' as const, run: newTemplate }]),
     { label: 'Export everything as a zip', icon: 'file', words: 'export download backup', run: exportZip },
     { label: 'Import a zip', icon: 'upload', run: importZip },
+    { label: 'New table view', icon: 'file', run: () => openView('table') },
+    { label: 'New board view', icon: 'file', run: () => openView('board') },
+    { label: 'New calendar view', icon: 'file', run: () => openView('calendar') },
     { label: 'Show Git changes', icon: 'git', words: 'commit branch diff source control', run: () => setMode('git') },
     ...runActions(doc),
     { label: 'Project scripts and preview', icon: 'run', words: 'npm pnpm yarn bun cargo make go dev server localhost website', run: () => setMode('project') },
     ...agentActions(),
-    { label: 'Ask Claude', icon: 'agent', words: 'agent panel chat claude code', run: () => { claude = false; tick().then(toggleClaude) } },
-    ...(update?.commands() ?? []),
-    { label: 'New table view', icon: 'file', run: () => openView('table') },
-    { label: 'New board view', icon: 'file', run: () => openView('board') },
-    { label: 'New calendar view', icon: 'file', run: () => openView('calendar') },
+    { label: 'Ask Claude', icon: 'chat', words: 'agent panel chat claude code', run: () => { claude = false; tick().then(toggleClaude) } },
     { label: `Block external loads in HTML pages: ${blockExternal ? 'on' : 'off'}`, icon: 'settings', words: 'settings preferences', run: () => (blockExternal = !blockExternal) },
     ...(memoryMode ? [{ label: 'Memory', icon: 'file' as const, run: () => setMode('memory') }] : []),
+    ...(update?.commands() ?? []),
   ])
 
   async function otherSide() { if (other && (await focusSide(other))) await focusPage() }
@@ -1093,7 +1104,7 @@
                   {#if canPresent}<button class="primary roomy" onclick={present} title="F5">Present</button>{/if}
                   <button class="panel" aria-pressed={panelShown} aria-label="Info panel" title="Info panel" onclick={togglePanel}><Icon name="panel" /></button>
                 {/if}
-                {#if me}<button class={['panel ask', { asking: asking(), roomy: !asking() }]} aria-pressed={claude} aria-label={asking() ? 'Claude, waiting for your answer' : 'Claude'} title="Ask Claude" onclick={toggleClaude}><Icon name="agent" />{#if asking()}<span class="dot agent"></span>{/if}</button>{/if}
+                {#if me}<button class={['panel ask', { asking: asking() }]} aria-pressed={claude} aria-label={asking() ? 'Ask Claude, waiting for your answer' : 'Ask Claude'} title="Ask Claude" onclick={toggleClaude}><Icon name="chat" />{#if asking()}<span class="dot agent"></span>{/if}</button>{/if}
                 {#if two}<button class="panel shut" aria-label="Close the {left ? 'left' : 'right'} side" title="Close this side" onclick={() => closeSide(s)}><Icon name="close" /></button>{/if}
               </div>
             {/if}
@@ -1155,7 +1166,7 @@
       {/if}
       {#if half}<div class={['half', half]}></div>{/if}
     </div>
-    {#if claude}<AgentPanel folder={info?.name ?? ''} onopen={(p) => open(p)} onclose={hideClaude} />{/if}
+    {#if claude}<AgentPanel folder={info?.name ?? ''} onopen={(p) => { aroundClaude(); open(p) }} onclose={hideClaude} />{/if}
     </div>
     <Update bind:this={update} before={beforeUpdate} />
   </main>
@@ -1179,7 +1190,7 @@
     <h2 id="connect-title">Connect an agent</h2>
     <button aria-label="Close" onclick={() => connect?.close()}><Icon name="close" /></button>
   </header>
-  <p>The agent can then search and read this folder, and every change it makes is marked so you can undo it.</p>
+  <p>The agent can then search and read this folder, and changes it makes through Orbis are marked so you can undo them. Files it edits directly aren’t marked.</p>
   <div class="which" role="group" aria-label="Agent">
     {#each setups as s, i (s.name)}
       <button aria-pressed={setup === i} onclick={() => { setup = i; copied = '' }}>{s.name}</button>
@@ -1227,6 +1238,7 @@
   /* A narrow side keeps what has no key of its own; the rest is a key or the palette away. */
   .tools { container: tools / inline-size; position: relative; z-index: 4; } /* a menu opened from it lies over the page */
   @container tools (max-width: 400px) { .tools .roomy { display: none; } }
+  @container tools (max-width: 300px) { .tools .ask:not(.asking) { display: none; } }
   .tight :global(> aside) { position: absolute; z-index: 15; top: 48px; right: var(--panel-right); bottom: 0; height: auto; max-width: 100%; background: var(--sheet); box-shadow: -10px 0 28px #17122b33; }
   .place { display: flex; align-items: flex-start; order: 2; padding: 8px 6px 8px 16px; background: var(--term); }
   .place .open { display: flex; align-items: center; gap: 8px; min-width: 0; margin: auto; border: 1.5px solid var(--line); }

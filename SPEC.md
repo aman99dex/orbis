@@ -139,9 +139,9 @@ docs/rust-port-contract.md → commands between the UI and the shell
 
 ## Boundaries
 
-- **Always:** keep files the source of truth (index is disposable); validate every agent-supplied path stays in the vault; make zero network calls from the app shell; run `cargo test --workspace` before commits.
+- **Always:** keep files the source of truth (index is disposable); validate every agent-supplied path stays in the vault; make no network calls from the app shell except the signed update check (docs/updates.md), which can be turned off; run `cargo test --workspace` before commits.
 - **Ask first:** new dependencies beyond the table above; code signing / notarization setup; changing the storage layout or card keys after v1.
-- **Never:** send data anywhere off-machine; delete user files without explicit action; let HTML pages call app commands (sandboxed iframe, no same-origin); add Claude attribution to commits.
+- **Never:** send the person's files or words anywhere, unless they start a tool that does and are told so (an agent, Ask Claude); delete user files without explicit action; let HTML pages call app commands (sandboxed iframe, no same-origin); add Claude attribution to commits.
 
 ## Success criteria
 

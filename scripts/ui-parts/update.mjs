@@ -19,7 +19,7 @@ export default async ({ send, check, js, until, size, click, key, type, shot, at
   const status = `document.querySelector('.update [role=status]')`
   const says = (words, ms) => until(`${status}?.textContent.includes(${JSON.stringify(words)})`, ms ?? 6000)
   const buttons = () => js(`return [...document.querySelectorAll('.update button')].map((b) => b.textContent).join()`)
-  const restart = async () => { await click(await button('Install')); await click(await button('Restart to install')) }
+  const restart = async () => { await click(await button('Download')); await click(await button('Restart to install')) }
   const installs = () => until(`(window.__updates ?? []).some((u) => u.cmd === 'install')`, 6000)
 
   check('without a key there is nothing about updates', (await bar()) === '' && (await listed()) === 0 && (await asked('check')) === 0)
@@ -44,7 +44,7 @@ export default async ({ send, check, js, until, size, click, key, type, shot, at
   await openItem('Note 7')
   if (!(await js(`return !!document.querySelector('.cm-content')`))) await click(await button('Edit'))
   await click(await at('.cm-line:last-child'))
-  await click(await button('Install'))
+  await click(await button('Download'))
   check('while it downloads, work goes on', (await bar()) === 'Downloading Orbis 9.0.0…' && (await js(`return document.querySelector('.update').textContent.includes('40%') && !document.querySelector('dialog[open]')`)), await bar())
   check('the editor has the keyboard back', await js(`return !!document.activeElement.closest('.cm-editor')`))
   await type('TYPED-WHILE-DOWNLOADING')
@@ -74,7 +74,7 @@ export default async ({ send, check, js, until, size, click, key, type, shot, at
 
   // Windows: the installer closes other windows and agents' servers, so say so first.
   await there({ version: '9.0.0', others: 2 })
-  await click(await button('Install'))
+  await click(await button('Download'))
   await says('is downloaded')
   check('downloading warns of nothing', !(await bar()).includes('Another'))
   await click(await button('Restart to install'))
@@ -95,8 +95,8 @@ export default async ({ send, check, js, until, size, click, key, type, shot, at
   check('an open quick capture is named', await says('Close quick capture, then try again.'), await bar())
 
   await there({ version: '9.0.0', broken: true })
-  await click(await button('Install'))
-  check('a file that fails its signature is not installed', await says('Orbis hasn’t changed') && (await buttons()) === 'Install,Later' && (await asked('install')) === 0, await bar())
+  await click(await button('Download'))
+  check('a file that fails its signature is not installed', await says('Orbis hasn’t changed') && (await buttons()) === 'Download,Later' && (await asked('install')) === 0, await bar())
   await click(await button('Later'))
   check('Later gives the page the keyboard back', await js(`return !!document.activeElement.closest('.stage')`))
 
@@ -125,9 +125,19 @@ export default async ({ send, check, js, until, size, click, key, type, shot, at
   await there({ version: '9.0.0' })
   check('and it looks again', (await asked('check')) === 1)
 
+  // So is a commit, which is then stopped first: cut off, it would leave the repository locked.
+  await there({ version: '9.0.0' })
+  await js(`window.__mock.trusted = true`); await palette('git changes'); await click(await button('Start a repository here'))
+  await until(`document.querySelector('.git li')`); await js(`window.__mock.git.wait = 60000`)
+  await click(await at('.commit textarea')); await type('Slow'); await key('Enter', 2)
+  await restart()
+  check('a commit going on stops the first restart', await until(`document.querySelector('.error')?.textContent.startsWith('Git is still running. Click Restart')`) && (await asked('install')) === 0)
+  await click(await button('Restart to install'))
+  check('the second stops the commit, then installs', await installs() && (await js(`return window.__mock.git.calls.includes('stop') && !window.__mock.git.commits.length`)))
+
   await there({ version: '9.0.0', blocked: 'The .deb package can’t update itself.' })
   check('a copy that can’t update itself says so', (await bar()) === 'Orbis 9.0.0 is available. The .deb package can’t update itself.', await bar())
-  check('and offers the download page, not Install', (await buttons()) === 'Download page,Later')
+  check('and offers the download page, nothing to download here', (await buttons()) === 'Download page,Later')
   for (const theme of ['light', 'dark']) {
     await there({ version: '9.0.0', blocked: 'Orbis can’t replace itself where it is. Move it to a folder you can write to.' }, `localStorage.setItem('orbis-theme', '${theme}')`)
     await shot(`update-blocked-${theme}`)

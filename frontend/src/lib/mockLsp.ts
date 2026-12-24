@@ -90,8 +90,8 @@ function errors(s: Server, uri: string, version: number) {
 export const lspCommands = ({ files }: With): Record<string, (a: any) => unknown> => ({
   lsp_start({ lang, out }) {
     const { trusted, programs } = (window as any).__mock, [name, missing] = PROGRAMS[lang]
-    if (!trusted) throw "this folder isn't trusted to run programs"
     if (!programs.includes(name)) throw missing
+    if (!trusted) throw "this folder isn't trusted to run programs"
     const id = ++last
     lsp.started.push(name)
     servers.set(id, {

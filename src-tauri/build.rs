@@ -31,6 +31,7 @@ const COMMANDS: &[&str] = &[
 
     // project scripts (project.rs, capabilities/project.json)
     "project_scripts",
+    "preview_open",
 ];
 
 fn main() {

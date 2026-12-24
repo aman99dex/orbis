@@ -619,6 +619,7 @@ impl Chat {
 
     /// The process has ended.
     fn over(&self, log: &[u8]) {
+        self.kill(); // what it started may still go on
         let why = {
             let mut t = lock(&self.talk);
             t.say = None;

@@ -6,14 +6,17 @@
 //! `MAX_FILE`, and a name no tool could take for an option is all that reaches a command line.
 //! ponytail: no pyproject.toml; its scripts need to know about venvs, uv or poetry. Add when asked.
 
+use std::hash::{BuildHasher, RandomState};
 use std::io::Read;
 use std::path::Path;
+use std::sync::Mutex;
 
 use serde::Serialize;
 use serde_json::Value;
-use tauri::State;
+use tauri::http::{Response, header};
+use tauri::{State, Url};
 
-use crate::gui::App;
+use crate::gui::{App, is_app_url, is_local_site};
 
 const MAX_FILE: u64 = 1 << 20;
 const MAX_FOLDERS: usize = 100;
@@ -33,6 +36,55 @@ pub struct Script {
     says: String,
     /// The program and its arguments, for `terminal_run`, which starts them in the folder itself.
     words: Vec<String>,
+}
+
+/// The preview of a local site is framed by a page of its own, served once by the `vault` scheme,
+/// so that only that page may go to this computer's ports: the window itself may not, or a vault
+/// page or a PDF's link could take its frame there.
+#[derive(Default)]
+pub struct Preview(Mutex<Option<(String, Url)>>);
+
+/// Its own sandbox, as the `vault` origin counts as the app's; the site's frame inherits it.
+const WRAPPER_CSP: &str = "sandbox allow-scripts allow-forms; default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; \
+    frame-src http://localhost:* http://127.0.0.1:* https://localhost:* https://127.0.0.1:*";
+
+impl Preview {
+    /// The path, unguessable, under which the page for `address` can be asked for.
+    fn open(&self, address: &str) -> Result<String, String> {
+        let url = Url::parse(address).ok().filter(|u| is_local_site(u) && !is_app_url(u)).ok_or("that isn't a local address")?;
+        let random = || RandomState::new().hash_one(0u8);
+        let path = format!("~preview/{:016x}{:016x}", random(), random());
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), url));
+        Ok(path)
+    }
+
+    pub fn close(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The page, if `path` is the one just handed out. It is gone once it has been asked for.
+    pub fn take(&self, path: &str) -> Option<Response<Vec<u8>>> {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, url) = slot.take_if(|(p, _)| path.strip_prefix('/') == Some(p.as_str()))?;
+        let src = url.as_str().replace('&', "&amp;").replace('"', "&quot;");
+        let page = format!(
+            "<!doctype html><meta charset=\"utf-8\"><style>html,body{{margin:0;height:100%;overflow:hidden}}iframe{{display:block;width:100%;height:100%;border:0;background:#fff}}</style>\
+             <iframe title=\"Preview\" src=\"{src}\" sandbox=\"allow-scripts allow-forms\" allow=\"focus-without-user-activation 'none'\" referrerpolicy=\"no-referrer\"></iframe>"
+        );
+        Response::builder()
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .header(header::CONTENT_SECURITY_POLICY, WRAPPER_CSP)
+            .header(header::CACHE_CONTROL, "no-store")
+            .header(header::REFERRER_POLICY, "no-referrer")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .body(page.into_bytes())
+            .ok()
+    }
+}
+
+#[tauri::command]
+pub fn preview_open(preview: State<Preview>, address: String) -> Result<String, String> {
+    preview.open(&address)
 }
 
 #[derive(Serialize, Debug)]
@@ -202,6 +254,26 @@ mod tests {
         let mut all: Vec<String> = scripts(root).scripts.iter().map(|s| s.words.join(" ")).collect();
         all.sort();
         all
+    }
+
+    #[test]
+    fn the_preview_page_is_given_once_for_a_local_address_only() {
+        let preview = Preview::default();
+        for bad in ["http://example.com/", "http://vault.localhost/a", "http://user@localhost:1/", "file:///x", "nonsense"] {
+            assert!(preview.open(bad).is_err(), "{bad}");
+        }
+        let old = preview.open("http://localhost:3000/").unwrap();
+        let path = preview.open("http://127.0.0.1:3000/a?x=1&y=\"<").unwrap();
+        assert_ne!(old, path);
+        assert!(preview.take(&format!("/{old}")).is_none());
+        assert!(preview.take("/~preview/0").is_none());
+        let page = preview.take(&format!("/{path}")).unwrap();
+        let body = String::from_utf8(page.into_body()).unwrap();
+        assert!(body.contains("src=\"http://127.0.0.1:3000/a?x=1&amp;y=%22%3C\""), "{body}");
+        assert!(preview.take(&format!("/{path}")).is_none());
+        let path = preview.open("http://localhost:3000/").unwrap();
+        preview.close();
+        assert!(preview.take(&format!("/{path}")).is_none());
     }
 
     #[test]

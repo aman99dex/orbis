@@ -685,6 +685,7 @@ fn open_folder(handle: AppHandle, window: WebviewWindow, app: State<App>, path: 
     handle.state::<terminal::Terminals>().close_all(); // the page starts over, and so does its panel
     handle.state::<crate::lsp::Servers>().close_all();
     handle.state::<acp::Agent>().close();
+    handle.state::<crate::project::Preview>().close();
     if let Err(e) = folders::remember(&app.recents, &dir) {
         eprintln!("orbis: {e:#}");
     }
@@ -938,7 +939,7 @@ fn may_navigate(url: &Url) -> bool {
 }
 
 /// A site the preview may show: served by this computer, under its own names only.
-fn is_local_site(url: &Url) -> bool {
+pub(crate) fn is_local_site(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
         && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
         && url.username().is_empty()
@@ -1023,6 +1024,7 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
     handle.manage(terminal::Terminals::default());
     handle.manage(crate::lsp::Servers::default());
     handle.manage(acp::Agent::default());
+    handle.manage(crate::project::Preview::default());
     handle.manage(App { current: RwLock::new(folder.clone()), mem: Memory::from_env(), recents });
 
     let window = WebviewWindowBuilder::new(handle, "main", WebviewUrl::App("index.html".into()))
@@ -1086,7 +1088,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool {
         crate::update::update_offered, crate::update::update_check, crate::update::update_download, crate::update::update_others, crate::update::update_install,
 
         // project scripts (project.rs)
-        crate::project::project_scripts,
+        crate::project::project_scripts, crate::project::preview_open,
     ]
 }
 
@@ -1116,6 +1118,10 @@ pub fn run(root: Option<PathBuf>) -> tauri::Result<()> {
         .register_asynchronous_uri_scheme_protocol("vault", |ctx, request, responder| {
             let vault = ctx.app_handle().try_state::<App>().map(|a| a.folder().ix.v.clone());
             let ours = ctx.webview_label() == "main";
+            let preview = ctx.app_handle().try_state::<crate::project::Preview>().filter(|_| ours);
+            if let Some(page) = preview.and_then(|p| p.take(request.uri().path())) {
+                return responder.respond(page);
+            }
             tauri::async_runtime::spawn_blocking(move || {
                 responder.respond(match vault.filter(|_| ours) {
                     Some(v) => crate::files::serve(&v, &request, app_origin()),

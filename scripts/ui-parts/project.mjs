@@ -8,7 +8,8 @@ export default async ({ check, js, until, click, key, type, shot, at, button, by
   const server = createServer((req, res) => {
     if (req.headers['sec-fetch-dest'] === 'iframe') served++ // not the icon, nor what the page fetches
     res.setHeader('content-type', 'text/html; charset=utf-8')
-    res.end(readFileSync(new URL('../../src-tauri/tests/hostile.html', import.meta.url)))
+    // The site is two frames down, so what it says and tries goes to the top window.
+    res.end(readFileSync(new URL('../../src-tauri/tests/hostile.html', import.meta.url), 'utf8').replace('parent.postMessage', 'top.postMessage').replace('parent.__TAURI', 'top.__TAURI'))
   }).listen(0, '127.0.0.1')
   await new Promise((r) => server.once('listening', r))
   const address = `http://127.0.0.1:${server.address().port}/`
@@ -63,7 +64,7 @@ export default async ({ check, js, until, click, key, type, shot, at, button, by
     check('nor open a window', await said('window.open: returned "null"'))
     await new Promise((r) => setTimeout(r, 2500))
     check('nor move the app', await js(`return !!document.querySelector('.crumb') && !!document.querySelector('.preview')`))
-    check('the address it started at is shown', (await js(`return document.querySelector('.preview .address').textContent`)) === `Started at ${address}`)
+    check('the address it opened at is shown', (await js(`return document.querySelector('.preview .address').textContent`)) === `Opened at ${address}`)
     await shot('project-preview')
 
     await click(await button('Reload'))
@@ -91,7 +92,7 @@ export default async ({ check, js, until, click, key, type, shot, at, button, by
     check('an address elsewhere is refused', await until(`document.querySelector('.project [role=alert]')`) && !(await js(`return !!${frame}`)))
     await js(`document.querySelector('.project input').select()`)
     await type(address.slice('http://'.length)); await key('Enter')
-    check('a local address typed in is previewed', await until(frame) && (await js(`return ${frame}.src`)) === address)
+    check('a local address typed in is previewed', await until(frame) && (await js(`return decodeURIComponent(${frame}.src)`)).includes(`src="${address}"`))
     await key('k', 2); await type('note 7'); await key('Enter')
     await open()
     check('it is still there after reading a note', await until(frame) && (await ran()) === 1)

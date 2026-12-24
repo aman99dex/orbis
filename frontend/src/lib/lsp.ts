@@ -126,7 +126,8 @@ LSPPlugin.prototype.docToHTML = function (doc, kind = 'plaintext') {
 
 async function start(lang: string, onerror: (e: string) => void) {
   const found = await api.programs(SERVERS[lang])
-  if (!(await trust(found.slice(0, 1))) || sessions.has(lang)) return
+  // With none installed there is nothing to say yes to; `lsp_start` then says which is needed.
+  if ((found.length && !(await trust(found.slice(0, 1)))) || sessions.has(lang)) return
   const [root, cards] = await Promise.all([api.root(), api.cards()])
   if (sessions.has(lang)) return
   let id = 0, over = false, waiting: string[] = [], sending = false
