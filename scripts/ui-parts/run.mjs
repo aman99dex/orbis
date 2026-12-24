@@ -27,7 +27,7 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await key('Escape')
   check('no means nothing runs', (await count()) === 0)
   await click(await at('.tools .run > button'))
-  await until(`document.querySelector('dialog[open] #trust-title')`); await click(await button('Yes, I trust it'))
+  await until(`document.querySelector('dialog[open] #trust-title')`); await until(`!document.querySelector('dialog[open] button:disabled')`); await click(await button('Yes, I trust it'))
   check('yes runs it with python, from the folder, the path starting ./', await until(`window.__mock.ran.length === 1`, 10000) && (await last()) === 'python ./src/tool.py', await last())
   await until(`document.querySelector('.terminal [role=tab]')?.textContent.includes('(done)')`)
   await shot('file')

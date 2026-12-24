@@ -19,7 +19,9 @@ export default async ({ A, sleep, check, until, js, shot, click, btn, jump, crum
   const dialog = () => js(`return document.querySelector('dialog.run-dialog[open]')?.innerText ?? ''`)
   const trustIfAsked = async () => {
     const asked = await until(() => js(`return !!document.querySelector('dialog[open] #trust-title')`), 1500)
-    if (asked) await click(btn('Yes, I trust it'))
+    if (!asked) return
+    await until(() => js(`return !document.querySelector('dialog[open] button:disabled')`))
+    await click(btn('Yes, I trust it'))
   }
 
   await open('run me', 'Projects/run me.py')
