@@ -63,6 +63,9 @@ On a Mac, read `Ctrl` as `⌘`. `Ctrl /` in the app lists every shortcut.
 - **Capture.** `Ctrl Shift Space`, from any app while Orbis is running, adds a line to today's note.
 - **Code.** Any text file opens in a code editor with colours for its language, line numbers, folding and find.
   Make one with **New → Code file**, and rename it to change its type.
+- **Terminal.** ``Ctrl+` `` opens your own shell (PowerShell, Command Prompt, Git Bash, zsh, bash) in the folder, in
+  tabs. Programs go on while you read other notes, `Ctrl`+click opens a file that was printed, and nothing runs until
+  you open it. Pages and agents connected over MCP can't reach it.
 - **Read anything.** HTML pages, PDFs and images open in the same window. HTML runs in a sandbox that can't
   reach the app or your other files.
 - **Work with agents.** What an agent changes is marked in the note with its name, and you keep or undo it. If you

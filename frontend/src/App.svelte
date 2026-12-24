@@ -16,6 +16,7 @@
   import Slides from './lib/Slides.svelte'
   import Memory from './lib/Memory.svelte'
   import BringIn from './lib/BringIn.svelte'
+  import Terminals from './lib/Terminals.svelte'
   import Shortcuts from './lib/Shortcuts.svelte'
   import Find from './lib/Find.svelte'
   import Tags from './lib/Tags.svelte'
@@ -73,6 +74,9 @@
   let connect = $state<HTMLDialogElement>()
   let memoryMode = $state('')
   let bringIn = $state<BringIn>()
+  let terminals = $state<Terminals>()
+  let shells = $state.raw<api.TerminalSetup | null>(null) // set once a terminal is asked for
+  let terminalShown = $state(false)
   let theme = $state(read('orbis-theme'))
   let shortcuts = $state<Shortcuts>()
   let focusMode = $state(false)
@@ -467,12 +471,36 @@
     refresh()
   }
 
+  async function openTerminal(another = false) {
+    try {
+      shells ??= await api.terminalSetup()
+      terminalShown = true
+      await tick()
+      if (another || !terminals!.count()) terminals!.add()
+      else terminals!.focus()
+    } catch (e) { fail(e) }
+  }
+  function hideTerminal() {
+    terminalShown = false
+    document.querySelector<HTMLElement>('.stage .cm-content')?.focus()
+  }
+  const toggleTerminal = () => (terminalShown && terminals?.focused() ? hideTerminal() : openTerminal())
+  // Programs still running in a terminal are worth one warning before they are ended.
+  let endWarned = '', warnedAt = 0
+  async function mayEnd(again: string) {
+    const names = [...new Set((shells ? await api.terminalBusy().catch(() => []) : []).map((b) => b.name))].join(', ')
+    if (!names || (endWarned === again && Date.now() - warnedAt < 15_000)) { endWarned = ''; return true }
+    endWarned = again; warnedAt = Date.now()
+    error = `${names} is still running in the terminal. ${again} to end it.`
+    return false
+  }
+
   // A failed save keeps the window open once; a conflict until it is resolved.
   let closeWarned = false
   async function canClose() {
-    if (await leave()) return true
+    if (await leave()) return mayEnd('Close Orbis again')
     if (editor?.conflicted()) { closeWarned = false; return false }
-    if (closeWarned) return true
+    if (closeWarned) return mayEnd('Close Orbis again')
     closeWarned = true
     error = `${error} Not saved. Close again to discard your changes.`
     return false
@@ -481,7 +509,7 @@
   // Another folder: save, drop everything on screen, then start over on the new vault.
   async function openFolder(path: string | null) {
     try {
-      if (!(await leave())) return
+      if (!(await leave()) || !(await mayEnd('Open the folder again'))) return
       if ((await api.openFolder(path)) === null) return
       restored = false
       current = null; doc = null
@@ -569,6 +597,8 @@
     ...(current ? [{ label: pins.includes(current) ? 'Unpin this file' : 'Pin this file', icon: 'file' as const, run: () => togglePin(current!) }] : []),
     ...(back >= 0 ? [{ label: 'Go back', icon: 'undo' as const, hint: os === 'mac' ? '⌘ [' : 'Alt ←', run: () => go(-1) }] : []),
     ...(forward >= 0 ? [{ label: 'Go forward', icon: 'chevron' as const, hint: os === 'mac' ? '⌘ ]' : 'Alt →', run: () => go(1) }] : []),
+    { label: 'Show or hide the terminal', icon: 'terminal', words: 'shell console command line powershell bash', hint: 'Ctrl `', run: toggleTerminal },
+    { label: 'New terminal', icon: 'terminal', words: 'shell console command line powershell bash', hint: 'Ctrl Shift `', run: () => openTerminal(true) },
     { label: 'Open another folder', icon: 'folder', run: () => openFolder(null) },
     { label: 'Bring notes in', icon: 'upload', run: () => bringIn?.show() },
     { label: 'Theme: System', icon: 'settings', words: 'settings preferences', run: () => (theme = '') },
@@ -684,14 +714,22 @@
       const by = os === 'mac'
         ? (e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey ? (e.key === '[' ? -1 : e.key === ']' ? 1 : 0) : 0)
         : (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey ? (e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0) : 0)
-      if (by && !presenting && !document.querySelector('dialog[open]') && !(e.target as HTMLElement).closest?.(os === 'mac' ? '.excalidraw, .cm-editor' : '.excalidraw')) { // ⌘[ and ⌘] indent in the editor
+      if (by && !presenting && !document.querySelector('dialog[open]') && !(e.target as HTMLElement).closest?.(os === 'mac' ? '.excalidraw, .cm-editor, .xterm' : '.excalidraw, .xterm')) { // ⌘[ and ⌘] indent in the editor
         e.preventDefault()
         e.stopPropagation()
         go(by)
         return
       }
+      if (e.ctrlKey && !e.altKey && !e.metaKey && (e.code === 'Backquote' || e.key === '`') && !presenting && !document.querySelector('dialog[open]')) {
+        e.preventDefault(); e.stopPropagation()
+        if (e.repeat) return
+        if (e.shiftKey) openTerminal(true)
+        else toggleTerminal()
+        return
+      }
       if (!isMod(e) || e.altKey || presenting) return
       const k = e.key.toLowerCase()
+      if ((k === '/' || k === '_') && (e.target as HTMLElement).closest?.('.xterm')) return // undo, in a shell
       if (k === '/') shortcuts?.show()
       else if (document.querySelector('dialog[open]')) return
       else if (k !== '.' && (e.target as HTMLElement).closest?.('.excalidraw')) return // the canvas has its own zoom
@@ -733,7 +771,7 @@
     onreveal={reveal} onview={openView} ontoday={openDaily} onfromtemplate={openTemplate} onexportfile={(p, kind) => exportAs(kind, p)} onsize={resize} {blockExternal} onblock={() => (blockExternal = !blockExternal)} onpalette={() => (palette = true)} onfolder={openFolder} ontheme={(t) => (theme = t)}
     {pins} onpin={togglePin} onmove={move} onrenamefolder={renameFolder} ontrashfolder={removeFolder} onduplicate={duplicate}
     {capture} {captureNote} oncapture={(c) => (capture = c)}
-    onexport={exportZip} onimportzip={importZip} onmemory={() => setMode('memory')} onconnect={() => connect?.showModal()} onbring={() => bringIn?.show()} onpane={toggleMode} />
+    onexport={exportZip} onimportzip={importZip} onmemory={() => setMode('memory')} onconnect={() => connect?.showModal()} onbring={() => bringIn?.show()} onpane={toggleMode} onterminal={toggleTerminal} />
 
   <main class="sheet">
     {#if error}<p class="bar error" role="alert"><span>{error}</span><button onclick={() => (error = '')}>Dismiss</button></p>{/if}
@@ -796,6 +834,10 @@
           onrestore={(id) => change(() => api.restore(current!, id))} ondelete={remove} />
       {/if}
     </div>
+    {#if shells && info}
+      <Terminals bind:this={terminals} shown={terminalShown} setup={shells} scale={textScale} root={info.root} files={cards.map((c) => c.path)}
+        onhide={hideTerminal} onfile={openAt} onerror={fail} />
+    {/if}
   </main>
 </div>
 

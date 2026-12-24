@@ -1,6 +1,6 @@
 // Every call into the Rust shell (docs/rust-port-contract.md). In a plain browser
 // during development the same calls go to the in-memory mock instead.
-import { invoke, convertFileSrc, isTauri } from '@tauri-apps/api/core'
+import { Channel, invoke, convertFileSrc, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
@@ -116,6 +116,22 @@ export const setFullscreen = (on: boolean) => call<null>('set_fullscreen', { on 
 export const presenter = (open: boolean, anyway = false) => call<boolean>('presenter', { open, anyway })
 /** "" if cancelled. */
 export const exportHtml = (name: string, html: string) => call<string>('export_html', { name, html })
+
+export type TerminalSetup = { shells: { name: string }[]; windows: number }
+export type TerminalOut = (o: ArrayBuffer | { exit: number }) => void
+/** Ends any terminal left from before; call once, before the first opens. */
+export const terminalSetup = () => call<TerminalSetup>('terminal_setup')
+export function terminalOpen(shell: string, cols: number, rows: number, cb: TerminalOut) {
+  const out = mock ? cb : new Channel<ArrayBuffer | { exit: number }>(cb)
+  return call<number>('terminal_open', { shell, cols, rows, out })
+}
+export const terminalWrite = (id: number, data: string) => call<null>('terminal_write', { id, data })
+/** Tells the shell side how much is on screen; it holds a program that is too far ahead. */
+export const terminalDrawn = (id: number, n: number) => call<null>('terminal_drawn', { id, n })
+export const terminalResize = (id: number, cols: number, rows: number) => call<null>('terminal_resize', { id, cols, rows })
+export const terminalClose = (id: number) => call<null>('terminal_close', { id })
+/** What runs in the terminals, besides the shells themselves. */
+export const terminalBusy = () => call<{ id: number; name: string }[]>('terminal_busy')
 
 /** URL of a vault file, served by the `vault` scheme. Slashes stay, so relative links inside HTML pages work. */
 export const vaultURL = (path: string): string =>
