@@ -36,9 +36,9 @@ A plain terminal tab is your own shell and doesn't ask: what you type there runs
 
 It opens only addresses on this computer, when you ask; an address printed in the terminal is only
 offered. The page is sealed: it can't reach Orbis, open windows or downloads, or keep cookies or
-storage. Its scripts do run, and it can still use the network. Your HTML pages and PDFs can't open such
-an address inside Orbis. Some development servers refuse a
-sealed page; **Open in the browser** is outside the seal.
+storage. Its scripts do run, and it can still use the network. HTML pages in your folder can't open such
+an address inside Orbis. A link in a PDF can ask for one, so the server gets a request, but the page is
+never shown. Some development servers refuse a sealed page; **Open in browser** is outside the seal.
 
 ## Ask Claude
 

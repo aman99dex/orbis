@@ -44,7 +44,14 @@ export default async ({ A, check, until, js, shot, click, btn, screen, sleep, ty
   }
   // A server of this check's own, which knows who asked it.
   const hits = []
-  const site = createServer((q, r) => { hits.push(q.url); r.setHeader('content-type', 'text/html'); r.end('<h1>site</h1>') }).listen(0, '127.0.0.1')
+  let asked = '' // how the PDF's request came
+  const site = createServer((q, r) => {
+    hits.push(q.url)
+    if (q.url === '/from-pdf') asked = ['sec-fetch-dest', 'sec-fetch-mode', 'sec-fetch-site', 'sec-fetch-user', 'referer', 'user-agent'].map((h) => `${h}=${q.headers[h]}`).join(' ')
+    r.setHeader('content-type', 'text/html')
+    // A page that was really shown says where it is.
+    r.end(`<h1>site</h1><script>fetch('/ran?at=' + location.pathname + '&origin=' + origin + '&top=' + (self === top) + '&tauri=' + typeof window.__TAURI_INTERNALS__)</script>`)
+  }).listen(0, '127.0.0.1')
   await new Promise((r) => site.once('listening', r))
   const there = `127.0.0.1:${site.address().port}`
   try {
@@ -145,22 +152,20 @@ export default async ({ A, check, until, js, shot, click, btn, screen, sleep, ty
       check(`a vault page can't take its frame to a local server, external loads ${on ? 'blocked' : 'allowed'}`, ran && !hits.includes(`/${name}`), hits.join())
     }
 
-    // A PDF's frame has no sandbox. First that its link can be clicked at all, then where it can't go.
-    // The viewer keeps the keyboard after a click, so the window is clicked before Ctrl+K again.
-    const press = async () => { await sleep(3000); await click(`document.querySelector('.stage iframe')`); await sleep(1000) }
-    const leave = () => click(`document.querySelector('.crumb')`)
-    writeFileSync(join(web, 'zzlanded.html'), page('zzlanded', `<script>top.postMessage({ hostile: 'landed', value: 1 }, '*')</script>`))
-    await js(`window.__said = []`)
-    await open('zzcontrol.pdf', pdf('http://vault.localhost/web/zzlanded.html'))
-    await press()
-    const clickable = await until(() => js(`return window.__said.includes('landed: 1')`), 5000)
-    await leave()
+    // A PDF's frame has no sandbox. WebView2 takes its link for a window of its own, which is
+    // refused: the server is asked for a document (which also proves the click landed), but none is
+    // ever put in a frame or shown.
     await open('zzlink.pdf', pdf(`http://${there}/from-pdf`))
-    await press()
     await sleep(3000)
+    await click(`document.querySelector('.stage iframe')`)
+    await sleep(4000)
     await shot('pdf-link')
-    check(clickable ? 'a PDF\'s link can\'t take its frame to a local server' : 'a PDF\'s link reached no local server (NOT PROVEN: the control link could not be clicked)', !hits.includes('/from-pdf'), hits.join())
-    await leave()
+    const came = `${hits.join()} ${asked.split(' user-agent')[0]}`
+    check('a PDF\'s link is followed by a click', hits.includes('/from-pdf'), came)
+    check('but never shows a local server in the window', !hits.some((h) => h.startsWith('/ran?at=/from-pdf')) && !asked.includes('dest=iframe'), came)
+    check('and the PDF and the app stay', await js(`return !!document.querySelector('.crumb') && !!document.querySelector('.stage iframe')?.src.endsWith('/zzlink.pdf')`))
+    // The viewer keeps the keyboard after a click: the window is clicked before the next part's Ctrl+K.
+    await click(`document.querySelector('.crumb')`)
   } finally {
     site.closeAllConnections()
     site.close()
