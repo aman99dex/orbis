@@ -17,7 +17,10 @@
 
   async function find(text: string) {
     const r = (await api.search(text)) ?? []
-    if (text === q.trim()) { hits = r; found = text; at = 0 }
+    if (text !== q.trim()) return
+    hits = r; found = text
+    const exact = cmds.findIndex((c) => c.label.toLowerCase() === text.toLowerCase())
+    at = exact < 0 ? 0 : r.length + exact // a command's whole name means the command, whatever notes say the same
   }
   $effect(() => {
     const text = q.trim()
