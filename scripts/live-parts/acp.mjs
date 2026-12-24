@@ -38,13 +38,13 @@ const model = createServer((req, res) => {
   })
 })
 
-/** Every process under this one, as [pid, when it started, name]. */
+/** Every process under this one. Windows reuses numbers, so one older than its parent isn't its child. */
 function under(pid) {
   const all = JSON.parse(execFileSync('powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,@{n="At";e={$_.CreationDate.Ticks}} | ConvertTo-Json -Compress'], { maxBuffer: 1 << 26 }).toString())
   const found = []
-  for (let next = [pid]; next.length;) {
-    const kids = all.filter((p) => next.includes(p.ParentProcessId) && !found.some((f) => f.ProcessId === p.ProcessId))
-    found.push(...kids); next = kids.map((p) => p.ProcessId)
+  for (let next = all.filter((p) => p.ProcessId === pid); next.length;) {
+    const kids = all.filter((p) => next.some((n) => n.ProcessId === p.ParentProcessId && n.At <= p.At) && !found.includes(p))
+    found.push(...kids); next = kids
   }
   return { found, all }
 }
