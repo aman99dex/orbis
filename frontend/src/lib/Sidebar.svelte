@@ -7,7 +7,7 @@
   import { fileManager, modKey } from './platform'
   import { templates } from './notes'
 
-  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onnewfile, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, pins, onpin, onmove, onrenamefolder, ontrashfolder, onduplicate, ontheme, ontoday, onfromtemplate, onexportfile, onsize, onexport, onimportzip, onmemory, onconnect, onbring, onpane, onterminal }: {
+  let { cards, folders, changed, current, info, theme, memory, onopen, onnew, onnewfolder, onnewfile, onimport, onrename, ontrash, onreveal, onview, blockExternal, onblock, capture, captureNote, oncapture, onpalette, onfolder, pins, onpin, onbeside, onmove, onrenamefolder, ontrashfolder, onduplicate, ontheme, ontoday, onfromtemplate, onexportfile, onsize, onexport, onimportzip, onmemory, onconnect, onbring, onpane, onterminal }: {
     cards: Card[]; folders: string[]; changed: Set<string>; current: string | null
     info: FolderInfo | null; theme: string; memory: boolean
     onopen: (path: string, newTab?: boolean) => void
@@ -26,6 +26,7 @@
     capture: string; captureNote: string; oncapture: (shortcut: string) => void
     onpalette: () => void
     pins: string[]; onpin: (path: string) => void
+    onbeside: (path: string) => void
     onmove: (path: string, folder: string, isFolder: boolean) => void
     onrenamefolder: (path: string, name: string) => void
     ontrashfolder: (path: string) => void
@@ -189,7 +190,7 @@
     if (r.key === 'pins' || r.key === 'new') return
     sel = r.key
     target = r
-    at = { x: Math.min(x, innerWidth - 232), y: Math.max(8, Math.min(y, innerHeight - (r.folder ? 325 : r.card?.type === 'note' ? 445 : 335))) }
+    at = { x: Math.min(x, innerWidth - 232), y: Math.max(8, Math.min(y, innerHeight - (r.folder ? 325 : r.card?.type === 'note' ? 481 : 371))) }
     tree?.focus()
     open = 'row'
   }
@@ -426,6 +427,7 @@
     {@const t = target}
     <div class="menu float" role="menu" aria-label="Actions for {t.name}" style="left:{at.x}px; top:{at.y}px" use:menu={close}>
       <button role="menuitem" onclick={pick(() => startRename(t))}><Icon name="edit" />Rename</button>
+      {#if !t.folder}<button role="menuitem" onclick={pick(() => onbeside(t.path))}><Icon name="split" />Open to the side</button>{/if}
       {#if !t.folder}<button role="menuitem" onclick={pick(() => pin(t))}><Icon name="tag" />{pins.includes(t.path) ? 'Unpin' : 'Pin'}</button>{/if}
       <button role="menuitem" onclick={pick(() => { tree?.focus(); open = 'move' })}><Icon name="folder" />Move to…</button>
       {#if !t.folder && !['pdf', 'image'].includes(t.card?.type ?? '')}<button role="menuitem" onclick={pick(() => onduplicate(t.path))}><Icon name="file" />Duplicate</button>{/if}

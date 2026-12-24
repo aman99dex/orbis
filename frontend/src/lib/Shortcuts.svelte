@@ -13,7 +13,7 @@
       [`${m} K`, 'Search files and commands'], [`${m} N`, 'New note'], [`${m} Shift F`, 'Find and replace in all notes'], [`${m} E`, 'Edit or read'], [`${m} W`, 'Close the tab'],
       [os === 'mac' ? '⌘ [  /  ⌘ ]' : 'Alt ←  /  Alt →', 'Back or forward (also the mouse’s side buttons)'],
       ['Ctrl Tab', 'Next tab (with Shift: previous)'], [`${m} D`, 'Today’s note (outside the editor)'], [`${m} G`, 'Connections (outside the editor)'],
-      ['F5', 'Present'], [`${m} .`, 'Focus mode'], ['Ctrl `', 'Show or hide the terminal'], ['Ctrl Shift `', 'New terminal'], [`${m} =  /  ${m} -`, 'Larger or smaller note text'], [`${m} 0`, 'Normal text size'], [`${m} /`, 'This list'],
+      ['F5', 'Present'], ['F6', 'Go to the other side'], [`${m} .`, 'Focus mode'], ['Ctrl `', 'Show or hide the terminal'], ['Ctrl Shift `', 'New terminal'], [`${m} =  /  ${m} -`, 'Larger or smaller note text'], [`${m} 0`, 'Normal text size'], [`${m} /`, 'This list'],
       ...(capture === 'off' ? [] : [[capture.replace('CommandOrControl', m).replace(/\+/g, ' '), 'Quick capture, from any app'] as [string, string]]),
     ]],
     ['Writing', [

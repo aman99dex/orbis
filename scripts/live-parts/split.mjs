@@ -2,7 +2,7 @@
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-export default async ({ A, sleep, check, until, js, shot, mouse, click, btn, type, key, jump, crumb, disk, says, line, agent }) => {
+export default async ({ A, sleep, check, until, js, shot, mouse, click, btn, type, key, jump, crumb, disk, screen, says, line, agent }) => {
   const side = (p) => `[...document.querySelectorAll('.doc')].find((d) => d.querySelector('.crumb')?.dataset.path === ${JSON.stringify(p)})`
   const shown = (n) => until(() => js(`return document.querySelectorAll('.doc').length === ${n}`))
   const end = async (p) => { await click(`${side(p)}.querySelector('.cm-line:last-child')`); await key('End', 'End', 2, 35) }
@@ -38,11 +38,20 @@ export default async ({ A, sleep, check, until, js, shot, mouse, click, btn, typ
 
   await key('`', 'Backquote', 2, 192); await says('My Vault', 30000)
   await click(`document.querySelector('.terminal .screen:not(.off)')`)
-  await line('$orbis = "sur" + "vived"; 1..400 | % { sleep -m 50 }; echo $orbis > moved.md; echo "all $orbis"')
+  // The program itself (the file it writes at its end) and what is drawn of it are told apart.
+  const wrote = (f) => until(() => existsSync(join(A, f)), 40000)
+  await line('echo ("go" + "ing"); 1..100 | % { sleep -m 50 }; echo x > moved.md; echo ("all " + "survived")'); await says('going')
   await click(`document.querySelector('[aria-label="Move the terminal to the side"]')`)
   check('the terminal moves beside the file', await until(() => js(`return document.querySelector('.terminal').getBoundingClientRect().left >= document.querySelector('.body').getBoundingClientRect().right`)))
   await sleep(500); await shot('split-terminal')
   await click(`document.querySelector('[aria-label="Move the terminal to the bottom"]')`)
-  check('what was running goes on through both moves', await says('all survived', 40000) && existsSync(join(A, 'moved.md')))
+  check('what was running goes on through both moves', !existsSync(join(A, 'moved.md')) && await wrote('moved.md'), await screen())
+  check('and all it prints is drawn', await says('all survived'), await screen())
+  // Typed right before the move: the shell is still reading it when its size changes.
+  await line('echo x > typed.md; echo ("typed " + "whole")')
+  await click(`document.querySelector('[aria-label="Move the terminal to the side"]')`); await sleep(500)
+  await click(`document.querySelector('[aria-label="Move the terminal to the bottom"]')`)
+  check('a command typed right before a move still runs', await wrote('typed.md'), await screen()); await shot('split-typed')
+  check('and what it prints is drawn', await says('typed whole'), await screen())
   await key('`', 'Backquote', 2, 192) // hidden again
 }

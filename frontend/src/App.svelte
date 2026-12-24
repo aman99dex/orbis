@@ -211,12 +211,13 @@
   const shown = (s: Side) => sides.some((x) => x.id === s.id)
 
   // Every way out of an editor goes through here, so typed text is on disk first.
-  // A second try is what "again" means, not the second event of one press.
-  const warned = new Map<string, number>()
+  // "Again" is a new press, not the second event of one press nor the second half of a double click.
+  const warned = new Map<string, { press: number; at: number }>()
+  let press = 0
   function again(what: string) {
-    const at = warned.get(what)
-    if (at === undefined) warned.set(what, Date.now())
-    return at !== undefined && Date.now() - at > 1000
+    const first = warned.get(what)
+    if (!first) warned.set(what, { press, at: Date.now() })
+    return !!first && press !== first.press && Date.now() - first.at > 400
   }
   $effect(() => { void current; warned.clear() }) // it was left
   async function leave(s: Side = now) {
@@ -317,8 +318,9 @@
   }
   async function closeSide(s: Side = now) {
     if (!(await leave(s))) return false
-    const left = s.path
+    const left = s.path, was = two
     drop(s)
+    if (was) await focusPage() // what had the keyboard is gone
     nameNew(left)
     return true
   }
@@ -576,6 +578,7 @@
   // What is dropped goes to the side it was dropped on.
   const sideAt = (el: Element | null | undefined) => { const id = el?.closest<HTMLElement>('[data-side]')?.dataset.side; return sides.find((s) => String(s.id) === id) }
   async function dropped(paths: string[], x: number, y: number) {
+    press++
     const s = sideAt(document.elementFromPoint(x, y))
     if (!s || (await focusSide(s))) await importDropped(paths)
   }
@@ -830,8 +833,9 @@
     ...(memoryMode ? [{ label: 'Memory', icon: 'file' as const, run: () => setMode('memory') }] : []),
   ])
 
-  async function otherSide() {
-    if (!other || !(await focusSide(other))) return
+  async function otherSide() { if (other && (await focusSide(other))) await focusPage() }
+  /** Gives the keyboard to the active side. */
+  async function focusPage() {
     await tick()
     const it = document.querySelector<HTMLElement>('.doc.on')
     ;(it?.querySelector<HTMLElement>('.cm-content') ?? it?.querySelector<HTMLElement>('.stage'))?.focus({ preventScroll: true })
@@ -925,6 +929,10 @@
       else if (e.key === 'Escape' && tight && over) { e.preventDefault(); togglePanel() }
     }
     window.addEventListener('keydown', keys)
+    // A click without a pointer comes from a screen reader or the like.
+    const pressed = (e: Event) => { if (e.type === 'keydown' ? !(e as KeyboardEvent).repeat : e.type === 'pointerdown' || !(e as MouseEvent).detail) press++ }
+    const presses = ['pointerdown', 'keydown', 'click']
+    for (const t of presses) window.addEventListener(t, pressed, true)
     const resized = () => (narrow = small.matches)
     // A click in a web page goes to its frame, so all that is seen of it here is where the keyboard went.
     // From one page straight into another not even that is told, so it is watched while a page has the keyboard.
@@ -933,7 +941,7 @@
       clearTimeout(watch)
       const at = document.activeElement
       if (at?.tagName !== 'IFRAME') { frame = null; return }
-      if (at !== frame) { frame = at; const s = sideAt(at); if (s) focusSide(s) }
+      if (at !== frame) { press++; frame = at; const s = sideAt(at); if (s) focusSide(s) }
       if (two) watch = window.setTimeout(intoFrame, 200)
     }
     window.addEventListener('blur', intoFrame)
@@ -986,7 +994,7 @@
       if (failed.length) error = `Couldn't update the links in ${failed.join(', ')}`
     }
     window.addEventListener('orbis:links', links)
-    return () => { small.removeEventListener('change', resized); window.removeEventListener('blur', intoFrame); clearTimeout(watch); off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('keydown', early, true); window.removeEventListener('mousedown', side, true); window.removeEventListener('mouseup', side, true); window.removeEventListener('orbis:links', links) }
+    return () => { for (const t of presses) window.removeEventListener(t, pressed, true); small.removeEventListener('change', resized); window.removeEventListener('blur', intoFrame); clearTimeout(watch); off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('keydown', early, true); window.removeEventListener('mousedown', side, true); window.removeEventListener('mouseup', side, true); window.removeEventListener('orbis:links', links) }
   })
 
   const crumb = (d: api.Doc) => [...d.card.path.split('/').slice(0, -1), d.card.title].join(' / ')
@@ -1000,7 +1008,7 @@
   <Sidebar bind:this={sidebar} {cards} {folders} {changed} {current} {info} {theme} memory={!!memoryMode}
     onopen={openFile} onnew={create} onnewfolder={createFolder} onnewfile={createFile} onimport={importFiles} onrename={rename} ontrash={remove}
     onreveal={reveal} onview={openView} ontoday={openDaily} onfromtemplate={openTemplate} onexportfile={(p, kind) => exportAs(kind, p)} onsize={resize} {blockExternal} onblock={() => (blockExternal = !blockExternal)} onpalette={() => (palette = true)} onfolder={openFolder} ontheme={(t) => (theme = t)}
-    {pins} onpin={togglePin} onmove={move} onrenamefolder={renameFolder} ontrashfolder={removeFolder} onduplicate={duplicate}
+    {pins} onpin={togglePin} onbeside={toSide} onmove={move} onrenamefolder={renameFolder} ontrashfolder={removeFolder} onduplicate={duplicate}
     {capture} {captureNote} oncapture={(c) => (capture = c)}
     onexport={exportZip} onimportzip={importZip} onmemory={() => setMode('memory')} onconnect={() => connect?.showModal()} onbring={() => bringIn?.show()} onpane={toggleMode} onterminal={toggleTerminal} />
 
@@ -1014,7 +1022,7 @@
         style:flex={terminalBeside ? `${share} 1 0` : undefined}>
         {#snippet page(s: Side, d: api.Doc | null, me: boolean, left: boolean)}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class={['doc', { on: me, two }]} role={two ? 'group' : undefined} aria-label={two ? `${left ? 'Left' : 'Right'} side${me ? ', active' : ''}` : undefined} data-side={s.id}
+          <div class={['doc', { on: me, two }]} role={two ? 'group' : undefined} aria-label={two ? `${left ? 'Left' : 'Right'} side: ${reading(s.mode) ? (d?.card.title ?? 'Home') : PANES[s.mode as keyof typeof PANES]}${me ? ', active' : ''}` : undefined} data-side={s.id}
             style:order={two && !left ? 2 : 0} style:flex={two ? `${left ? share : 1 - share} 1 0` : undefined}
             onpointerdowncapture={() => focusSide(s)} onfocusin={() => focusSide(s)}>
             {#if two || s.path || !reading(s.mode)}
@@ -1042,7 +1050,7 @@
             {/if}
 
             <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-            <div class="stage" tabindex={two ? -1 : undefined}>
+            <div class="stage" tabindex="-1">
               {#if s.mode === 'find'}
                 <Find {cards} onopen={(p, line) => from(s, () => openAt(p, line))} />
               {:else if s.mode === 'tags'}

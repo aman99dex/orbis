@@ -1,6 +1,7 @@
 // Two files, or a file and the terminal, side by side.
-export default async ({ send, check, js, until, size, click, key, type, shot, posOf, at, byText, menuItem, disk, agentWrites, row, openItem, load, wheel }) => {
+export default async ({ send, check, js, until, size, click, key, type, shot: snap, posOf, at, byText, menuItem, disk, agentWrites, row, openItem, load, wheel }) => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const shot = (name) => snap(`split-${name}`)
   const move = (type, x, y, o = {}) => send('Input.dispatchMouseEvent', { type, x, y, ...o })
   const drag = async ([x0, y0], [x1, y1], drop = true) => {
     await move('mouseMoved', x0, y0); await move('mousePressed', x0, y0, { button: 'left', clickCount: 1 })
@@ -45,7 +46,7 @@ export default async ({ send, check, js, until, size, click, key, type, shot, po
   check('and nothing moved', await are(`${B}*`), await sides())
   await drag(await tab('Alpha'), await right())
   check('dropping a tab on the right opens it there, active', await are(`${B} | ${A}*`), await sides())
-  check('the active side is marked, by more than colour', await js(`return ${side(A)}.getAttribute('aria-label') === 'Right side, active' && ${side(B)}.getAttribute('aria-label') === 'Left side'`))
+  check('the active side is marked, by more than colour', await js(`return ${side(A)}.getAttribute('aria-label') === 'Right side: Alpha, active' && ${side(B)}.getAttribute('aria-label') === 'Left side: Beta'`))
   await shot('files')
 
   // Both scroll, each alone.
@@ -142,6 +143,17 @@ export default async ({ send, check, js, until, size, click, key, type, shot, po
   check('Open to the side keeps the file and brings back the one before', await are(`${C} | ${A}*`), await sides())
   await click(await tab('Alpha'), 'right'); await click(await menuItem('Close'))
   check('closing its tab closes the side', await are(`${C}*`) && await js(`return ![...document.querySelectorAll('.strip [role=tab]')].some((t) => t.textContent.trim() === 'Alpha')`), await sides())
+  const fromList = async (name) => {
+    await js(`const r = ${row(name)}; r.scrollIntoView({ block: 'nearest' })`)
+    await click(await posOf(`[...document.querySelectorAll('.tree .row')].find((r) => r.querySelector('.name')?.textContent === '${name}')`), 'right'); await click(await menuItem('Open to the side'))
+  }
+  const onPage = () => js(`return !!document.activeElement?.closest('.doc.on .stage')`)
+  await fromList('Alpha')
+  check('the file list’s menu opens to the side', await are(`${C} | ${A}*`), await sides())
+  await click(await at('[aria-label="Close the right side"]'))
+  check('closing a side gives the other the keyboard', await are(`${C}*`) && await onPage(), await js(`return document.activeElement?.outerHTML.slice(0, 80)`))
+  await fromList('Alpha'); await are(`${C} | ${A}*`); await key('w', 2)
+  check('so does Ctrl+W', await are(`${C}*`) && await onPage(), await js(`return document.activeElement?.outerHTML.slice(0, 80)`))
   await inTab('Alpha'); await click(await tab('Gamma'), 'right'); await click(await menuItem('Open to the side'))
   check('so does the tab’s own menu', await are(`${A} | ${C}*`), await sides())
   await drag(await tab('Gamma'), await leftHalf())
@@ -171,8 +183,9 @@ export default async ({ send, check, js, until, size, click, key, type, shot, po
   await click(await posOf(`${side('pages/architecture.html')}.querySelector('iframe')`))
   check('a click in a web page makes its side the active one', await are('pages/architecture.html* | notes/long-handbook.md'), await sides())
 
-  // Panes, focus mode and slides.
-  await key('g', 2); await sleep(500)
+  // Panes, focus mode and slides. Keys go to the web page while it has the keyboard, so the side's bar is clicked first.
+  await click(await posOf(`${side('pages/architecture.html')}.querySelector('.crumb')`))
+  await key('g', 2); await until(`document.querySelector('.graph')`)
   check('Connections opens in the active side only', await js(`return document.querySelectorAll('.graph').length === 1 && !!document.querySelector('.doc.on .graph') && !!document.querySelector('.doc:not(.on) .prose')`))
   await key('g', 2)
   for (const pane of ['Find', 'Tags', 'Tasks']) {
@@ -191,12 +204,13 @@ export default async ({ send, check, js, until, size, click, key, type, shot, po
   await size(720, 480)
   for (const theme of ['light', 'dark']) { await js(`document.documentElement.dataset.theme = '${theme}'`); await sleep(300); await shot(`small-${theme}`) }
   check('720x480: both sides fit, with their buttons', await js(`return document.documentElement.scrollWidth <= 720 && ${sidesNow}.every((d) => { const r = d.getBoundingClientRect(); return r.width >= 218 && r.right <= 721 && [...d.querySelectorAll('.tools button')].every((b) => { const q = b.getBoundingClientRect(); return !q.width || (q.left >= r.left && q.right <= r.right + 1) }) })`))
-  await size(1320, 840); await shot('dark')
+  await size(1320, 840); await shot('dark'); await js(`document.documentElement.dataset.theme = 'light'`); await sleep(300); await shot('light'); await js(`document.documentElement.dataset.theme = 'dark'`)
 
   // A width remembered from a wide window, in a narrow one.
   await js(`const k = Object.keys(localStorage).find((k) => k.startsWith('orbis-tabs:')), v = JSON.parse(localStorage[k]); addEventListener('pagehide', () => { v.share = 0.06; localStorage[k] = JSON.stringify(v) }); return 1`)
   await load(); await sleep(500)
   check('a remembered width that is too small is not', (await width()) >= 218, `${await width()}`)
+  await drag(await at('.between'), await posOf(`document.querySelector('.area')`))
 
   // A link to a heading in the note on the other side.
   await agentWrites('notes/linker.md', '# Linker\n\n[down](long-handbook.md#section-30) and [[long-handbook#Section 5|up]]\n'); await sleep(300)
@@ -252,9 +266,10 @@ export default async ({ send, check, js, until, size, click, key, type, shot, po
   check('720x480: a file and a terminal fit', await js(`return document.documentElement.scrollWidth <= 720 && document.querySelector('.terminal').getBoundingClientRect().right <= 721 && [...document.querySelectorAll('.terminal header button')].every((b) => b.getBoundingClientRect().right <= 721)`))
   await size(1320, 840)
   await click(await at('.terminal .screen:not(.off)')); await line('serve')
-  await command('terminal to the bottom')
+  await click(await at('[aria-label="Move the terminal to the bottom"]')); await sleep(300)
   check('it goes back to the bottom, still running', await says('serving') && await js(`return window.__node === document.querySelector('.terminal .xterm') && Math.abs(document.querySelector('.terminal').offsetWidth - document.querySelector('.area').offsetWidth) < 2`))
-  await command('terminal to the side')
+  await click(await at('.doc.on .crumb')); await command('terminal to the side') // Ctrl+K is the shell's while it has the keyboard
+  check('the palette moves it too', await beside() && await says('serving'))
   await click(await byText('.strip [role=tab]', 'Collections architecture'))
   await drag(await tab('Long handbook'), await leftHalf())
   check('a second file sends the terminal under the page', await are('notes/long-handbook.md* | pages/architecture.html') && await js(`return document.querySelector('.terminal').offsetWidth === document.querySelector('.area').offsetWidth`) && await says('serving'), await sides())
