@@ -10,9 +10,14 @@
 //!
 //! Nothing here forces, discards, fetches or pushes. Where git refuses, its own words are shown.
 
-use std::io::Write;
+use std::collections::HashSet;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use orbis_vault::META_DIR;
@@ -44,6 +49,9 @@ pub struct Repo {
     files: Vec<File>,
     /// Changed files left out: over the limit, or named in a way that isn't text.
     more: usize,
+    /// Git's own folder for this repository.
+    #[serde(skip)]
+    dir: PathBuf,
 }
 
 #[derive(Debug, Serialize)]
@@ -56,9 +64,14 @@ pub struct File {
     staged: &'static str, // no, yes, part
     /// Why it can't be committed from here.
     why: Option<&'static str>,
+    /// What changed besides the text: whether it may be run as a program, or is a link.
+    mode: Option<&'static str>,
     /// Git doesn't know the file at all yet.
     #[serde(skip)]
     untracked: bool,
+    /// Whether it may be run was changed in what is staged.
+    #[serde(skip)]
+    bit: bool,
 }
 
 /// One side of a comparison.
@@ -95,13 +108,113 @@ fn git(folder: &Path, args: &[&str]) -> Result<Command> {
     Ok(cmd)
 }
 
-fn run(mut cmd: Command, input: &str) -> Result<Output> {
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().context("git didn't start")?;
-    if let Some(mut to) = child.stdin.take() {
-        let _ = to.write_all(input.as_bytes()); // git may have ended already; its answer says why
+/// Everything a git has started (hooks, filters, a signer), to end it all at once.
+#[cfg(windows)]
+struct Tree(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Tree {
+    /// A job, because following parents misses what a hook starts: the shell in between is gone by then.
+    fn of(child: &Child) -> Self {
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        // SAFETY: plain calls; the handle of a child we hold is open. If they fail, `end` ends git alone.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            AssignProcessToJobObject(job, std::os::windows::io::AsRawHandle::as_raw_handle(child));
+            Self(job)
+        }
     }
-    Ok(child.wait_with_output()?)
+    fn end(&self, child: &mut Child) {
+        // SAFETY: our own handle, open until drop.
+        unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
+        let _ = child.kill();
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Tree {
+    fn drop(&mut self) {
+        // SAFETY: closed once. What is still in the job goes on.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+#[cfg(unix)]
+struct Tree;
+
+#[cfg(unix)]
+impl Tree {
+    fn of(_: &Child) -> Self {
+        Self
+    }
+    fn end(&self, child: &mut Child) {
+        // SAFETY: signals to the group `until` made, whose leader isn't waited for yet.
+        let tell = |child: &Child, signal| unsafe { libc::killpg(child.id() as i32, signal) };
+        tell(child, libc::SIGTERM); // git takes its lock files away on this one
+        for _ in 0..100 {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        tell(child, libc::SIGKILL);
+    }
+}
+
+/// Reads a pipe in the background: what came so far, and a word at each piece.
+fn drain(from: Option<impl Read + Send + 'static>) -> (Arc<Mutex<Vec<u8>>>, Receiver<()>) {
+    let all = Arc::new(Mutex::new(Vec::new()));
+    let (tx, rx) = channel();
+    let to = all.clone();
+    std::thread::spawn(move || {
+        let Some(mut from) = from else { return };
+        let mut buf = vec![0; 64 << 10];
+        while let Ok(n @ 1..) = from.read(&mut buf) {
+            to.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&buf[..n]);
+            let _ = tx.send(());
+        }
+    });
+    (all, rx)
+}
+
+fn run(cmd: Command, input: &str) -> Result<Output> {
+    until(cmd, input, &AtomicBool::new(false))
+}
+
+/// Runs git to its end, or until `stop` is set, which ends all it has started.
+fn until(mut cmd: Command, input: &str, stop: &AtomicBool) -> Result<Output> {
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd.spawn().context("git didn't start")?;
+    let tree = Tree::of(&child);
+    let (to, input) = (child.stdin.take(), input.to_string());
+    std::thread::spawn(move || {
+        if let Some(mut to) = to {
+            let _ = to.write_all(input.as_bytes()); // git may have ended already; its answer says why
+        }
+    });
+    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let mut nap = 1;
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        if stop.load(Relaxed) {
+            tree.end(&mut child);
+            break child.wait()?;
+        }
+        std::thread::sleep(Duration::from_millis(nap));
+        nap = (nap * 2).min(20);
+    };
+    // The last of the output is still on its way. A hook can leave something running that holds
+    // the pipes open for as long as it likes, though, so only while more keeps coming.
+    let ended = Instant::now();
+    let all = |(all, more): (Arc<Mutex<Vec<u8>>>, Receiver<()>)| {
+        while more.recv_timeout(Duration::from_millis(500)).is_ok() && ended.elapsed() < Duration::from_secs(5) {}
+        std::mem::take(&mut *all.lock().unwrap_or_else(|e| e.into_inner()))
+    };
+    Ok(Output { status, stdout: all(out), stderr: all(err) })
 }
 
 /// For what only looks: writes nothing, runs no hook, downloads nothing.
@@ -147,16 +260,23 @@ fn state(folder: &Path) -> Result<Repo> {
     let out = String::from_utf8_lossy(&out.stdout).into_owned();
     let mut lines = out.lines();
     let prefix = lines.next().unwrap_or_default();
-    let dir = PathBuf::from(lines.next().unwrap_or_default());
+    r.dir = PathBuf::from(lines.next().unwrap_or_default());
     r.part = !prefix.is_empty();
     r.busy = [
         ("rebase-merge", "rebase"), ("rebase-apply", "rebase"), ("MERGE_HEAD", "merge"),
         ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"),
-    ].iter().find(|(f, _)| dir.join(f).exists()).map(|(_, what)| *what);
+    ].iter().find(|(f, _)| r.dir.join(f).exists()).map(|(_, what)| *what);
 
     // Submodules are repositories of their own, with settings of their own: git isn't let into them.
     let out = read(folder, &["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=dirty", "--", "."])?;
     parse(&done(out, "Git couldn't list the changes.")?.stdout, prefix, folder, &mut r);
+
+    // Where files have no such mark (Windows), it is only in what is staged, and a commit by name leaves it out.
+    if r.files.iter().any(|f| f.bit) && read(folder, &["config", "--type=bool", "core.filemode"])?.stdout.starts_with(b"false") {
+        for f in r.files.iter_mut().filter(|f| f.bit && f.why.is_none()) {
+            f.why = Some("Whether it may be run as a program was changed in Git only. Commit that in a terminal");
+        }
+    }
 
     let out = read(folder, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:lstrip=2)", "refs/heads"])?;
     r.branches = String::from_utf8_lossy(&done(out, "Git couldn't list the branches.")?.stdout).lines().map(Into::into).collect();
@@ -167,6 +287,7 @@ fn state(folder: &Path) -> Result<Repo> {
 /// `prefix` is the open folder's place in it ("" or "sub/").
 fn parse(raw: &[u8], prefix: &str, folder: &Path, r: &mut Repo) {
     let here = |raw: &[u8]| std::str::from_utf8(raw).ok()?.strip_prefix(prefix).map(str::to_string);
+    let mut taken = HashSet::new(); // out of git, by what is staged
     let mut parts = raw.split(|b| *b == 0).filter(|p| !p.is_empty());
     while let Some(line) = parts.next() {
         if let Some(head) = line.strip_prefix(b"# ") {
@@ -200,13 +321,12 @@ fn parse(raw: &[u8], prefix: &str, folder: &Path, r: &mut Repo) {
             continue;
         }
         // Taken out of git but still on disk is reported twice: as removed, then as untracked.
-        if xy == b"??" && r.files.iter().any(|f| f.path == path) {
+        if xy == b"??" && taken.contains(&path) {
             continue;
         }
         let &[x, y] = xy else { continue };
         let copied = from.is_some() && line.split(|b| *b == b' ').nth(8).is_some_and(|score| score.starts_with(b"C"));
         let from = from.filter(|_| !copied).and_then(here);
-        let there = folder.join(&path).symlink_metadata().is_ok();
         let kind = match (x, y) {
             _ if from.is_some() => "renamed",
             _ if line[0] == b'u' => "changed",
@@ -215,11 +335,40 @@ fn parse(raw: &[u8], prefix: &str, folder: &Path, r: &mut Repo) {
             (b'D', _) | (_, b'D') => "removed",
             _ => "changed",
         };
+        if x == b'D' {
+            taken.insert(path.clone());
+        }
+        let real = |p: &str| std::fs::canonicalize(folder.join(p)).ok();
+        let recased = from.as_ref().is_some_and(|f| f.to_lowercase() == path.to_lowercase() && real(f).is_some() && real(f) == real(&path));
+        // In the last commit, staged, on disk. The last two are the same where files have no such marks.
+        let modes: Vec<&[u8]> = line.split(|b| *b == b' ').skip(3).take(3).collect();
+        let (exec, link) = (b"100755".as_slice(), b"120000".as_slice());
+        let (mode, bit) = match (line[0], modes.as_slice()) {
+            (b'1' | b'2', &[was, staged, now]) => {
+                let mode = if was == now || was == b"000000" || now == b"000000" {
+                    None
+                } else if now == link {
+                    Some("It became a link")
+                } else if was == link {
+                    Some("It was a link and is a file now")
+                } else if now == exec {
+                    Some("It may be run as a program now")
+                } else if was == exec {
+                    Some("It may no longer be run as a program")
+                } else {
+                    None
+                };
+                (mode, staged == exec && was != exec || was == exec && staged == b"100644")
+            }
+            _ => (None, false),
+        };
         let why = if line[0] == b'u' {
             Some("It has a conflict to settle first")
         } else if sub.starts_with(b"S") || path.ends_with('/') {
             Some("It is a repository of its own")
-        } else if x == b'D' && there {
+        } else if recased {
+            Some("Only the case of its name changed. Commit that in a terminal")
+        } else if x == b'D' && folder.join(&path).symlink_metadata().is_ok() {
             // Committing it by name would put the file back into git.
             Some("It was taken out of Git and kept on disk. Commit that in a terminal")
         } else if x == b'A' && y == b'D' {
@@ -232,7 +381,7 @@ fn parse(raw: &[u8], prefix: &str, folder: &Path, r: &mut Repo) {
             (_, b'.') => "yes",
             _ => "part",
         };
-        r.files.push(File { path, from, kind, staged, why, untracked: x == b'?' });
+        r.files.push(File { path, from, kind, staged, why, mode, untracked: x == b'?', bit });
     }
     r.files.sort_by(|a, b| a.path.cmp(&b.path));
 }
@@ -278,7 +427,7 @@ fn compare(folder: &Path, path: &str, from: Option<&str>) -> Result<Both> {
     } else if read(folder, &["rev-parse", "--verify", "--quiet", "HEAD"])?.status.success() {
         bail!("Git couldn't read the old version.\n{}", said(&out));
     } // else there is no commit yet
-    let new = match abs.symlink_metadata() {
+    let mut new = match abs.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => none(),
         Err(e) => return Err(e).with_context(|| format!("open {path}")),
         // Git keeps where a link points, not what is there.
@@ -287,6 +436,13 @@ fn compare(folder: &Path, path: &str, from: Option<&str>) -> Result<Both> {
         Ok(m) if m.len() > MAX_TEXT => big(m.len()),
         Ok(_) => side(std::fs::read(&abs).with_context(|| format!("open {path}"))?),
     };
+    // Where git changes line ends itself on the way in (core.autocrlf, .gitattributes), they are no change.
+    if old.kind == "text" && new.kind == "text" && new.text.contains("\r\n") && !old.text.contains("\r\n") {
+        let as_git = read(folder, &["hash-object", "--", path])?.stdout;
+        if as_git != read(folder, &["hash-object", "--no-filters", "--", path])?.stdout {
+            new.text = new.text.replace("\r\n", "\n");
+        }
+    }
     Ok(Both { old, new })
 }
 
@@ -299,7 +455,7 @@ const PATHS: [&str; 2] = ["--pathspec-from-file=-", "--pathspec-file-nul"];
 /// A ticked file of which only a part was staged goes in whole, which the pane says beside it.
 /// Files git doesn't know yet can't be named to it, so they are first added as "to be added",
 /// without their content, and that is taken back if there is no commit after all.
-fn commit(folder: &Path, paths: &[String], message: &str) -> Result<String> {
+fn commit(folder: &Path, paths: &[String], message: &str, stop: &AtomicBool) -> Result<String> {
     let now = state(folder)?;
     if let Some(what) = now.busy {
         bail!("A {what} is in progress. Finish it in a terminal first.");
@@ -307,22 +463,28 @@ fn commit(folder: &Path, paths: &[String], message: &str) -> Result<String> {
     if message.trim().is_empty() || paths.is_empty() {
         bail!("Choose at least one file and write what changed.");
     }
-    let (mut names, mut new) = (String::new(), String::new());
+    let (mut names, mut new, mut reused) = (String::new(), String::new(), String::new());
     for p in paths {
         // Only what the list shows: the page can't name anything else.
         let f = now.files.iter().find(|f| f.path == *p && f.why.is_none());
         let f = f.with_context(|| format!("{p} has nothing to commit any more. Look at the list again."))?;
-        for n in f.from.iter().chain([&f.path]) {
-            names.push_str(n);
-            names.push('\0');
+        // The old name goes in as gone. If a file has that name again it is another one, with a row of its own.
+        if let Some(n) = &f.from {
+            let to = if folder.join(n).symlink_metadata().is_err() { &mut names } else { &mut reused };
+            to.push_str(n);
+            to.push('\0');
         }
+        names.push_str(&f.path);
+        names.push('\0');
         if f.untracked {
             new.push_str(&f.path);
             new.push('\0');
         }
     }
-    let with = |args: &[&str], input: &str| run(git(folder, &[args, PATHS.as_slice()].concat())?, input);
-    let undo = || if new.is_empty() { Ok(()) } else { with(&["reset", "--quiet"], &new).map(drop) };
+    let with = |args: &[&str], input: &str| until(git(folder, &[args, PATHS.as_slice()].concat())?, input, stop);
+    // Not `reset`, which would also take back a rename staged from the same name.
+    let undo = || if new.is_empty() { Ok(()) } else { run(git(folder, &["update-index", "--force-remove", "-z", "--stdin"])?, &new).map(drop) };
+    let held = Held::before(&now);
     if !new.is_empty() {
         let out = with(&["add", "--intent-to-add"], &new)?;
         if !out.status.success() {
@@ -331,27 +493,61 @@ fn commit(folder: &Path, paths: &[String], message: &str) -> Result<String> {
         done(out, "Git couldn't add the new files.")?;
     }
     let out = with(&["commit", "--quiet", "--only", "-m", message], &names);
-    if !out.as_ref().is_ok_and(|o| o.status.success()) {
+    let ok = out.as_ref().is_ok_and(|o| o.status.success());
+    // Stopped after the commit was made, it is made.
+    let made = ok || stop.load(Relaxed) && {
+        let tip = read(folder, &["rev-parse", "--verify", "--quiet", "HEAD"])?.stdout;
+        now.head.as_ref().map_or(!tip.is_empty(), |h| !tip.starts_with(h.as_bytes()))
+    };
+    if !made {
+        if stop.load(Relaxed) {
+            held.release();
+        }
         undo()?;
+        if stop.load(Relaxed) {
+            bail!("Stopped. Nothing was committed.");
+        }
     }
     let out = out?;
-    if !out.status.success() {
+    if !made {
         let why = said(&out);
         if ["tell me who you are", "empty ident name", "auto-detect email", "no email was given", "no name was given"].iter().any(|s| why.contains(s)) {
             bail!("Git doesn't know who you are yet. Run these two in a terminal, once, with your own name and address. Then commit again.\ngit config --global user.name \"Your Name\"\ngit config --global user.email \"you@example.com\"");
+        }
+        if why.contains("ssh_askpass") {
+            bail!("Git couldn't ask for your key's passphrase. Add the key to ssh-agent, or commit in a terminal.\n{why}");
         }
         // A hook speaks for itself; git adds nothing.
         let own = why.lines().any(|l| l.starts_with("fatal:") || l.starts_with("error:")) || why.contains("nothing to commit") || why.contains("no changes added");
         bail!("{}\n{why}", if own { "Git didn't commit. Your files are as they were." } else { "A check in this repository (a commit hook) refused the commit." });
     }
+    if !reused.is_empty() {
+        run(git(folder, &["reset", "--quiet", PATHS[0], PATHS[1]])?, &reused)?; // so it is a changed file, not one half taken out
+    }
     let id = done(read(folder, &["rev-parse", "--short", "HEAD"])?, "The commit is made, but Git couldn't name it.")?;
     Ok(String::from_utf8_lossy(&id.stdout).trim().to_string())
 }
 
+/// The lock git takes before it changes anything. Ended by force, git leaves it behind, and then
+/// refuses everything until it is gone.
+struct Held(Option<PathBuf>);
+
+impl Held {
+    fn before(r: &Repo) -> Self {
+        Self(Some(r.dir.join("index.lock")).filter(|p| !p.exists()))
+    }
+    /// Only for a git that was stopped before it was done: until then the lock can be no one else's.
+    fn release(self) {
+        if let Some(p) = self.0 {
+            let _ = std::fs::remove_file(p); // mostly there is none
+        }
+    }
+}
+
 /// Goes to a branch, or makes one here and goes to it. Changes that aren't committed come along;
-/// where they, or files git ignores, would be overwritten, git refuses. Gives back git's warning
-/// about commits that are on no branch, if any are left behind.
-fn switch(folder: &Path, name: &str, new: bool) -> Result<String> {
+/// where they, or files git ignores, would be overwritten, git refuses. Gives back what there is to
+/// warn of: commits left behind on no branch, or a hook that failed after the switch.
+fn switch(folder: &Path, name: &str, new: bool, stop: &AtomicBool) -> Result<String> {
     let now = state(folder)?;
     if let Some(what) = now.busy {
         bail!("A {what} is in progress. Finish it in a terminal first.");
@@ -363,7 +559,26 @@ fn switch(folder: &Path, name: &str, new: bool) -> Result<String> {
     if !new && !now.branches.iter().any(|b| b == name) {
         bail!("There is no branch “{name}” any more.");
     }
-    let out = run(git(folder, &["switch", "--no-overwrite-ignore", if new { "--create" } else { "--no-guess" }, name])?, "")?;
+    let held = Held::before(&now);
+    let out = until(git(folder, &["switch", "--no-overwrite-ignore", if new { "--create" } else { "--no-guess" }, name])?, "", stop)?;
+    if !out.status.success() {
+        // Git takes the answer of a hook that runs after the switch for its own.
+        let on = read(folder, &["symbolic-ref", "--quiet", "--short", "HEAD"])?.stdout;
+        let there = String::from_utf8_lossy(&on).trim() == name;
+        if there && stop.load(Relaxed) {
+            return Ok("You stopped what was still running after the switch.".into());
+        } else if there {
+            return Ok(format!("A check that runs after the switch (a hook) reported a problem:\n{}", said(&out)));
+        } else if stop.load(Relaxed) {
+            held.release();
+            let still = now.branch.as_ref().map_or("not on a branch".into(), |b| format!("on {b}"));
+            let all = |r: &Repo| r.files.iter().map(|f| (f.path.clone(), f.kind, f.staged)).collect::<Vec<_>>();
+            if all(&now) == all(&state(folder)?) {
+                bail!("Stopped. You are still {still}, and no file was changed.");
+            }
+            bail!("Stopped partway. You are still {still}, but some files are already as they are on {name}, or half written. The list shows them as changed.");
+        }
+    }
     let plain = if said(&out).contains("would be overwritten") {
         "Git didn't switch, because that would overwrite work you haven't committed. Nothing was changed. Commit it first, then switch."
     } else {
@@ -392,10 +607,24 @@ fn here(folder: &Path, home: &Path) -> bool {
     folder.ancestors().take_while(|d| d.parent().is_some() && !home.starts_with(d)).any(|d| d.join(".git").exists())
 }
 
-/// Whether the sidebar offers Git. It looks for a name and runs nothing, so it needs no trust.
+/// The folder further up whose repository, and so whose settings, git would use for this one.
+fn above(folder: &Path) -> Option<&Path> {
+    folder.ancestors().find(|d| d.join(".git").exists()).filter(|d| *d != folder)
+}
+
+#[derive(Serialize)]
+pub struct Place {
+    /// Whether the sidebar offers Git.
+    here: bool,
+    above: Option<String>,
+}
+
+/// Looks for a name and runs nothing, so it needs no trust.
 #[tauri::command(async)]
-pub fn git_here(app: State<App>) -> bool {
-    here(&app.folder().ix.v.root, &std::env::home_dir().unwrap_or_default())
+pub fn git_here(app: State<App>) -> Place {
+    let f = app.folder();
+    let root = &f.ix.v.root;
+    Place { here: here(root, &std::env::home_dir().unwrap_or_default()), above: above(root).map(|p| p.to_string_lossy().into_owned()) }
 }
 
 #[tauri::command(async)]
@@ -420,12 +649,24 @@ fn refresh(handle: &AppHandle, f: &Folder) {
     changed(handle, Vec::new());
 }
 
+/// Set by `git_stop` for the commit or switch that is running. The pane does one at a time.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// Ends the commit or switch that is running, and what it started. That one then says how things are.
+#[tauri::command(async)]
+pub fn git_stop(app: State<App>) -> Cmd<()> {
+    text(app.trusted())?;
+    STOP.store(true, Relaxed);
+    Ok(())
+}
+
 /// No lock and no time limit: signing may wait for a passphrase in a window of its own, and
 /// saving must go on meanwhile.
 #[tauri::command(async)]
 pub fn git_commit(handle: AppHandle, app: State<App>, paths: Vec<String>, message: String) -> Cmd<String> {
     let f = text(app.trusted())?;
-    let id = commit(&f.ix.v.root, &paths, &message);
+    STOP.store(false, Relaxed);
+    let id = commit(&f.ix.v.root, &paths, &message, &STOP);
     refresh(&handle, &f); // a hook may have rewritten files, even one that then refused
     text(id)
 }
@@ -433,12 +674,13 @@ pub fn git_commit(handle: AppHandle, app: State<App>, paths: Vec<String>, messag
 #[tauri::command(async)]
 pub fn git_switch(handle: AppHandle, app: State<App>, name: String, new: bool) -> Cmd<String> {
     let f = text(app.trusted())?;
+    STOP.store(false, Relaxed);
     let left = {
-        // No one saves into a file while git replaces it.
+        // No one saves into a file while git replaces it. If that takes long, there is Stop.
         let mut written = lock(&f.saves);
         let _files = text(f.ix.v.lock())?;
         written.clear();
-        switch(&f.ix.v.root, &name, new)
+        switch(&f.ix.v.root, &name, new, &STOP)
     };
     refresh(&handle, &f);
     text(left)
@@ -453,6 +695,28 @@ pub fn git_init(app: State<App>) -> Cmd<()> {
 mod tests {
     use super::*;
     use std::fs;
+
+    fn commit(d: &Path, paths: &[String], message: &str) -> Result<String> {
+        super::commit(d, paths, message, &AtomicBool::new(false))
+    }
+
+    fn switch(d: &Path, name: &str, new: bool) -> Result<String> {
+        super::switch(d, name, new, &AtomicBool::new(false))
+    }
+
+    /// Runs `f` and presses Stop after a while: what it said, which has to come soon after.
+    fn stopped<T: Send>(f: impl FnOnce(&AtomicBool) -> T + Send) -> T {
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let work = s.spawn(|| f(&stop));
+            std::thread::sleep(Duration::from_secs(4));
+            stop.store(true, Relaxed);
+            let at = Instant::now();
+            let said = work.join().unwrap();
+            assert!(at.elapsed() < Duration::from_secs(15), "{:?}", at.elapsed());
+            said
+        })
+    }
 
     /// Git as a person would run it, in a repository of its own.
     fn sh(dir: &Path, args: &[&str]) -> String {
@@ -607,6 +871,7 @@ mod tests {
         assert!(list(&sub).is_empty());
         assert_eq!(list(tmp.path()), ["changed no a.md"]);
         assert!(here(&sub, Path::new("/nowhere")) && !here(&sub, &sub.join("me")) && !here(&sub, tmp.path()));
+        assert_eq!((above(&sub), above(tmp.path())), (Some(tmp.path()), None));
     }
 
     #[test]
@@ -700,6 +965,128 @@ mod tests {
         assert_eq!(list(d), ["changed part a.md !"]);
         assert!(commit(d, &own(&["a.md"]), "x").unwrap_err().to_string().contains("merge is in progress"));
         assert!(switch(d, "two", false).unwrap_err().to_string().contains("merge is in progress"));
+    }
+
+    #[test]
+    fn a_new_file_at_a_renamed_ones_old_name_waits_for_its_own_tick() {
+        let tmp = repo();
+        let d = tmp.path();
+        sh(d, &["mv", "a.md", "b.md"]);
+        fs::write(d.join("a.md"), "not ticked\n").unwrap();
+        assert_eq!(list(d), ["new no a.md", "renamed yes b.md"]);
+        // Refused, the rename is still staged and the new file still unknown.
+        hook(d, "pre-commit", "exit 1");
+        assert!(commit(d, &own(&["a.md", "b.md"]), "x").is_err());
+        assert_eq!(list(d), ["new no a.md", "renamed yes b.md"]);
+        fs::remove_file(d.join(".git/hooks/pre-commit")).unwrap();
+        commit(d, &own(&["b.md"]), "x").unwrap();
+        assert_eq!(sh(d, &["show", "HEAD:a.md"]), "one\n");
+        assert_eq!(sh(d, &["show", "HEAD:b.md"]), "one\n");
+        assert_eq!(list(d), ["changed no a.md"]);
+    }
+
+    #[test]
+    fn what_only_a_terminal_can_commit_is_said() {
+        let tmp = repo();
+        let d = tmp.path();
+        sh(d, &["mv", "a.md", "A.md"]);
+        let same = d.join("a.md").exists(); // not on Linux, where it is a rename like any other
+        assert_eq!(list(d), [if same { "renamed yes A.md !" } else { "renamed yes A.md" }]);
+
+        let tmp = repo();
+        let d = tmp.path();
+        sh(d, &["config", "core.filemode", "false"]);
+        fs::write(d.join("new.sh"), "x\n").unwrap();
+        sh(d, &["add", "--chmod=+x", "new.sh"]);
+        sh(d, &["update-index", "--chmod=+x", "a.md"]);
+        assert_eq!(list(d), ["changed yes a.md !", "new yes new.sh !"]);
+        assert_eq!(state(d).unwrap().files[0].mode, Some("It may be run as a program now"));
+        sh(d, &["config", "core.filemode", "true"]);
+        assert!(!list(d).iter().any(|f| f.starts_with("new yes") && f.ends_with('!')), "then the files say it themselves");
+    }
+
+    #[test]
+    fn line_ends_git_changes_itself_are_no_change() {
+        let tmp = repo();
+        let d = tmp.path();
+        fs::write(d.join("a.md"), "one\r\ntwo\r\n").unwrap();
+        assert_eq!(compare(d, "a.md", None).unwrap().new.text, "one\r\ntwo\r\n");
+        sh(d, &["config", "core.autocrlf", "true"]);
+        assert_eq!(compare(d, "a.md", None).unwrap().new.text, "one\ntwo\n");
+    }
+
+    #[test]
+    fn a_missing_passphrase_window_is_explained() {
+        let tmp = repo();
+        let d = tmp.path();
+        fs::write(d.join("a.md"), "two\n").unwrap();
+        hook(d, "pre-commit", "echo 'ssh_askpass: exec(/usr/lib/ssh/ssh-askpass): No such file or directory' >&2; exit 1");
+        let e = commit(d, &own(&["a.md"]), "x").unwrap_err().to_string();
+        assert!(e.starts_with("Git couldn't ask for your key's passphrase.") && e.contains("No such file"), "{e}");
+    }
+
+    #[test]
+    fn a_hook_that_fails_after_the_switch_does_not_hide_it() {
+        let tmp = repo();
+        let d = tmp.path();
+        hook(d, "post-checkout", "echo 'git-lfs was not found' >&2; exit 2");
+        let left = switch(d, "two", true).unwrap();
+        assert!(left.contains("hook") && left.contains("git-lfs was not found"), "{left}");
+        assert_eq!(state(d).unwrap().branch.as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn nothing_waits_for_what_a_hook_leaves_running() {
+        let tmp = repo();
+        let d = tmp.path();
+        for h in ["post-checkout", "post-commit"] {
+            hook(d, h, "cd /; sleep 40 &");
+        }
+        let at = Instant::now();
+        switch(d, "two", true).unwrap();
+        fs::write(d.join("a.md"), "two\n").unwrap();
+        commit(d, &own(&["a.md"]), "x").unwrap();
+        assert!(at.elapsed() < Duration::from_secs(30), "{:?}", at.elapsed());
+    }
+
+    #[test]
+    fn stop_ends_a_slow_one_and_says_how_things_are() {
+        let tmp = repo();
+        let d = tmp.path();
+        fs::write(d.join("new.md"), "x\n").unwrap();
+        hook(d, "pre-commit", "sleep 60");
+        let e = stopped(|s| super::commit(d, &own(&["new.md"]), "x", s)).unwrap_err().to_string();
+        assert_eq!(e, "Stopped. Nothing was committed.");
+        assert_eq!(list(d), ["new no new.md"]);
+        assert!(state(d).unwrap().files[0].untracked);
+        fs::remove_file(d.join(".git/hooks/pre-commit")).unwrap();
+        commit(d, &own(&["new.md"]), "x").unwrap(); // no lock is left
+
+        switch(d, "two", true).unwrap();
+        fs::write(d.join("a.md"), "two\n").unwrap();
+        commit(d, &own(&["a.md"]), "x").unwrap();
+        // On the way back a filter is slow: git has not switched yet.
+        fs::write(d.join(".git/info/attributes"), "a.md filter=slow\n").unwrap();
+        sh(d, &["config", "filter.slow.smudge", "sleep 60; cat"]);
+        let e = stopped(|s| super::switch(d, "main", false, s)).unwrap_err().to_string();
+        assert!(e.starts_with("Stopped") && e.contains("still on two"), "{e}");
+        assert_eq!(state(d).unwrap().branch.as_deref(), Some("two"));
+        fs::remove_file(d.join(".git/info/attributes")).unwrap();
+        sh(d, &["restore", "a.md"]);
+        // This time what comes after is slow: git has switched.
+        hook(d, "post-checkout", "sleep 60");
+        let left = stopped(|s| super::switch(d, "main", false, s)).unwrap();
+        assert!(left.starts_with("You stopped"), "{left}");
+        assert_eq!((state(d).unwrap().branch.as_deref(), list(d).len()), (Some("main"), 0));
+    }
+
+    #[test]
+    fn a_folder_full_of_new_files_is_read_quickly() {
+        let raw: String = (0..50_000).map(|i| format!("? a rather long folder name/file {i}.md\0")).collect();
+        let (mut r, at) = (Repo::default(), Instant::now());
+        parse(raw.as_bytes(), "", Path::new("/none"), &mut r);
+        assert_eq!(r.files.len(), 50_000);
+        assert!(at.elapsed() < Duration::from_secs(10), "{:?}", at.elapsed());
     }
 
     /// A repository whose settings start programs. The last lines show that the traps do work.

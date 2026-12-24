@@ -3,5 +3,5 @@
   "identifier": "git",
   "description": "Git for the app window: changes, comparing, committing, branches. See src/git.rs.",
   "windows": ["main"],
-  "permissions": ["allow-git-here", "allow-git-state", "allow-git-compare", "allow-git-commit", "allow-git-switch", "allow-git-init"]
+  "permissions": ["allow-git-here", "allow-git-state", "allow-git-compare", "allow-git-commit", "allow-git-switch", "allow-git-init", "allow-git-stop"]
 }

@@ -18,7 +18,7 @@ const COMMANDS: &[&str] = &[
     "agent_words",
 
     // git (git.rs, capabilities/git.json)
-    "git_here", "git_state", "git_compare", "git_commit", "git_switch", "git_init",
+    "git_here", "git_state", "git_compare", "git_commit", "git_switch", "git_init", "git_stop",
 
 ];
 
