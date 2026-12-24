@@ -1,7 +1,7 @@
 <script module lang="ts">
   import { SvelteMap } from 'svelte/reactivity'
   // Kept while you look at a file and come back; a commit may outlast the pane.
-  const kept = $state({ message: '', busy: '', slow: false, stopping: false })
+  const kept = $state({ message: '', busy: '', slow: false, stopping: false, error: '', notice: '' })
   const picks = new SvelteMap<string, boolean>()
 </script>
 
@@ -24,8 +24,6 @@
   let trusted = $state<boolean | null>(null)
   let repo = $state.raw<git.Repo | null>(null)
   let unread = $state('') // why the list couldn't be read
-  let error = $state('')
-  let notice = $state('')
   let chosen = $state('')
   let width = $state(1000)
   let picking = $state(false)
@@ -49,8 +47,9 @@
     loading = false
   }
   onMount(() => {
+    if (!kept.busy) kept.error = kept.notice = ''
     git.lookHere()
-    api.trusted().then((yes) => { trusted = yes; load() }, (e) => { trusted = false; error = String(e) })
+    api.trusted().then((yes) => { trusted = yes; load() }, (e) => { trusted = false; kept.error = String(e) })
     return api.onVaultChanged(load)
   })
   async function ask() {
@@ -88,9 +87,9 @@
   async function act(what: string, f: () => Promise<string>, ...then: string[]) {
     if (kept.busy) return
     kept.busy = what
-    error = notice = ''
+    kept.error = kept.notice = ''
     const t = setTimeout(() => (kept.slow = true), 4000)
-    try { notice = await f() } catch (e) { error = String(e) }
+    try { kept.notice = await f() } catch (e) { kept.error = String(e) }
     clearTimeout(t)
     kept.slow = kept.stopping = false
     kept.busy = ''
@@ -98,7 +97,7 @@
     await focus(...then)
   }
   const saved = async () => { if (!(await saveTyped())) throw 'What you typed beside this couldn’t be saved, so nothing was done.' }
-  const stop = () => { kept.stopping = true; git.stop().catch((e) => { kept.stopping = false; error = String(e) }) }
+  const stop = () => { kept.stopping = true; git.stop().catch((e) => { kept.stopping = false; kept.error = String(e) }) }
   const commit = () => repo?.branch && !repo.busy && picked.length && kept.message.trim() && act('Committing…', async () => {
     const paths = picked.map((f) => f.path), n = paths.length
     pick([], false)
@@ -127,7 +126,7 @@
   }
   async function choose(path: string) {
     chosen = path
-    error = notice = ''
+    kept.error = kept.notice = ''
     await tick()
     if (narrow) pane?.querySelector<HTMLElement>('.diff button')?.focus()
   }
@@ -151,21 +150,21 @@
     <div class="empty">
       <p>Git keeps every version you commit. To show what changed here, Orbis runs the git on this computer, and a folder’s own Git settings can start other programs.{#if $above}{' '}This folder is part of the repository in {seenName($above)}, so the settings of that one count.{/if}</p>
       <button class="primary" onclick={ask}>Show changes</button>
-      {#if error}{@render told(error, 'bad')}{/if}
+      {#if kept.error}{@render told(kept.error, 'bad')}{/if}
     </div>
   {:else if unread}
     <div class="empty" role="alert">{@render told(unread, 'bad')}<button class="line" onclick={load}>Try again</button></div>
   {:else if repo && !repo.installed}
     <div class="empty">
       <p>Git isn’t installed on this computer. Get it from git-scm.com, then open Orbis again.</p>
-      <button class="line" onclick={() => api.openExternal('https://git-scm.com/downloads').catch((e) => (error = String(e)))}>Open git-scm.com</button>
-      {#if error}{@render told(error, 'bad')}{/if}
+      <button class="line" onclick={() => api.openExternal('https://git-scm.com/downloads').catch((e) => (kept.error = String(e)))}>Open git-scm.com</button>
+      {#if kept.error}{@render told(kept.error, 'bad')}{/if}
     </div>
   {:else if repo && !repo.repo}
     <div class="empty">
       <p>This folder isn’t a Git repository yet. Starting one lets you commit, which saves a version of your files. Getting an old version back needs a terminal. It adds a hidden .git folder and changes none of your files. Nothing leaves this computer.</p>
       <button class="primary" disabled={!!kept.busy} onclick={start}>Start a repository here</button>
-      {#if error}{@render told(error, 'bad')}{/if}
+      {#if kept.error}{@render told(kept.error, 'bad')}{/if}
     </div>
   {:else if repo}
     <div class="top">
@@ -190,15 +189,15 @@
           <button type="button" onclick={unname}>Cancel</button>
         </form>
       {/if}
-      <button class="line again" onclick={() => { error = notice = ''; load() }}>Refresh</button>
+      <button class="line again" onclick={() => { kept.error = kept.notice = ''; load() }}>Refresh</button>
     </div>
 
     <div class="news">
       <!-- Always here: a screen reader only reads out what changes in a region it knows. -->
       <div role="status">
         {#if kept.slow}<p class="say">Still working. {kept.busy === 'Switching…' ? 'Large files or a hook can take a while. Until it is done nothing you type is saved.' : 'If you sign your commits, look for a window asking for a passphrase.'}</p>{/if}
-        {#if error}{@render told(error, 'bad')}{/if}
-        {#if notice}{@render told(notice, '')}{/if}
+        {#if kept.error}{@render told(kept.error, 'bad')}{/if}
+        {#if kept.notice}{@render told(kept.notice, '')}{/if}
       </div>
       {#if kept.slow}<button class="line" disabled={kept.stopping} onclick={stop}>{kept.stopping ? 'Stopping…' : 'Stop'}</button>{/if}
     </div>
