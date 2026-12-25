@@ -460,6 +460,13 @@ fn rename_keeps_links_working() {
     put("work/w.md", "`other` another\nthe Other thing\n");
     let (_, m) = v.references("notes/other.md", "other", &[], &["work/w.md".into()]).unwrap();
     assert_eq!(m[0].line, "the Other thing");
+
+    // A long line is cut between words, unless it has none to cut between.
+    let line = |s: &str| { put("work/w.md", s); v.references("notes/other.md", "other", &[], &["work/w.md".into()]).unwrap().1[0].line.clone() };
+    let long = line(&format!("Clay to the north, sand by the wall{}. Used in other, {}", " of the shed".repeat(3), "and more words ".repeat(20)));
+    assert!(long.starts_with("…by the wall of the shed") && long.ends_with(" words and…"), "{long}");
+    let none = line(&format!("{}“other” {}", "é".repeat(90), "字".repeat(300)));
+    assert!(none.starts_with("…é") && none.contains("other") && none.chars().count() <= 162, "{none}");
 }
 
 #[test]

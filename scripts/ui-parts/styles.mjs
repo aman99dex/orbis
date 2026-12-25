@@ -2,6 +2,8 @@
 export default async ({ check, js, until, click, shot, at, button, key, openItem, load }) => {
   await js(`window.__mock.write('notes/plan.md', ${JSON.stringify('---\ntitle: Launch plan\n---\n# Launch plan\n\nOrders must add up before we ship. See [the architecture](../pages/architecture.html).\n\n## Before launch\n\n- [x] Write the test\n- [ ] Ship on Friday\n\n| Part | Owner | Ready |\n| --- | --- | --- |\n| Installers | Sam | Yes |\n\n```js\nconst total = lines.reduce((a, b) => a + b, 0) // cents\n```\n')})
     window.__mock.write('src/orders.ts', ${JSON.stringify("import { load } from './db'\n\n/** What an order costs, in cents. */\nexport async function total(id: string): Promise<number> {\n  const order = await load(id)\n  if (!order) throw new Error(`no order ${id}`)\n  return order.lines.map((l) => l.price * l.qty).reduce((a, b) => a + b, 0)\n}\n\nexport class Cart {\n  private items = new Map<string, number>()\n  add(sku: string, n = 1) { this.items.set(sku, (this.items.get(sku) ?? 0) + n) }\n}\n")})`)
+  check('a long folder name stays on one line', await js(`const b = document.querySelector('.folder'), t = b.querySelector('span').firstChild, was = t.data, h = b.offsetHeight
+    t.data = 'Field notes from the garden'; const same = b.offsetHeight === h; t.data = was; return same`))
   const looks = [['Orbit', 'orbit', 'Figtree'], ['Harbor', 'harbor', 'Instrument'], ['Daylight', 'daylight', 'Hanken']], seen = new Set()
   for (const [label, name, font] of looks) for (const mode of ['Light', 'Dark']) {
     await click(await at('.gear'))

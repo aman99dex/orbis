@@ -511,7 +511,7 @@
   .foot { display: flex; flex: none; gap: 4px; margin-top: 8px; }
   .folder { display: flex; flex: 1; min-width: 0; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 10px; background: var(--chrome-3); text-align: left; font-size: 15px; line-height: 1.2; }
   .folder:hover, .gear:hover, .shell:hover { background: var(--sheet); }
-  .folder span { flex: 1; min-width: 0; }
+  .folder span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .folder small { display: block; font-size: 13px; font-weight: 500; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .gear, .shell { flex: none; display: grid; place-items: center; width: 38px; padding: 0; border-radius: 10px; background: var(--chrome-3); }
   .menu { position: absolute; z-index: 20; left: 10px; right: 10px; background: var(--sheet); border-radius: 12px; padding: 6px; box-shadow: 0 10px 32px #17122b4d; max-height: calc(100vh - 120px); overflow-y: auto; }
