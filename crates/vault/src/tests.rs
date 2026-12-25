@@ -584,31 +584,70 @@ fn a_save_never_replaces_what_another_program_is_writing() {
     let (_d, v) = open();
     type Save = fn(&Vault) -> Result<()>;
     let saves: [(&str, Save); 6] = [
-        ("notes/raw.md", |v| v.replace_raw("notes/raw.md", b"old [[raw]] #tag\n", b"ours")),
-        ("notes/property.md", |v| v.set_property("notes/property.md", "a", Some(&1.into())).map(drop)),
-        ("notes/title.md", |v| v.set_title("notes/title.md", "Mine")),
-        ("notes/agent.md", |v| v.write(card("notes/agent.md"), b"agent").map(drop)),
-        ("notes/tag.md", |v| v.retag("tag", Some("other")).and_then(|o| if o.skipped.iter().any(|s| s.path == "notes/tag.md") { bail!("{:?}", o.skipped) } else { Ok(()) })),
-        ("notes/version.md", |v| v.restore("notes/version.md", &v.history("notes/version.md")?[0])),
+        ("raw/a.md", |v| v.replace_raw("raw/a.md", b"old [[raw]] #tag\n", b"ours")),
+        ("property/a.md", |v| v.set_property("property/a.md", "a", Some(&1.into())).map(drop)),
+        ("title/a.md", |v| v.set_title("title/a.md", "Mine")),
+        ("agent/a.md", |v| v.write(card("agent/a.md"), b"agent").map(drop)),
+        ("tag/a.md", |v| v.retag("tag", Some("other")).and_then(|o| if o.skipped.iter().any(|s| s.path == "tag/a.md") { bail!("{:?}", o.skipped) } else { Ok(()) })),
+        ("version/a.md", |v| v.restore("version/a.md", &v.history("version/a.md")?[0])),
     ];
     for (path, save) in saves {
         v.write_raw(path, b"first").unwrap();
         v.snapshot(path).unwrap();
         v.write_raw(path, b"old [[raw]] #tag\n").unwrap();
         let mut theirs = fs::File::options().append(true).open(v.root.join(path)).unwrap();
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(400));
-            theirs.write_all(b"THEIR WORK").unwrap();
+        let (dir, done) = (v.root.join(path).parent().unwrap().to_path_buf(), std::sync::atomic::AtomicBool::new(false));
+        let said = std::thread::scope(|s| {
+            s.spawn(|| {
+                // Its new text is there, so Orbis has read the file: from here on it can only be told by looking again.
+                let saving = || fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".orbis-tmp-"));
+                while !saving() && !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                theirs.write_all(b"THEIR WORK").unwrap();
+                drop(theirs);
+            });
+            let said = save(&v);
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            said
         });
-        let said = save(&v);
-        t.join().unwrap();
         let now = String::from_utf8(v.read_raw(path).unwrap()).unwrap();
         // Elsewhere than on Windows an open file can be replaced, and the other program writes to the old one.
         if cfg!(windows) {
             assert!(now.contains("THEIR WORK"), "{path}: {now:?}, and Orbis said {said:?}");
-            assert!(format!("{:#}", said.unwrap_err()).contains("CONFLICT"), "{path}");
+            assert!(said.as_ref().is_err_and(|e| format!("{e:#}").contains("CONFLICT")), "{path}: Orbis said {said:?}");
         }
     }
+}
+
+/// Another program writes and closes the file just as Orbis tries again: about 1 in 15 of these
+/// was lost when the file was only looked at before replacing it.
+#[test]
+#[cfg(windows)]
+fn nothing_is_written_between_the_look_and_the_replacing() {
+    use std::{io::Write as _, time::Duration};
+    let (_d, v) = open();
+    std::thread::scope(|s| {
+        for n in 0..12 {
+            let abs = v.root.join(format!("notes/{n}.md"));
+            s.spawn(move || {
+                for i in 0..30 {
+                    fs::write(&abs, b"old").unwrap();
+                    let mut theirs = fs::File::options().append(true).open(&abs).unwrap();
+                    // Around the second try, 50 ms after the first.
+                    let wait = Duration::from_micros(50_000 + (i * 7919 + n * 104_729) % 9_000);
+                    let t = std::thread::spawn(move || {
+                        std::thread::sleep(wait);
+                        theirs.write_all(b" THEIR WORK").unwrap();
+                    });
+                    let said = write_over(&abs, Some(b"old"), b"ours");
+                    t.join().unwrap();
+                    assert_eq!(fs::read_to_string(&abs).unwrap(), "old THEIR WORK", "Orbis said {said:?}");
+                }
+            });
+        }
+    });
 }
 
 #[test]

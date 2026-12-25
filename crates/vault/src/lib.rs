@@ -318,7 +318,10 @@ impl Vault {
     pub fn write(&self, mut c: Card, content: &[u8]) -> Result<Card> {
         let (rel, abs) = self.at(&c.path)?;
         c.path = rel;
-        let was = fs::read(&abs).ok();
+        let was = match fs::read(&abs) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            read => Some(read.with_context(|| format!("open {}", c.path))?), // unread, it would be replaced unseen
+        };
         if is_md(&c.path) {
             let text = std::str::from_utf8(content).ok().filter(|t| !text::broken_frontmatter(t));
             let out = match text {
@@ -1017,21 +1020,15 @@ fn write_over(abs: &Path, old: Option<&[u8]>, data: &[u8]) -> Result<()> {
     let mut tmp = b.tempfile_in(dir)?;
     tmp.write_all(data)?;
     tmp.as_file().sync_all()?;
+    let tmp = tempfile::TempPath::try_from_path(tmp.keep().map_err(|e| e.error)?.1)?; // an ordinary file from here on
     // Windows refuses to replace a file while another program (an agent, a virus
     // scanner, OneDrive) has it open, usually for milliseconds: try again for a second.
     for left in (0..20).rev() {
-        // Looked at each time, right before replacing it: what keeps it busy may be writing to it.
-        let same = old.map_or(Ok(true), |old| fs::read(abs).map(|now| now == old));
-        let error = match same {
-            Ok(true) => match tmp.persist(abs) {
-                Ok(_) => return Ok(()),
-                Err(e) => {
-                    tmp = e.file;
-                    e.error
-                }
-            },
+        // Looked at each time: what keeps it busy may be writing to it.
+        let error = match swap(&tmp, abs, old) {
+            Ok(true) => return Ok(()),
             Ok(false) => bail!("CONFLICT: {name} was changed by another program just now"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("CONFLICT: {name} was moved or deleted just now"),
+            Err(e) if old.is_some() && e.kind() == std::io::ErrorKind::NotFound => bail!("CONFLICT: {name} was moved or deleted just now"),
             Err(e) => e,
         };
         let busy = cfg!(windows) && (error.kind() == std::io::ErrorKind::PermissionDenied || matches!(error.raw_os_error(), Some(32 | 33)));
@@ -1042,6 +1039,53 @@ fn write_over(abs: &Path, old: Option<&[u8]>, data: &[u8]) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     unreachable!("the last try returns")
+}
+
+/// Puts `tmp` in the place of `abs`; false if that no longer holds `old`.
+fn swap(tmp: &Path, abs: &Path, old: Option<&[u8]>) -> std::io::Result<bool> {
+    // Opening it fails while another program has it open for writing, and none can start until it
+    // is replaced: nothing is written between the look at it and the rename.
+    let done = {
+        let _held = match look(abs, old, 1 | 4) { // FILE_SHARE_READ | FILE_SHARE_DELETE
+            Err(e) if old.is_none() && e.kind() == std::io::ErrorKind::NotFound => None,
+            Ok(None) => return Ok(false),
+            held => held?,
+        };
+        fs::rename(tmp, abs)
+    };
+    // Some disks (exFAT, network folders) never replace an open file, not even one only we have
+    // open. There, a program that writes right after this second look can still be missed. On
+    // every disk, so can one that puts a new file here during the rename.
+    if cfg!(windows) && done.is_err() {
+        return match look(abs, old, 0) {
+            Ok(Some(alone)) => {
+                drop(alone);
+                fs::rename(tmp, abs).map(|()| true)
+            }
+            Ok(None) => Ok(false),
+            Err(_) => done.map(|()| true),
+        };
+    }
+    done.map(|()| true)
+}
+
+/// The file, open, if it holds `old`. `share` is what others may do with it meanwhile (Windows only).
+fn look(abs: &Path, old: Option<&[u8]>, share: u32) -> std::io::Result<Option<fs::File>> {
+    let mut how = fs::File::options();
+    how.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut how, share);
+    #[cfg(not(windows))]
+    let _ = share;
+    let mut file = how.open(abs)?;
+    if let Some(old) = old {
+        let mut now = vec![];
+        file.read_to_end(&mut now)?;
+        if now != old {
+            return Ok(None);
+        }
+    }
+    Ok(Some(file))
 }
 
 #[cfg(test)]
