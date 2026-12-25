@@ -734,3 +734,67 @@ fn restore_never_replaces_what_it_could_not_read() {
     freed.join().unwrap();
     assert_eq!(v.read_raw("notes/a.md").unwrap(), b"newest");
 }
+
+fn link_dir(at: &Path, to: &Path) {
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap().status.success());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+}
+
+/// A folder made by someone else can have links where Orbis keeps its own files.
+#[test]
+fn nothing_is_kept_through_a_link() {
+    for inner in ["", "meta", "history", "agent"] {
+        let t = tempfile::tempdir().unwrap();
+        let (out, root) = (t.path().join("out"), t.path().join("root"));
+        fs::create_dir_all(&out).unwrap();
+        fs::create_dir_all(if inner.is_empty() { root.clone() } else { root.join(META_DIR) }).unwrap();
+        link_dir(&if inner.is_empty() { root.join(META_DIR) } else { root.join(META_DIR).join(inner) }, &out);
+        let e = Vault::open(&root).err().unwrap_or_else(|| panic!("opened with {inner:?} linked"));
+        assert!(format!("{e:#}").contains("is a link"), "{e:#}");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0, "{inner}");
+    }
+    // Deeper, or put there while the folder is open.
+    let (d, v) = open();
+    let out = d.path().join("elsewhere");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("package.json"), "precious").unwrap();
+    v.write_raw("sub/package", b"x").unwrap();
+    for what in ["meta", "history", "agent"] {
+        fs::create_dir_all(v.root.join(META_DIR).join(what)).unwrap();
+        link_dir(&v.root.join(META_DIR).join(what).join("sub"), &out);
+    }
+    assert!(v.set_title("sub/package", "Mine").is_err());
+    assert!(v.snapshot("sub/package").is_err());
+    assert!(v.mark_agent("sub/package", "x", true).is_err());
+    fs::remove_file(v.root.join(META_DIR).join("lock")).unwrap_or_default();
+    link_dir(&v.root.join(META_DIR).join("lock"), &out);
+    assert!(format!("{:#}", v.lock().err().unwrap()).contains("is a link"));
+    // A failed delete deletes nothing.
+    assert!(v.trash("sub/package").is_err() && v.trash_folder("sub").is_err());
+    assert_eq!(v.read_raw("sub/package").unwrap(), b"x");
+    assert_eq!(fs::read_to_string(out.join("package.json")).unwrap(), "precious");
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+}
+
+/// The name of the next version can be worked out, so a link can be waiting there.
+#[test]
+fn a_version_is_never_written_through_a_link() {
+    let (d, v) = open();
+    let out = d.path().join("precious");
+    fs::write(&out, "precious").unwrap();
+    v.write_raw("notes/a.md", b"one").unwrap();
+    let dir = v.root.join(META_DIR).join("history/notes/a.md.versions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("29990101T000000000000Z"), "old").unwrap();
+    let next = dir.join("29990101T000000000001Z");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&out, &next).unwrap();
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_file(&out, &next).is_err() {
+        return; // Windows lets only some people make them
+    }
+    assert!(format!("{:#}", v.snapshot("notes/a.md").unwrap_err()).contains("is a link"));
+    assert_eq!(fs::read_to_string(&out).unwrap(), "precious");
+}

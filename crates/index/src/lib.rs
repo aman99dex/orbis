@@ -407,7 +407,7 @@ impl Index {
         let mut mtime = nanos(meta);
         // Markdown cards live in frontmatter, never a sidecar.
         if !is_md(rel)
-            && let Ok(side) = fs::metadata(self.v.sidecar_path(rel))
+            && let Ok(side) = self.v.sidecar_path(rel).and_then(|p| Ok(fs::metadata(p)?))
         {
             mtime = mtime.max(nanos(&side));
         }

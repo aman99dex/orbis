@@ -98,17 +98,22 @@ impl Vault {
         let root = std::path::absolute(root.as_ref())?;
         let empty = fs::read_dir(&root).map_or(true, |mut d| d.next().is_none());
         let meta = format!("{META_DIR}/meta");
-        for d in TYPE_DIRS.iter().map(|(_, d)| *d).filter(|_| empty).chain([meta.as_str()]) {
-            fs::create_dir_all(root.join(d)).with_context(|| format!("create {d} in {}", root.display()))?;
+        let mut v = Self { root, real: None };
+        // A folder from somewhere else can hold anything, also in here.
+        for e in fs::read_dir(v.own(v.root.join(META_DIR))?).into_iter().flatten() {
+            v.own(e?.path())?;
         }
-        let real = fs::canonicalize(&root).ok();
-        Ok(Self { root, real })
+        for d in TYPE_DIRS.iter().map(|(_, d)| *d).filter(|_| empty).chain([meta.as_str()]) {
+            fs::create_dir_all(v.root.join(d)).with_context(|| format!("create {d} in {}", v.root.display()))?;
+        }
+        v.real = fs::canonicalize(&v.root).ok();
+        Ok(v)
     }
 
     /// Takes the folder's write lock, shared by every Orbis process. Hold it from reading a
     /// file to writing it back. Not reentrant: take it once, at the outermost operation.
     pub fn lock(&self) -> Result<Lock> {
-        let file = fs::File::options().create(true).truncate(false).write(true).open(self.root.join(META_DIR).join("lock"))?;
+        let file = fs::File::options().create(true).truncate(false).write(true).open(self.own(self.root.join(META_DIR).join("lock"))?)?;
         for _ in 0..500 {
             match file.try_lock() {
                 Ok(()) => return Ok(Lock(Some(file))),
@@ -171,22 +176,30 @@ impl Vault {
         Ok(r.to_string_lossy().replace('\\', "/"))
     }
 
+    /// `abs`, a path inside `.orbis`, or an error if a link on the way leads somewhere else.
+    fn own(&self, abs: PathBuf) -> Result<PathBuf> {
+        if let Some(link) = abs.ancestors().take_while(|p| *p != self.root).find(|p| p.is_symlink()) {
+            bail!("{} is a link, and Orbis only keeps its own files in the folder itself; remove the link first", self.rel(link)?);
+        }
+        Ok(abs)
+    }
+
     /// Where the card for a non-Markdown file lives.
-    pub fn sidecar_path(&self, rel: &str) -> PathBuf {
+    pub fn sidecar_path(&self, rel: &str) -> Result<PathBuf> {
         self.kept("meta", rel, ".json")
     }
 
     /// Where Orbis keeps something about the file `rel`: under its own name with `suffix`, or a
     /// shortened one if the disk doesn't take a name that long.
-    fn kept(&self, what: &str, rel: &str, suffix: &str) -> PathBuf {
+    fn kept(&self, what: &str, rel: &str, suffix: &str) -> Result<PathBuf> {
         let dir = self.root.join(META_DIR).join(what);
         let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
         let long = |s: &str| if cfg!(windows) { s.encode_utf16().count() } else { s.len() };
         if long(name) + suffix.len() <= 255 {
-            return dir.join(format!("{rel}{suffix}"));
+            return self.own(dir.join(format!("{rel}{suffix}")));
         }
         let start: String = name.chars().take(40).collect();
-        dir.join(folder).join(format!("{start}~{}{suffix}", revision_of(name.as_bytes())))
+        self.own(dir.join(folder).join(format!("{start}~{}{suffix}", revision_of(name.as_bytes()))))
     }
 
     /// Calls `f` for every content file; hidden files and folders are skipped,
@@ -234,7 +247,7 @@ impl Vault {
                 props = properties(&m);
             }
             body = rest.trim_start_matches(['\r', '\n']).to_string();
-        } else if let Ok(raw) = fs::read(self.sidecar_path(rel)) {
+        } else if let Ok(raw) = self.sidecar_path(rel).and_then(|p| Ok(fs::read(p)?)) {
             c = serde_json::from_slice(&raw).unwrap_or_default();
         }
         c.path = rel.clone();
@@ -374,7 +387,7 @@ impl Vault {
         let text = String::from_utf8_lossy(&raw);
         if !is_md(&c.path) {
             let body = if is_text(&c.path) { &*text } else { "" };
-            let own: Card = fs::read(self.sidecar_path(&c.path)).ok().and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default();
+            let own: Card = fs::read(self.sidecar_path(&c.path)?).ok().and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default();
             let stored = own.links.clone();
             unchanged(&mut c, &shown, own);
             strip_body_links(&mut c, body, &stored);
@@ -428,8 +441,9 @@ impl Vault {
         if !abs.is_file() {
             bail!("{rel} is not a file");
         }
+        let side = self.sidecar_path(&clean(rel)?)?;
+        self.mark_path(&clean(rel)?)?; // an error is said before anything is deleted
         trash::delete(&abs).with_context(|| format!("move {rel} to the recycle bin"))?;
-        let side = self.sidecar_path(&clean(rel)?);
         if side.exists() {
             trash::delete(&side)?;
         }
@@ -449,8 +463,11 @@ impl Vault {
             files.extend(p.starts_with(&inside).then_some(p));
             Ok(())
         })?;
+        let cards = self.own(self.root.join(META_DIR).join("meta").join(&rel))?;
+        for p in &files {
+            self.mark_path(p)?; // an error is said before anything is deleted
+        }
         trash::delete(&abs).with_context(|| format!("move {rel} to the recycle bin"))?;
-        let cards = self.root.join(META_DIR).join("meta").join(&rel);
         if cards.exists() {
             trash::delete(&cards)?;
         }
@@ -489,18 +506,18 @@ impl Vault {
 
     /// Moves what Orbis keeps about a file after the file itself: card, versions, agent mark.
     fn carry(&self, from: &str, to: &str) -> Result<()> {
-        let (sa, sb) = (self.sidecar_path(from), self.sidecar_path(to));
+        let (sa, sb) = (self.sidecar_path(from)?, self.sidecar_path(to)?);
         if sa.exists() {
             fs::create_dir_all(sb.parent().unwrap())?;
             fs::rename(sa, sb)?;
         }
         // Versions follow the file, joining any left by a deleted file of that name.
-        let (ha, hb) = (self.history_dir(from), self.history_dir(to));
+        let (ha, hb) = (self.history_dir(from)?, self.history_dir(to)?);
         for id in self.history(from)? {
             fs::create_dir_all(&hb)?;
             fs::rename(ha.join(&id), hb.join(&id))?;
         }
-        let (ma, mb) = (self.mark_path(from), self.mark_path(to));
+        let (ma, mb) = (self.mark_path(from)?, self.mark_path(to)?);
         if ma.exists() {
             // It holds the path too, which a shortened name is found by.
             let mark = AgentChange { path: to.into(), ..self.read_mark(from)? };
@@ -518,7 +535,7 @@ impl Vault {
         if !abs.is_file() {
             return Ok(());
         }
-        let dir = self.history_dir(&rel);
+        let dir = self.history_dir(&rel)?;
         let newest = self.history(&rel)?.into_iter().next().map(|id| dir.join(id));
         if newest.is_some_and(|p| same_content(&p, &abs).unwrap_or(false)) {
             return Ok(()); // already kept
@@ -531,7 +548,7 @@ impl Vault {
         let last = self.history(&rel)?.first().and_then(|id| chrono::NaiveDateTime::parse_from_str(id, ID).ok());
         let id = last.map_or(now, |l| now.max(l + chrono::Duration::microseconds(1))).format(ID).to_string();
         // Not fs::copy: on macOS that clones, which reports the original as changed.
-        std::io::copy(&mut fs::File::open(&abs)?, &mut fs::File::create(dir.join(id))?)?;
+        std::io::copy(&mut fs::File::open(&abs)?, &mut fs::File::create_new(self.own(dir.join(id))?)?)?;
         let all = self.history(&rel)?;
         let base = self.read_mark(&rel).ok().and_then(|c| c.base); // undo still needs this one
         for old in all.iter().skip(MAX_HISTORY).filter(|id| Some(*id) != base.as_ref()) {
@@ -542,7 +559,7 @@ impl Vault {
 
     /// Ids of the saved versions of a file, newest first.
     pub fn history(&self, rel: &str) -> Result<Vec<String>> {
-        let Ok(rd) = fs::read_dir(self.history_dir(&clean(rel)?)) else { return Ok(vec![]) };
+        let Ok(rd) = fs::read_dir(self.history_dir(&clean(rel)?)?) else { return Ok(vec![]) };
         let mut ids: Vec<String> = rd
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
@@ -568,7 +585,7 @@ impl Vault {
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
             bail!("invalid version {id:?}");
         }
-        fs::read(self.history_dir(&clean(rel)?).join(id)).with_context(|| format!("no version {id} of {rel}"))
+        fs::read(self.own(self.history_dir(&clean(rel)?)?.join(id))?).with_context(|| format!("no version {id} of {rel}"))
     }
 
     /// Records that agent `by` just changed `rel` (after a snapshot, unless it's
@@ -585,7 +602,7 @@ impl Vault {
             }
         }
         let c = AgentChange { revision: self.revision(&rel)?, by: by.into(), at: Utc::now(), base, path: rel };
-        write_atomic(&self.mark_path(&c.path), &serde_json::to_vec(&c)?)
+        write_atomic(&self.mark_path(&c.path)?, &serde_json::to_vec(&c)?)
     }
 
     /// The unaccepted agent change to `rel`, if its content is still what the agent left.
@@ -603,7 +620,7 @@ impl Vault {
             .filter_map(|e| {
                 let path = e.path().strip_prefix(&dir).ok()?.to_str()?.replace('\\', "/");
                 let own = || Some(serde_json::from_slice::<AgentChange>(&fs::read(e.path()).ok()?).ok()?.path);
-                self.agent_change(path.strip_suffix(".json")?).or_else(|| self.agent_change(&own().filter(|p| self.mark_path(p) == e.path())?))
+                self.agent_change(path.strip_suffix(".json")?).or_else(|| self.agent_change(&own().filter(|p| self.mark_path(p).is_ok_and(|m| m == e.path()))?))
             })
             .collect();
         out.sort_by_key(|c| std::cmp::Reverse(c.at));
@@ -612,7 +629,7 @@ impl Vault {
 
     /// Accepts the agent's change.
     pub fn keep_change(&self, rel: &str) -> Result<()> {
-        match fs::remove_file(self.mark_path(&clean(rel)?)) {
+        match fs::remove_file(self.mark_path(&clean(rel)?)?) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
@@ -630,12 +647,12 @@ impl Vault {
         Ok(c.base.is_some())
     }
 
-    fn mark_path(&self, rel: &str) -> PathBuf {
+    fn mark_path(&self, rel: &str) -> Result<PathBuf> {
         self.kept("agent", rel, ".json")
     }
 
     fn read_mark(&self, rel: &str) -> Result<AgentChange> {
-        Ok(serde_json::from_slice(&fs::read(self.mark_path(rel))?)?)
+        Ok(serde_json::from_slice(&fs::read(self.mark_path(rel)?)?)?)
     }
 
     /// `rel`, or `rel` with -2, -3 … appended if that name is taken.
@@ -650,7 +667,7 @@ impl Vault {
         cand // an invalid path surfaces as an error on write
     }
 
-    fn history_dir(&self, rel: &str) -> PathBuf {
+    fn history_dir(&self, rel: &str) -> Result<PathBuf> {
         // The suffix keeps "a" (a file) and "a/b" (inside a folder) apart.
         self.kept("history", rel, ".versions")
     }
@@ -661,7 +678,7 @@ impl Vault {
         for k in ["path", "type", "updated"] {
             m.remove(k);
         }
-        write_atomic(&self.sidecar_path(&c.path), &serde_json::to_vec_pretty(&v)?)
+        write_atomic(&self.sidecar_path(&c.path)?, &serde_json::to_vec_pretty(&v)?)
     }
 }
 

@@ -397,7 +397,7 @@ impl Vault {
             }
             if let Some(mut m) = mark.filter(|m| m.revision == revision_of(text.as_bytes())) {
                 m.revision = revision_of(next.as_bytes());
-                write_atomic(&self.mark_path(src), &serde_json::to_vec(&m).context("agent mark")?)?;
+                write_atomic(&self.mark_path(src)?, &serde_json::to_vec(&m).context("agent mark")?)?;
             }
             out.updated.push(src.clone());
         }
