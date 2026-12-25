@@ -296,8 +296,17 @@ fn relink(text: &str, was: &str, src: &str, moves: &HashMap<String, String>, old
 fn line_at(text: &str, at: usize) -> String {
     let a = text[..at].rfind('\n').map_or(0, |i| i + 1);
     let b = text[at..].find('\n').map_or(text.len(), |i| at + i);
-    let lead = text[a..at].chars().count().saturating_sub(60);
-    text[a..b].trim_end().chars().skip(lead).take(160).collect::<String>().trim().to_string()
+    let (line, at) = (text[a..b].trim_end(), at - a);
+    let mut from = line[..at].char_indices().rev().nth(59).map_or(0, |(i, _)| i);
+    if from > 0 {
+        from += line[from..at].find(char::is_whitespace).unwrap_or(0);
+    }
+    let mut to = line[from..].char_indices().nth(160).map_or(line.len(), |(i, _)| from + i);
+    if to < line.len() {
+        to = line[at..to].rfind(char::is_whitespace).map_or(to, |i| at + i);
+    }
+    let (before, after) = (if from > 0 { "…" } else { "" }, if to < line.len() { "…" } else { "" });
+    format!("{before}{}{after}", line[from..to].trim())
 }
 
 impl Vault {
