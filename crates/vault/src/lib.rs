@@ -501,8 +501,9 @@ impl Vault {
         if ma.exists() {
             // It holds the path too, which a shortened name is found by.
             let mark = AgentChange { path: to.into(), ..self.read_mark(from)? };
+            fs::create_dir_all(mb.parent().unwrap())?;
+            fs::rename(ma, &mb)?; // moved first: a name that only changes case is one file
             write_atomic(&mb, &serde_json::to_vec(&mark)?)?;
-            fs::remove_file(ma)?;
         }
         Ok(())
     }
@@ -551,7 +552,10 @@ impl Vault {
     /// Puts a saved version back; the version it replaces is kept in history too.
     pub fn restore(&self, rel: &str, id: &str) -> Result<()> {
         let data = self.version(rel, id)?;
-        let Ok(now) = self.read_raw(rel) else { return self.write_raw(rel, &data) };
+        if !self.resolve(rel)?.exists() {
+            return self.write_raw(rel, &data);
+        }
+        let now = self.read_raw(rel)?;
         self.snapshot(rel)?;
         self.replace_raw(rel, &now, &data)
     }

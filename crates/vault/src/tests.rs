@@ -582,7 +582,8 @@ fn folders_move_with_everything_in_them() {
 fn a_save_never_replaces_what_another_program_is_writing() {
     use std::io::Write as _;
     let (_d, v) = open();
-    let saves: [(&str, fn(&Vault) -> Result<()>); 6] = [
+    type Save = fn(&Vault) -> Result<()>;
+    let saves: [(&str, Save); 6] = [
         ("notes/raw.md", |v| v.replace_raw("notes/raw.md", b"old [[raw]] #tag\n", b"ours")),
         ("notes/property.md", |v| v.set_property("notes/property.md", "a", Some(&1.into())).map(drop)),
         ("notes/title.md", |v| v.set_title("notes/title.md", "Mine")),
@@ -636,7 +637,7 @@ fn long_names_and_paths_are_saved_like_any_other() {
         assert_eq!(v.rename_linked(&at, &to).unwrap().path, to);
         assert_eq!(v.read(&to).unwrap().0.title, "Card", "{to}");
         assert_eq!(v.history(&to).unwrap().len(), 1, "{to}");
-        assert_eq!(v.agent_changes().into_iter().map(|c| c.path).collect::<Vec<_>>(), [to.clone()]);
+        assert_eq!(v.agent_changes().into_iter().map(|c| c.path).collect::<Vec<_>>(), std::slice::from_ref(&to));
         at = to;
     }
     for path in [format!("notes/{}.md", &long[..long.char_indices().nth(251).unwrap().0]), format!("{deep}/n.md")] {
@@ -664,4 +665,33 @@ fn saving_through_a_link_changes_the_file_it_leads_to() {
     v.write_raw("notes/link.md", b"two").unwrap();
     assert_eq!(v.read_raw("notes/real.md").unwrap(), b"two");
     assert!(link.is_symlink());
+}
+
+#[test]
+fn changing_only_the_case_of_a_name_keeps_the_agent_mark() {
+    let (_d, v) = open();
+    v.write_raw("notes/plan.md", b"one").unwrap();
+    v.mark_agent("notes/plan.md", "bot", true).unwrap();
+    v.rename_linked("notes/plan.md", "notes/Plan.md").unwrap();
+    assert_eq!(v.agent_changes().into_iter().map(|c| c.path).collect::<Vec<_>>(), ["notes/Plan.md"]);
+}
+
+/// A file that can't be read right now has no version of its text kept, so it isn't replaced.
+#[test]
+#[cfg(windows)]
+fn restore_never_replaces_what_it_could_not_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_d, v) = open();
+    v.write_raw("notes/a.md", b"old").unwrap();
+    v.snapshot("notes/a.md").unwrap();
+    v.write_raw("notes/a.md", b"newest").unwrap();
+    let id = v.history("notes/a.md").unwrap()[0].clone();
+    let held = fs::File::options().read(true).share_mode(0).open(v.root.join("notes/a.md")).unwrap();
+    let freed = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(held);
+    });
+    assert!(v.restore("notes/a.md", &id).is_err());
+    freed.join().unwrap();
+    assert_eq!(v.read_raw("notes/a.md").unwrap(), b"newest");
 }

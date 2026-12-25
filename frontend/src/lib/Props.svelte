@@ -16,7 +16,9 @@
     onset(key, kind === 'checkbox' ? false : kind === 'number' ? 0 : kind === 'list' ? [] : kind === 'date' ? today() : '')
     name = ''
   }
+  let touched: EventTarget | null = null // the field typed in and not reported yet
   function change(key: string, k: Kind, el: HTMLInputElement) {
+    touched = null
     const v = k === 'checkbox' ? el.checked : parse(k, el.value)
     // An emptied field keeps the property; the × removes it.
     onset(key, v ?? '')
@@ -24,7 +26,7 @@
   /** The value being typed, which a field only reports once it is left: a key can close the file before that. */
   export function typed(): [string, Value] | null {
     const el = document.activeElement
-    if (!(el instanceof HTMLInputElement) || !el.matches('.prop > input.val')) return null
+    if (!(el instanceof HTMLInputElement) || el !== touched || el.validity.badInput) return null
     const key = el.getAttribute('aria-label')!
     return key in props && el.value !== show(props[key]) ? [key, parse(kindOf(props[key]), el.value) ?? ''] : null
   }
@@ -41,7 +43,7 @@
       <span class="val"><input type="checkbox" checked={value} aria-label={key} onchange={(e) => change(key, k, e.currentTarget)} /></span>
     {:else}
       <input class="val" type={k === 'list' ? 'text' : k} value={show(value)} aria-label={key} step="any"
-        onchange={(e) => change(key, k, e.currentTarget)} onkeydown={(e) => e.key === 'Enter' && e.currentTarget.blur()} />
+        oninput={(e) => (touched = e.currentTarget)} onchange={(e) => change(key, k, e.currentTarget)} onkeydown={(e) => e.key === 'Enter' && e.currentTarget.blur()} />
     {/if}
     <button type="button" class="drop" aria-label="Remove property {key}" onclick={() => onset(key, null)}>×</button>
   </div>

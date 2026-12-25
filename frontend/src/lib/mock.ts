@@ -194,6 +194,7 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
       return path
     }
     case 'save_card': {
+      if ((window as any).__mock.failCard) throw (window as any).__mock.failCard
       const c = a.card as Card
       const body = read(c.path).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '')
       write(c.path, `---\ntitle: ${c.title}\nsummary: ${c.summary}\ntags: ${(c.tags ?? []).join(', ')}\n---\n${body}`)

@@ -675,17 +675,21 @@
     try {
       if (editor && !(await editor.flush())) return false
       await api.saveCard(card)
+      worked()
       await refresh()
       await reloadAll()
       return true
     } catch (e) { fail(e); return false }
   }
 
+  /** What fails after a save that worked is worth its own warning. */
+  function worked() { closeWarned = false; warned.clear() }
+
   function saved(path: string, content: string, revision: string) {
     const d = sideOf(path)?.doc
     if (d) { d.content = content; d.revision = revision }
     if (error.startsWith("Can't save")) error = '' // it worked this time
-    closeWarned = false // what fails later is worth its own warning
+    worked()
     refresh()
   }
 

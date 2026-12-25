@@ -22,4 +22,20 @@ export default async ({ check, js, until, click, key, type, at, openItem, edit, 
   await openItem('Long handbook'); await openItem('Losing')
   await click(await at('input[aria-label="status"]')); await key('End'); await type('-HALF'); await key('Tab', 2)
   check('a property still being typed is saved when a key leaves the file', await until(`window.__mock.read('${file}').includes('todo-HALF')`), await disk(file))
+
+  // A field shows some values otherwise than they are written: only looking at one changes nothing.
+  const lines = '---\nwhen: 2024-02-30\n---\n# Looking\n\ntext'
+  await agentWrites('notes/looking.md', lines); await openItem('Looking')
+  await click(await at('input[aria-label="when"]')); await key('Tab', 2); await openItem('Losing'); await openItem('Looking')
+  check('a property that was only clicked stays as it was', await js(`return window.__mock.read('notes/looking.md') === ${JSON.stringify(lines)}`), await disk('notes/looking.md'))
+
+  // The info panel's own warning, asked for again after a save that worked.
+  const panel = (on) => js(`window.__mock.failCard = ${on ? `'broken card'` : `''`}`)
+  const title = async (t) => { await click(await at('aside[aria-label="Card"] textarea')); await key('End'); await type(t) }
+  await openItem('Losing'); await panel(true); await title(' A')
+  check('closing warns about the info panel', /again/.test(await close()))
+  await panel(false); await js(`document.querySelector('aside[aria-label="Card"] form').requestSubmit()`); await until(`!!window.__mock.read('${file}').match(/ A/)`)
+  await panel(true); await title(' B'); await key('Shift')
+  check('and again after it was saved in between', /again/.test(await close()), await js(`return document.querySelector('.error')?.innerText`))
+  await panel(false)
 }
