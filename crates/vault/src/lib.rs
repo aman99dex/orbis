@@ -333,10 +333,10 @@ impl Vault {
                 None => content.to_vec(),
             };
             self.snapshot(&c.path)?;
-            write_over(&abs, was.as_deref(), &out)?;
+            write_over(&through(&abs), was.as_deref(), &out)?;
         } else {
             self.snapshot(&c.path)?;
-            write_over(&abs, was.as_deref(), content)?;
+            write_over(&through(&abs), was.as_deref(), content)?;
             strip_body_links(&mut c, &String::from_utf8_lossy(content), &[]);
             self.write_sidecar(&c)?;
         }
@@ -346,13 +346,13 @@ impl Vault {
     /// Saves bytes exactly as given (the human editor path). The card is
     /// whatever the frontmatter or existing sidecar says.
     pub fn write_raw(&self, rel: &str, content: &[u8]) -> Result<()> {
-        write_atomic(&self.resolve(rel)?, content)
+        write_atomic(&through(&self.resolve(rel)?), content)
     }
 
     /// `write_raw`, if the file still holds `old`. For every change worked out from what was read:
     /// other programs don't take our lock.
     pub fn replace_raw(&self, rel: &str, old: &[u8], content: &[u8]) -> Result<()> {
-        write_over(&self.resolve(rel)?, Some(old), content)
+        write_over(&through(&self.resolve(rel)?), Some(old), content)
     }
 
     /// Changes only the title.
@@ -979,6 +979,11 @@ fn dedupe(v: &mut Vec<String>) {
     v.retain(|s| !s.is_empty() && seen.insert(s.clone()));
 }
 
+/// The file a link leads to, so a save changes that and not the link.
+fn through(abs: &Path) -> PathBuf {
+    fs::canonicalize(abs).unwrap_or_else(|_| abs.to_path_buf())
+}
+
 /// Temp file + rename, so a crash never leaves half a file.
 fn write_atomic(abs: &Path, data: &[u8]) -> Result<()> {
     write_over(abs, None, data)
@@ -990,8 +995,8 @@ fn write_over(abs: &Path, old: Option<&[u8]>, data: &[u8]) -> Result<()> {
     let file = abs.file_name().context("no file name")?;
     fs::create_dir_all(dir)?;
     let name = file.to_string_lossy().into_owned();
-    // The real place: what a link leads to is changed, not the link, and Windows takes long paths in this form only.
-    let abs = &fs::canonicalize(abs).or_else(|_| fs::canonicalize(dir).map(|d| d.join(file))).unwrap_or_else(|_| abs.to_path_buf());
+    // Windows takes long paths in this form only.
+    let abs = &fs::canonicalize(dir).map_or_else(|_| abs.to_path_buf(), |d| d.join(file));
     let dir = abs.parent().context("no parent folder")?;
     // Replacing a file by renaming over it would ignore this on macOS and Linux.
     if fs::metadata(abs).is_ok_and(|m| m.permissions().readonly()) {
