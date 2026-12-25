@@ -107,6 +107,10 @@ fn save(v: &Vault, saves: &Saves, path: &str, content: &str, revision: &str) -> 
         if as_text(path, old.clone()).is_none() {
             bail!("{path} isn't a text file that can be edited here");
         }
+        // Saved once, it could never be opened or saved here again.
+        if content.len() > MAX_TEXT {
+            bail!("Can't save {path}: it would be over 8 MB, the most Orbis can edit. Take something out, or copy the text elsewhere");
+        }
         // Bytes this app didn't write (an agent's, say) are always kept.
         let keep = written.get(path).filter(|(t, ours)| *ours == revision && t.elapsed() < SNAPSHOT_EVERY);
         let since = match keep {
@@ -1253,6 +1257,19 @@ mod tests {
             assert!(new_file(&v, "note", "x", Some(bad)).is_err(), "{bad}");
         }
         assert!(v.read_raw("work/q1/in.md").unwrap().ends_with(b"# In\n\n"));
+    }
+
+    #[test]
+    fn a_save_never_makes_a_file_too_big_to_save_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        v.write_raw("notes/a.md", b"one").unwrap();
+        let r = v.revision("notes/a.md").unwrap();
+        let said = save(&v, &Saves::default(), "notes/a.md", &"x".repeat(MAX_TEXT + 1), &r).unwrap_err().to_string();
+        assert!(said.starts_with("Can't save") && said.contains("8 MB"), "{said}");
+        assert_eq!(v.read_raw("notes/a.md").unwrap(), b"one");
+        save(&v, &Saves::default(), "notes/a.md", &"x".repeat(MAX_TEXT), &r).unwrap();
+        assert!(doc(&v, "notes/a.md").unwrap().text);
     }
 
     #[test]
