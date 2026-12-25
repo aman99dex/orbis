@@ -93,18 +93,18 @@ fn as_text(path: &str, raw: Vec<u8>) -> Option<String> {
 fn save(v: &Vault, saves: &Saves, path: &str, content: &str, revision: &str) -> Result<String> {
     let mut written = lock(saves);
     let _files = v.lock()?;
-    match v.revision(path) {
-        Ok(now) if now == revision => {}
+    let old = match v.read_raw(path) {
+        Ok(now) if orbis_vault::revision_of(&now) == revision => now,
         Ok(_) => bail!("CONFLICT: {path} changed on disk since it was opened"),
         Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {
             bail!("CONFLICT: {path} was moved or deleted since it was opened")
         }
         Err(e) => return Err(e),
-    }
+    };
     let new = orbis_vault::revision_of(content.as_bytes());
     if new != revision {
         // `open_doc` gave no text for these, so whatever this is, it isn't an edit of the file.
-        if as_text(path, v.read_raw(path)?).is_none() {
+        if as_text(path, old.clone()).is_none() {
             bail!("{path} isn't a text file that can be edited here");
         }
         // Bytes this app didn't write (an agent's, say) are always kept.
@@ -116,7 +116,7 @@ fn save(v: &Vault, saves: &Saves, path: &str, content: &str, revision: &str) -> 
                 Instant::now()
             }
         };
-        v.write_raw(path, content.as_bytes())?;
+        v.replace_raw(path, &old, content.as_bytes())?;
         written.insert(path.to_string(), (since, new.clone()));
     }
     Ok(new)

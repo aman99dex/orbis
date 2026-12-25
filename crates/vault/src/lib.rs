@@ -173,7 +173,20 @@ impl Vault {
 
     /// Where the card for a non-Markdown file lives.
     pub fn sidecar_path(&self, rel: &str) -> PathBuf {
-        self.root.join(META_DIR).join("meta").join(format!("{rel}.json"))
+        self.kept("meta", rel, ".json")
+    }
+
+    /// Where Orbis keeps something about the file `rel`: under its own name with `suffix`, or a
+    /// shortened one if the disk doesn't take a name that long.
+    fn kept(&self, what: &str, rel: &str, suffix: &str) -> PathBuf {
+        let dir = self.root.join(META_DIR).join(what);
+        let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+        let long = |s: &str| if cfg!(windows) { s.encode_utf16().count() } else { s.len() };
+        if long(name) + suffix.len() <= 255 {
+            return dir.join(format!("{rel}{suffix}"));
+        }
+        let start: String = name.chars().take(40).collect();
+        dir.join(folder).join(format!("{start}~{}{suffix}", revision_of(name.as_bytes())))
     }
 
     /// Calls `f` for every content file; hidden files and folders are skipped,
@@ -274,7 +287,7 @@ impl Vault {
             out = format!("{bom}{}", body.strip_prefix("\r\n").or_else(|| body.strip_prefix('\n')).unwrap_or(body)).into_bytes();
         }
         self.snapshot(rel)?;
-        write_atomic(&self.resolve(rel)?, &out)?;
+        self.replace_raw(rel, &raw, &out)?;
         Ok(true)
     }
 
@@ -305,11 +318,12 @@ impl Vault {
     pub fn write(&self, mut c: Card, content: &[u8]) -> Result<Card> {
         let (rel, abs) = self.at(&c.path)?;
         c.path = rel;
+        let was = fs::read(&abs).ok();
         if is_md(&c.path) {
             let text = std::str::from_utf8(content).ok().filter(|t| !text::broken_frontmatter(t));
             let out = match text {
                 Some(text) => {
-                    let old = fs::read(&abs).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                    let old = String::from_utf8_lossy(was.as_deref().unwrap_or_default());
                     let (fm, body) = split_frontmatter(text);
                     let mut stored = Card::default();
                     apply_front(&mut stored, &parse_front(fm)?);
@@ -319,10 +333,10 @@ impl Vault {
                 None => content.to_vec(),
             };
             self.snapshot(&c.path)?;
-            write_atomic(&abs, &out)?;
+            write_over(&abs, was.as_deref(), &out)?;
         } else {
             self.snapshot(&c.path)?;
-            write_atomic(&abs, content)?;
+            write_over(&abs, was.as_deref(), content)?;
             strip_body_links(&mut c, &String::from_utf8_lossy(content), &[]);
             self.write_sidecar(&c)?;
         }
@@ -333,6 +347,12 @@ impl Vault {
     /// whatever the frontmatter or existing sidecar says.
     pub fn write_raw(&self, rel: &str, content: &[u8]) -> Result<()> {
         write_atomic(&self.resolve(rel)?, content)
+    }
+
+    /// `write_raw`, if the file still holds `old`. For every change worked out from what was read:
+    /// other programs don't take our lock.
+    pub fn replace_raw(&self, rel: &str, old: &[u8], content: &[u8]) -> Result<()> {
+        write_over(&self.resolve(rel)?, Some(old), content)
     }
 
     /// Changes only the title.
@@ -374,7 +394,7 @@ impl Vault {
             return Ok(());
         }
         self.snapshot(&c.path)?;
-        write_atomic(&self.resolve(&c.path)?, &out)
+        self.replace_raw(&c.path, &raw, &out)
     }
 
     /// Copies an outside file into the vault, in the folder for its type.
@@ -457,7 +477,10 @@ impl Vault {
         }
         fs::create_dir_all(b.parent().unwrap())?;
         fs::rename(&a, &b)?;
-        self.carry(&from, &to)?;
+        // The file has moved: an error now would leave the links to it as they were.
+        if let Err(e) = self.carry(&from, &to) {
+            eprintln!("orbis: the card or versions of {from} stayed behind: {e:#}");
+        }
         Ok(to)
     }
 
@@ -476,8 +499,10 @@ impl Vault {
         }
         let (ma, mb) = (self.mark_path(from), self.mark_path(to));
         if ma.exists() {
-            fs::create_dir_all(mb.parent().unwrap())?;
-            fs::rename(ma, mb)?;
+            // It holds the path too, which a shortened name is found by.
+            let mark = AgentChange { path: to.into(), ..self.read_mark(from)? };
+            write_atomic(&mb, &serde_json::to_vec(&mark)?)?;
+            fs::remove_file(ma)?;
         }
         Ok(())
     }
@@ -526,8 +551,9 @@ impl Vault {
     /// Puts a saved version back; the version it replaces is kept in history too.
     pub fn restore(&self, rel: &str, id: &str) -> Result<()> {
         let data = self.version(rel, id)?;
+        let Ok(now) = self.read_raw(rel) else { return self.write_raw(rel, &data) };
         self.snapshot(rel)?;
-        self.write_raw(rel, &data)
+        self.replace_raw(rel, &now, &data)
     }
 
     /// The text of a saved version.
@@ -567,7 +593,11 @@ impl Vault {
         let dir = self.root.join(META_DIR).join("agent");
         let files = walkdir::WalkDir::new(&dir).into_iter().flatten().filter(|e| e.file_type().is_file());
         let mut out: Vec<_> = files
-            .filter_map(|e| self.agent_change(e.path().strip_prefix(&dir).ok()?.to_str()?.replace('\\', "/").strip_suffix(".json")?))
+            .filter_map(|e| {
+                let path = e.path().strip_prefix(&dir).ok()?.to_str()?.replace('\\', "/");
+                let own = || Some(serde_json::from_slice::<AgentChange>(&fs::read(e.path()).ok()?).ok()?.path);
+                self.agent_change(path.strip_suffix(".json")?).or_else(|| self.agent_change(&own().filter(|p| self.mark_path(p) == e.path())?))
+            })
             .collect();
         out.sort_by_key(|c| std::cmp::Reverse(c.at));
         out
@@ -594,7 +624,7 @@ impl Vault {
     }
 
     fn mark_path(&self, rel: &str) -> PathBuf {
-        self.root.join(META_DIR).join("agent").join(format!("{rel}.json"))
+        self.kept("agent", rel, ".json")
     }
 
     fn read_mark(&self, rel: &str) -> Result<AgentChange> {
@@ -615,7 +645,7 @@ impl Vault {
 
     fn history_dir(&self, rel: &str) -> PathBuf {
         // The suffix keeps "a" (a file) and "a/b" (inside a folder) apart.
-        self.root.join(META_DIR).join("history").join(format!("{rel}.versions"))
+        self.kept("history", rel, ".versions")
     }
 
     fn write_sidecar(&self, c: &Card) -> Result<()> {
@@ -951,9 +981,18 @@ fn dedupe(v: &mut Vec<String>) {
 
 /// Temp file + rename, so a crash never leaves half a file.
 fn write_atomic(abs: &Path, data: &[u8]) -> Result<()> {
+    write_over(abs, None, data)
+}
+
+/// `write_atomic`; with `old`, only over a file that still holds exactly that.
+fn write_over(abs: &Path, old: Option<&[u8]>, data: &[u8]) -> Result<()> {
     let dir = abs.parent().context("no parent folder")?;
+    let file = abs.file_name().context("no file name")?;
     fs::create_dir_all(dir)?;
-    let name = abs.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let name = file.to_string_lossy().into_owned();
+    // The real place: what a link leads to is changed, not the link, and Windows takes long paths in this form only.
+    let abs = &fs::canonicalize(abs).or_else(|_| fs::canonicalize(dir).map(|d| d.join(file))).unwrap_or_else(|_| abs.to_path_buf());
+    let dir = abs.parent().context("no parent folder")?;
     // Replacing a file by renaming over it would ignore this on macOS and Linux.
     if fs::metadata(abs).is_ok_and(|m| m.permissions().readonly()) {
         bail!("Can't save {name}: it is read-only");
@@ -972,16 +1011,25 @@ fn write_atomic(abs: &Path, data: &[u8]) -> Result<()> {
     // Windows refuses to replace a file while another program (an agent, a virus
     // scanner, OneDrive) has it open, usually for milliseconds: try again for a second.
     for left in (0..20).rev() {
-        let e = match tmp.persist(abs) {
-            Ok(_) => return Ok(()),
+        // Looked at each time, right before replacing it: what keeps it busy may be writing to it.
+        let same = old.map_or(Ok(true), |old| fs::read(abs).map(|now| now == old));
+        let error = match same {
+            Ok(true) => match tmp.persist(abs) {
+                Ok(_) => return Ok(()),
+                Err(e) => {
+                    tmp = e.file;
+                    e.error
+                }
+            },
+            Ok(false) => bail!("CONFLICT: {name} was changed by another program just now"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("CONFLICT: {name} was moved or deleted just now"),
             Err(e) => e,
         };
-        let busy = cfg!(windows) && (e.error.kind() == std::io::ErrorKind::PermissionDenied || e.error.raw_os_error() == Some(32));
+        let busy = cfg!(windows) && (error.kind() == std::io::ErrorKind::PermissionDenied || matches!(error.raw_os_error(), Some(32 | 33)));
         if !busy || left == 0 {
             let why = if busy { ": another program is using it, or you don't have permission" } else { "" };
-            return Err(e.error).context(format!("Can't save {name}{why}"));
+            return Err(error).context(format!("Can't save {name}{why}"));
         }
-        tmp = e.file;
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     unreachable!("the last try returns")

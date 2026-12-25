@@ -22,9 +22,8 @@ fn append(v: &Vault, text: &str, now: NaiveDateTime) -> Result<String> {
     }
     let date = now.format("%Y-%m-%d").to_string();
     let path = format!("notes/daily/{date}.md");
-    let mut body = if v.resolve(&path)?.exists() {
-        v.read_raw(&path)?
-    } else {
+    let was = if v.resolve(&path)?.exists() { Some(v.read_raw(&path)?) } else { None };
+    let mut body = was.clone().unwrap_or_else(|| {
         let fill = |t: String| {
             // The same two fields `fill` in frontend/src/lib/notes.ts knows.
             let mut out = t;
@@ -37,7 +36,7 @@ fn append(v: &Vault, text: &str, now: NaiveDateTime) -> Result<String> {
         };
         let template = v.read_raw("templates/daily.md").ok().and_then(|raw| String::from_utf8(raw).ok());
         template.map_or_else(|| format!("# {date}\n\n"), fill).into_bytes()
-    };
+    });
     // The file keeps its own line endings, and nothing already in it changes.
     let eol = if body.windows(2).any(|w| w == b"\r\n") { "\r\n" } else { "\n" };
     if !body.is_empty() && !body.ends_with(b"\n") {
@@ -45,7 +44,10 @@ fn append(v: &Vault, text: &str, now: NaiveDateTime) -> Result<String> {
     }
     let line = format!("- {} {}\n", now.format("%H:%M"), text.replace('\n', "\n  ")).replace('\n', eol);
     body.extend_from_slice(line.as_bytes());
-    v.write_raw(&path, &body)?;
+    match was {
+        Some(was) => v.replace_raw(&path, &was, &body)?,
+        None => v.write_raw(&path, &body)?,
+    }
     Ok(path)
 }
 

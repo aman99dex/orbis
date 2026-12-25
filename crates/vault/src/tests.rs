@@ -576,3 +576,92 @@ fn folders_move_with_everything_in_them() {
     assert!(v.read_raw("archive/Old work/a.md").is_ok());
     assert!(v.trash_folder("notes/c.md").is_err() && v.trash_folder("../x").is_err());
 }
+
+/// Another program is half way through writing the file when Orbis wants to replace it.
+#[test]
+fn a_save_never_replaces_what_another_program_is_writing() {
+    use std::io::Write as _;
+    let (_d, v) = open();
+    let saves: [(&str, fn(&Vault) -> Result<()>); 6] = [
+        ("notes/raw.md", |v| v.replace_raw("notes/raw.md", b"old [[raw]] #tag\n", b"ours")),
+        ("notes/property.md", |v| v.set_property("notes/property.md", "a", Some(&1.into())).map(drop)),
+        ("notes/title.md", |v| v.set_title("notes/title.md", "Mine")),
+        ("notes/agent.md", |v| v.write(card("notes/agent.md"), b"agent").map(drop)),
+        ("notes/tag.md", |v| v.retag("tag", Some("other")).and_then(|o| if o.skipped.iter().any(|s| s.path == "notes/tag.md") { bail!("{:?}", o.skipped) } else { Ok(()) })),
+        ("notes/version.md", |v| v.restore("notes/version.md", &v.history("notes/version.md")?[0])),
+    ];
+    for (path, save) in saves {
+        v.write_raw(path, b"first").unwrap();
+        v.snapshot(path).unwrap();
+        v.write_raw(path, b"old [[raw]] #tag\n").unwrap();
+        let mut theirs = fs::File::options().append(true).open(v.root.join(path)).unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            theirs.write_all(b"THEIR WORK").unwrap();
+        });
+        let said = save(&v);
+        t.join().unwrap();
+        let now = String::from_utf8(v.read_raw(path).unwrap()).unwrap();
+        // Elsewhere than on Windows an open file can be replaced, and the other program writes to the old one.
+        if cfg!(windows) {
+            assert!(now.contains("THEIR WORK"), "{path}: {now:?}, and Orbis said {said:?}");
+            assert!(format!("{:#}", said.unwrap_err()).contains("CONFLICT"), "{path}");
+        }
+    }
+}
+
+#[test]
+fn a_save_checks_the_file_is_the_one_it_read() {
+    let (_d, v) = open();
+    v.write_raw("notes/a.md", b"theirs").unwrap();
+    assert!(v.replace_raw("notes/a.md", b"what we read", b"ours").unwrap_err().to_string().starts_with("CONFLICT"));
+    assert_eq!(v.read_raw("notes/a.md").unwrap(), b"theirs");
+    fs::remove_file(v.root.join("notes/a.md")).unwrap();
+    assert!(v.replace_raw("notes/a.md", b"theirs", b"ours").unwrap_err().to_string().starts_with("CONFLICT"));
+    assert!(!v.root.join("notes/a.md").exists());
+}
+
+/// The longest names a disk takes, and paths past Windows' old limit of 260 letters.
+#[test]
+fn long_names_and_paths_are_saved_like_any_other() {
+    let (_d, v) = open();
+    let deep = vec!["d".repeat(60); 6].join("/");
+    let long = if cfg!(windows) { "न".repeat(252) } else { "n".repeat(252) };
+    v.write_raw("notes/start.txt", b"0").unwrap();
+    v.set_title("notes/start.txt", "Card").unwrap();
+    v.snapshot("notes/start.txt").unwrap();
+    v.mark_agent("notes/start.txt", "bot", true).unwrap();
+    let mut at = "notes/start.txt".to_string();
+    for to in [format!("notes/{}.txt", &long[..long.char_indices().nth(251).unwrap().0]), format!("{deep}/n.txt"), "notes/end.txt".into()] {
+        assert_eq!(v.rename_linked(&at, &to).unwrap().path, to);
+        assert_eq!(v.read(&to).unwrap().0.title, "Card", "{to}");
+        assert_eq!(v.history(&to).unwrap().len(), 1, "{to}");
+        assert_eq!(v.agent_changes().into_iter().map(|c| c.path).collect::<Vec<_>>(), [to.clone()]);
+        at = to;
+    }
+    for path in [format!("notes/{}.md", &long[..long.char_indices().nth(251).unwrap().0]), format!("{deep}/n.md")] {
+        v.write_raw(&path, b"one").unwrap();
+        v.snapshot(&path).unwrap();
+        v.write_raw(&path, b"two").unwrap();
+        v.mark_agent(&path, "bot", false).unwrap();
+        assert!(v.agent_changes().iter().any(|c| c.path == path));
+        v.undo_change(&path).unwrap();
+        assert_eq!(v.read_raw(&path).unwrap(), b"one");
+    }
+}
+
+#[test]
+fn saving_through_a_link_changes_the_file_it_leads_to() {
+    let (_d, v) = open();
+    v.write_raw("notes/real.md", b"one").unwrap();
+    let (real, link) = (v.root.join("notes/real.md"), v.root.join("notes/link.md"));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_file(&real, &link).is_err() {
+        return; // Windows lets only some people make them
+    }
+    v.write_raw("notes/link.md", b"two").unwrap();
+    assert_eq!(v.read_raw("notes/real.md").unwrap(), b"two");
+    assert!(link.is_symlink());
+}
