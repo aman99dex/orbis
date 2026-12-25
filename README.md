@@ -2,9 +2,9 @@
 
 # Orbis: a local-first knowledge base for you and your AI coding agents (MCP)
 
-Local-first context for humans and coding agents. One desktop app keeps your notes, drawings, HTML pages,
-PDFs and images in a plain folder, lets you write, draw, organise and present them, shows how they
-connect, and lets any MCP-capable agent (Claude Code, Claude Desktop, Cursor, Codex, …) search and write
+Local-first context for humans and coding agents. One desktop app keeps your notes, code, drawings, HTML
+pages, PDFs and images in a plain folder, lets you write, run, draw, organise and present them, shows how
+they connect, and lets any MCP-capable agent (Claude Code, Claude Desktop, Cursor, Codex, …) search and write
 to the same place. Your files stay on your machine unless you or a program you start
 sends them somewhere. Written in Rust with [Tauri](https://tauri.app).
 
@@ -13,6 +13,7 @@ sends them somewhere. Written in Rust with [Tauri](https://tauri.app).
 | | |
 |---|---|
 | <img src="docs/pictures/draw.png" alt="An Excalidraw drawing open in Orbis"> | <img src="docs/pictures/board.png" alt="Notes as a board with columns by status"> |
+| <img src="docs/pictures/code.png" alt="A Python file open in the code editor"> | <img src="docs/pictures/styles.png" alt="Picking a style in the settings menu"> |
 | <img src="docs/pictures/present.png" alt="A note shown as slides"> | <img src="docs/pictures/orbit.png" alt="The notes connected to one talk"> |
 
 ## Download
@@ -63,13 +64,14 @@ On a Mac, read `Ctrl` as `⌘`. `Ctrl /` in the app lists every shortcut.
 - **Organise.** Give notes properties and see a folder as a table, a board or a calendar. One list of all tasks,
   one of all tags (rename or merge a tag everywhere). Pin the notes you use most, and drag files and folders where
   they belong: links to them keep working, and each note shows what links to it. **Orbit** (`Ctrl G`) draws the connections.
-- **Find.** `Ctrl K` jumps to any file or command, `Alt ←` goes back. `Ctrl Shift F` finds and replaces across every note and code file, shows each
-  change first, and can undo it. Text inside PDFs is searched too.
-- **Make it yours.** Three styles, Orbit, Harbor and Daylight, each light and dark, in the settings menu.
+- **Find.** `Ctrl K` jumps to any file or command, `Alt ←` goes back. `Ctrl Shift F` finds and replaces
+  across every note and code file, shows each change first, and can undo it. Text inside PDFs is searched too.
+  A folder of 20,000 files shows its list in a second or two.
+- **Make it yours.** Three styles, Orbit, Harbor and Daylight, each light and dark, in the settings menu, or follow
+  your system.
 - **Capture.** `Ctrl Shift Space`, from any app while Orbis is running, adds a line to today's note.
 - **Code.** Any text file opens in a code editor with colours for its language, line numbers, folding and find.
-  What you type saves itself.
-  Make one with **New → Code file**, and rename it to change its type.
+  What you type saves itself. Make one with **New → Code file**, and rename it to change its type.
 - **Run.** A button on a script or a note's code block runs it in the terminal, with the Python, Node, Go or other
   tool you have installed. Output goes into a note only when you press **Keep output**.
 - **Code help.** *Turn on code help* under a code file gives completion, errors and definitions, from a language
