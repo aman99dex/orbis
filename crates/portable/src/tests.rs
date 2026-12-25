@@ -81,6 +81,23 @@ fn export_inside_the_vault_leaves_itself_out() {
     assert_eq!(export(&v, &dest).unwrap(), 1); // over the previous one
 }
 
+/// What a link leads to isn't in the folder, and may be private.
+#[test]
+fn a_linked_card_is_not_exported() {
+    let (d, v) = vault();
+    let out = tempfile::tempdir().unwrap();
+    fs::write(out.path().join("private"), "private").unwrap();
+    fs::write(v.root.join("files/a.txt"), "a").unwrap();
+    let (to, link) = (out.path().join("private"), d.path().join(META_DIR).join("meta/x.json"));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_file(to, link).is_err() {
+        return; // Windows lets only some people make them
+    }
+    assert_eq!(export(&v, &out.path().join("out.zip")).unwrap(), 1);
+}
+
 #[test]
 fn failed_export_leaves_nothing() {
     let (_d, v) = vault();

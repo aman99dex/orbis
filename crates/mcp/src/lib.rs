@@ -355,9 +355,9 @@ impl Server {
     }
 
     /// Snapshot, replace the whole file, reindex; returns the new revision.
-    fn replace(&self, rel: &str, text: &str, by: &str) -> Result<Value> {
+    fn replace(&self, rel: &str, old: &str, text: &str, by: &str) -> Result<Value> {
         self.ix.v.snapshot(rel)?;
-        self.ix.v.write_raw(rel, text.as_bytes())?;
+        self.ix.v.replace_raw(rel, old.as_bytes(), text.as_bytes())?;
         self.mark(rel, by, false);
         self.index(rel)?;
         Ok(json!({"path": rel, "revision": self.ix.v.revision(rel)?}))
@@ -686,7 +686,7 @@ impl Server {
         if text == before {
             return Ok(json!({"path": rel, "revision": self.ix.v.revision(&rel)?, "unchanged": true}));
         }
-        self.replace(&rel, &text, &by)
+        self.replace(&rel, &before, &text, &by)
     }
 
     #[tool(
@@ -707,8 +707,9 @@ impl Server {
         if heading.is_some() && !is_md(&rel) {
             bail!("heading only works in Markdown files; omit it for {rel}");
         }
+        let before = text.clone();
         append(&mut text, &i.content, heading)?;
-        self.replace(&rel, &text, &by)
+        self.replace(&rel, &before, &text, &by)
     }
 
     #[tool(

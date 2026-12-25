@@ -24,6 +24,7 @@
   let status = $state<'saved' | 'unsaved' | 'saving'>('saved')
   let said = $state('') // result of an export
   let timer: ReturnType<typeof setTimeout>
+  let told = '' // why the last save failed
 
   // Null until the person has touched something: until then nothing here can be a change,
   // so opening (or converting an agent's short form) never rewrites the file.
@@ -63,13 +64,18 @@
     try {
       revision = await api.saveContent(path, content, revision)
       base = sig
+      told = ''
       status = dirty() ? 'unsaved' : 'saved'
       onsaved(path, content, revision)
       return true
     } catch (e) {
       status = 'unsaved'
       if (String(e).startsWith('CONFLICT')) conflict = true
-      else onerror(String(e))
+      else {
+        if (String(e) !== told) onerror((told = String(e))) // once, however often it is tried
+        clearTimeout(timer)
+        if (canvas) timer = setTimeout(() => enqueue(write), 5000) // the cause may pass
+      }
       return false
     }
   }
@@ -77,6 +83,7 @@
   /** Saves until nothing is left unsaved. False: a conflict or an error stopped it. */
   export async function flush(): Promise<boolean> {
     clearTimeout(timer)
+    told = '' // whoever asked is told again
     do { if (!(await enqueue(write))) return false } while (dirty())
     return true
   }

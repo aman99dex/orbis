@@ -665,21 +665,31 @@
   // The path is taken now: by the time the text is saved the other side may be the active one.
   function cardChange(write: (path: string) => Promise<unknown>) { const path = current!; change(now)(() => write(path)) }
 
+  // A property still being typed when its file is left. Part of leaving, so nothing is flushed again.
+  async function saveProperty(path: string, key: string, value: api.Value) {
+    try { await api.setProperty(path, key, value); return true } catch (e) { fail(e); return false }
+  }
+
   // The card form's own write: the editor saves first, the form is not flushed again.
   async function saveCard(card: api.Card) {
     try {
       if (editor && !(await editor.flush())) return false
       await api.saveCard(card)
+      worked()
       await refresh()
       await reloadAll()
       return true
     } catch (e) { fail(e); return false }
   }
 
+  /** What fails after a save that worked is worth its own warning. */
+  function worked() { closeWarned = false; warned.clear() }
+
   function saved(path: string, content: string, revision: string) {
     const d = sideOf(path)?.doc
     if (d) { d.content = content; d.revision = revision }
     if (error.startsWith("Can't save")) error = '' // it worked this time
+    worked()
     refresh()
   }
 
@@ -1156,7 +1166,7 @@
         {#if two}<SplitEdge bind:share />{/if}
 
         {#if panelShown && doc && reading(mode) && !isView(doc.card.path)}
-          <CardPanel bind:this={cardPanel} {doc} onopen={(p) => open(p, { m: 'view' })} onsave={saveCard} onprop={(key, value) => cardChange((path) => api.setProperty(path, key, value))}
+          <CardPanel bind:this={cardPanel} {doc} onopen={(p) => open(p, { m: 'view' })} onsave={saveCard} onprop={(key, value) => cardChange((path) => api.setProperty(path, key, value))} onleaveprop={saveProperty}
             onrestore={(id) => cardChange((path) => api.restore(path, id))} ondelete={remove} />
         {/if}
       </div>

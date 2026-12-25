@@ -404,11 +404,11 @@ impl Vault {
         let mark = self.read_mark(rel).ok().filter(|m| m.revision == revision_of(old.as_bytes()));
         self.snapshot(rel)?;
         let id = self.history(rel)?.into_iter().next().ok_or_else(|| anyhow::anyhow!("couldn't keep a version of {rel}"))?;
-        write_atomic(&self.resolve(rel)?, new.as_bytes())?;
+        self.replace_raw(rel, old.as_bytes(), new.as_bytes())?;
         let revision = revision_of(new.as_bytes());
         if let Some(mut m) = mark {
             m.revision = revision.clone();
-            write_atomic(&self.mark_path(rel), &serde_json::to_vec(&m)?)?;
+            write_atomic(&self.mark_path(rel)?, &serde_json::to_vec(&m)?)?;
         }
         Ok(Changed { path: rel.to_string(), id, revision })
     }

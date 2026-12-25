@@ -576,3 +576,225 @@ fn folders_move_with_everything_in_them() {
     assert!(v.read_raw("archive/Old work/a.md").is_ok());
     assert!(v.trash_folder("notes/c.md").is_err() && v.trash_folder("../x").is_err());
 }
+
+/// Another program is half way through writing the file when Orbis wants to replace it.
+#[test]
+fn a_save_never_replaces_what_another_program_is_writing() {
+    use std::io::Write as _;
+    let (_d, v) = open();
+    type Save = fn(&Vault) -> Result<()>;
+    let saves: [(&str, Save); 6] = [
+        ("raw/a.md", |v| v.replace_raw("raw/a.md", b"old [[raw]] #tag\n", b"ours")),
+        ("property/a.md", |v| v.set_property("property/a.md", "a", Some(&1.into())).map(drop)),
+        ("title/a.md", |v| v.set_title("title/a.md", "Mine")),
+        ("agent/a.md", |v| v.write(card("agent/a.md"), b"agent").map(drop)),
+        ("tag/a.md", |v| v.retag("tag", Some("other")).and_then(|o| if o.skipped.iter().any(|s| s.path == "tag/a.md") { bail!("{:?}", o.skipped) } else { Ok(()) })),
+        ("version/a.md", |v| v.restore("version/a.md", &v.history("version/a.md")?[0])),
+    ];
+    for (path, save) in saves {
+        v.write_raw(path, b"first").unwrap();
+        v.snapshot(path).unwrap();
+        v.write_raw(path, b"old [[raw]] #tag\n").unwrap();
+        let mut theirs = fs::File::options().append(true).open(v.root.join(path)).unwrap();
+        let (dir, done) = (v.root.join(path).parent().unwrap().to_path_buf(), std::sync::atomic::AtomicBool::new(false));
+        let said = std::thread::scope(|s| {
+            s.spawn(|| {
+                // Its new text is there, so Orbis has read the file: from here on it can only be told by looking again.
+                let saving = || fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".orbis-tmp-"));
+                while !saving() && !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                theirs.write_all(b"THEIR WORK").unwrap();
+                drop(theirs);
+            });
+            let said = save(&v);
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            said
+        });
+        let now = String::from_utf8(v.read_raw(path).unwrap()).unwrap();
+        // Elsewhere than on Windows an open file can be replaced, and the other program writes to the old one.
+        if cfg!(windows) {
+            assert!(now.contains("THEIR WORK"), "{path}: {now:?}, and Orbis said {said:?}");
+            assert!(said.as_ref().is_err_and(|e| format!("{e:#}").contains("CONFLICT")), "{path}: Orbis said {said:?}");
+        }
+    }
+}
+
+/// Another program writes and closes the file just as Orbis tries again: about 1 in 15 of these
+/// was lost when the file was only looked at before replacing it.
+#[test]
+#[cfg(windows)]
+fn nothing_is_written_between_the_look_and_the_replacing() {
+    use std::{io::Write as _, time::Duration};
+    let (_d, v) = open();
+    std::thread::scope(|s| {
+        for n in 0..12 {
+            let abs = v.root.join(format!("notes/{n}.md"));
+            s.spawn(move || {
+                for i in 0..30 {
+                    fs::write(&abs, b"old").unwrap();
+                    let mut theirs = fs::File::options().append(true).open(&abs).unwrap();
+                    // Around the second try, 50 ms after the first.
+                    let wait = Duration::from_micros(50_000 + (i * 7919 + n * 104_729) % 9_000);
+                    let t = std::thread::spawn(move || {
+                        std::thread::sleep(wait);
+                        theirs.write_all(b" THEIR WORK").unwrap();
+                    });
+                    let said = write_over(&abs, Some(b"old"), b"ours");
+                    t.join().unwrap();
+                    assert_eq!(fs::read_to_string(&abs).unwrap(), "old THEIR WORK", "Orbis said {said:?}");
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_save_checks_the_file_is_the_one_it_read() {
+    let (_d, v) = open();
+    v.write_raw("notes/a.md", b"theirs").unwrap();
+    assert!(v.replace_raw("notes/a.md", b"what we read", b"ours").unwrap_err().to_string().starts_with("CONFLICT"));
+    assert_eq!(v.read_raw("notes/a.md").unwrap(), b"theirs");
+    fs::remove_file(v.root.join("notes/a.md")).unwrap();
+    assert!(v.replace_raw("notes/a.md", b"theirs", b"ours").unwrap_err().to_string().starts_with("CONFLICT"));
+    assert!(!v.root.join("notes/a.md").exists());
+}
+
+/// The longest names a disk takes, and paths past Windows' old limit of 260 letters.
+#[test]
+fn long_names_and_paths_are_saved_like_any_other() {
+    let (_d, v) = open();
+    let deep = vec!["d".repeat(60); 6].join("/");
+    let long = if cfg!(windows) { "न".repeat(252) } else { "n".repeat(252) };
+    v.write_raw("notes/start.txt", b"0").unwrap();
+    v.set_title("notes/start.txt", "Card").unwrap();
+    v.snapshot("notes/start.txt").unwrap();
+    v.mark_agent("notes/start.txt", "bot", true).unwrap();
+    let mut at = "notes/start.txt".to_string();
+    for to in [format!("notes/{}.txt", &long[..long.char_indices().nth(251).unwrap().0]), format!("{deep}/n.txt"), "notes/end.txt".into()] {
+        assert_eq!(v.rename_linked(&at, &to).unwrap().path, to);
+        assert_eq!(v.read(&to).unwrap().0.title, "Card", "{to}");
+        assert_eq!(v.history(&to).unwrap().len(), 1, "{to}");
+        assert_eq!(v.agent_changes().into_iter().map(|c| c.path).collect::<Vec<_>>(), std::slice::from_ref(&to));
+        at = to;
+    }
+    for path in [format!("notes/{}.md", &long[..long.char_indices().nth(251).unwrap().0]), format!("{deep}/n.md")] {
+        v.write_raw(&path, b"one").unwrap();
+        v.snapshot(&path).unwrap();
+        v.write_raw(&path, b"two").unwrap();
+        v.mark_agent(&path, "bot", false).unwrap();
+        assert!(v.agent_changes().iter().any(|c| c.path == path));
+        v.undo_change(&path).unwrap();
+        assert_eq!(v.read_raw(&path).unwrap(), b"one");
+    }
+}
+
+#[test]
+fn saving_through_a_link_changes_the_file_it_leads_to() {
+    let (_d, v) = open();
+    v.write_raw("notes/real.md", b"one").unwrap();
+    let (real, link) = (v.root.join("notes/real.md"), v.root.join("notes/link.md"));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_file(&real, &link).is_err() {
+        return; // Windows lets only some people make them
+    }
+    v.write_raw("notes/link.md", b"two").unwrap();
+    assert_eq!(v.read_raw("notes/real.md").unwrap(), b"two");
+    assert!(link.is_symlink());
+}
+
+#[test]
+fn changing_only_the_case_of_a_name_keeps_the_agent_mark() {
+    let (_d, v) = open();
+    v.write_raw("notes/plan.md", b"one").unwrap();
+    v.mark_agent("notes/plan.md", "bot", true).unwrap();
+    v.rename_linked("notes/plan.md", "notes/Plan.md").unwrap();
+    assert_eq!(v.agent_changes().into_iter().map(|c| c.path).collect::<Vec<_>>(), ["notes/Plan.md"]);
+}
+
+/// A file that can't be read right now has no version of its text kept, so it isn't replaced.
+#[test]
+#[cfg(windows)]
+fn restore_never_replaces_what_it_could_not_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_d, v) = open();
+    v.write_raw("notes/a.md", b"old").unwrap();
+    v.snapshot("notes/a.md").unwrap();
+    v.write_raw("notes/a.md", b"newest").unwrap();
+    let id = v.history("notes/a.md").unwrap()[0].clone();
+    let held = fs::File::options().read(true).share_mode(0).open(v.root.join("notes/a.md")).unwrap();
+    let freed = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(held);
+    });
+    assert!(v.restore("notes/a.md", &id).is_err());
+    freed.join().unwrap();
+    assert_eq!(v.read_raw("notes/a.md").unwrap(), b"newest");
+}
+
+fn link_dir(at: &Path, to: &Path) {
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap().status.success());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+}
+
+/// A folder made by someone else can have links where Orbis keeps its own files.
+#[test]
+fn nothing_is_kept_through_a_link() {
+    for inner in ["", "meta", "history", "agent"] {
+        let t = tempfile::tempdir().unwrap();
+        let (out, root) = (t.path().join("out"), t.path().join("root"));
+        fs::create_dir_all(&out).unwrap();
+        fs::create_dir_all(if inner.is_empty() { root.clone() } else { root.join(META_DIR) }).unwrap();
+        link_dir(&if inner.is_empty() { root.join(META_DIR) } else { root.join(META_DIR).join(inner) }, &out);
+        let e = Vault::open(&root).err().unwrap_or_else(|| panic!("opened with {inner:?} linked"));
+        assert!(format!("{e:#}").contains("is a link"), "{e:#}");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0, "{inner}");
+    }
+    // Deeper, or put there while the folder is open.
+    let (d, v) = open();
+    let out = d.path().join("elsewhere");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("package.json"), "precious").unwrap();
+    v.write_raw("sub/package", b"x").unwrap();
+    for what in ["meta", "history", "agent"] {
+        fs::create_dir_all(v.root.join(META_DIR).join(what)).unwrap();
+        link_dir(&v.root.join(META_DIR).join(what).join("sub"), &out);
+    }
+    assert!(v.set_title("sub/package", "Mine").is_err());
+    assert!(v.snapshot("sub/package").is_err());
+    assert!(v.mark_agent("sub/package", "x", true).is_err());
+    fs::remove_file(v.root.join(META_DIR).join("lock")).unwrap_or_default();
+    link_dir(&v.root.join(META_DIR).join("lock"), &out);
+    assert!(format!("{:#}", v.lock().err().unwrap()).contains("is a link"));
+    // A failed delete deletes nothing.
+    assert!(v.trash("sub/package").is_err() && v.trash_folder("sub").is_err());
+    assert_eq!(v.read_raw("sub/package").unwrap(), b"x");
+    assert_eq!(fs::read_to_string(out.join("package.json")).unwrap(), "precious");
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+}
+
+/// The name of the next version can be worked out, so a link can be waiting there.
+#[test]
+fn a_version_is_never_written_through_a_link() {
+    let (d, v) = open();
+    let out = d.path().join("precious");
+    fs::write(&out, "precious").unwrap();
+    v.write_raw("notes/a.md", b"one").unwrap();
+    let dir = v.root.join(META_DIR).join("history/notes/a.md.versions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("29990101T000000000000Z"), "old").unwrap();
+    let next = dir.join("29990101T000000000001Z");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&out, &next).unwrap();
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_file(&out, &next).is_err() {
+        return; // Windows lets only some people make them
+    }
+    assert!(format!("{:#}", v.snapshot("notes/a.md").unwrap_err()).contains("is a link"));
+    assert_eq!(fs::read_to_string(&out).unwrap(), "precious");
+}

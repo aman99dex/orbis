@@ -91,7 +91,7 @@ fn sync_picks_up_edits_deletes_and_sidecars() {
 
     t.add(Card { summary: "new card".into(), ..c("pdfs/s.pdf") }, "%PDF"); // same size; sidecar newer
     let later = std::time::SystemTime::now() + Duration::from_secs(2);
-    fs::File::options().write(true).open(t.v.sidecar_path("pdfs/s.pdf")).unwrap().set_modified(later).unwrap();
+    fs::File::options().write(true).open(t.v.sidecar_path("pdfs/s.pdf").unwrap()).unwrap().set_modified(later).unwrap();
     fs::remove_file(t.v.root.join("notes/a.md")).unwrap();
     t.sync().unwrap();
 
@@ -264,8 +264,8 @@ fn watch_follows_outside_edits() {
 
     t.raw("pdfs/s.pdf", "%PDF");
     until("binary", &|| t.card("pdfs/s.pdf").is_ok());
-    fs::create_dir_all(t.v.sidecar_path("pdfs/s.pdf").parent().unwrap()).unwrap();
-    fs::write(t.v.sidecar_path("pdfs/s.pdf"), r#"{"summary":"giraffe"}"#).unwrap();
+    fs::create_dir_all(t.v.sidecar_path("pdfs/s.pdf").unwrap().parent().unwrap()).unwrap();
+    fs::write(t.v.sidecar_path("pdfs/s.pdf").unwrap(), r#"{"summary":"giraffe"}"#).unwrap();
     until("sidecar", &|| t.find("giraffe") == ["pdfs/s.pdf"]);
 
     // Our own cache and history writes must not echo back.

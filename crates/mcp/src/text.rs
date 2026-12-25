@@ -32,7 +32,7 @@ pub struct Edit {
 /// `content` overrides the file.
 pub fn stored_card(v: &Vault, rel: &str, content: Option<&str>) -> Card {
     if !is_md(rel) {
-        let raw = fs::read(v.sidecar_path(rel)).unwrap_or_default();
+        let raw = v.sidecar_path(rel).and_then(|p| Ok(fs::read(p)?)).unwrap_or_default();
         return serde_json::from_slice(&raw).unwrap_or_default();
     }
     let file;

@@ -67,7 +67,11 @@ fn sidecars(dir: &Path, prefix: &str, out: &mut Vec<(PathBuf, String)>) -> Resul
         let e = e?;
         let name = e.file_name().to_string_lossy().into_owned();
         let rel = format!("{prefix}/{name}");
-        if e.file_type()?.is_dir() {
+        let kind = e.file_type()?;
+        if kind.is_symlink() {
+            continue; // it leads to something that isn't in this folder
+        }
+        if kind.is_dir() {
             sidecars(&e.path(), &rel, out)?;
         } else if name.ends_with(".json") && !name.starts_with(".orbis-tmp-") {
             out.push((e.path(), rel));
@@ -131,7 +135,7 @@ fn import_capped(v: &Vault, src: &Path, cap: u64) -> Result<Imported> {
     // Content first, so each card knows where its file ended up.
     let entries = content.into_iter().map(|e| (e, false)).chain(cards.into_iter().map(|e| (e, true)));
     for ((i, rel), is_card) in entries {
-        let target = if is_card { v.sidecar_path(moved.get(&rel).unwrap_or(&rel)) } else { v.resolve(&rel)? };
+        let target = if is_card { v.sidecar_path(moved.get(&rel).unwrap_or(&rel))? } else { v.resolve(&rel)? };
         let dir = target.parent().context("no parent folder")?;
         fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
 
