@@ -179,6 +179,7 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
     }
     case 'save_content': {
       await sleep(150)
+      if ((window as any).__mock.failSave) throw (window as any).__mock.failSave
       if (rev(read(a.path)) !== a.revision) throw `CONFLICT: ${a.path} changed since you read it`
       write(a.path, a.content)
       return rev(a.content)

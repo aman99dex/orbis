@@ -21,6 +21,13 @@
     // An emptied field keeps the property; the × removes it.
     onset(key, v ?? '')
   }
+  /** The value being typed, which a field only reports once it is left: a key can close the file before that. */
+  export function typed(): [string, Value] | null {
+    const el = document.activeElement
+    if (!(el instanceof HTMLInputElement) || !el.matches('.prop > input.val')) return null
+    const key = el.getAttribute('aria-label')!
+    return key in props && el.value !== show(props[key]) ? [key, parse(kindOf(props[key]), el.value) ?? ''] : null
+  }
 </script>
 
 <h4>Properties</h4>

@@ -5,8 +5,8 @@
   import Props from './Props.svelte'
   import Backlinks from './Backlinks.svelte'
 
-  let { doc, onopen, onsave, onprop, onrestore, ondelete }: {
-    doc: api.Doc; onopen: (p: string) => void; onsave: (card: api.Card) => Promise<boolean>; onprop: (key: string, value: api.Value | null) => void; onrestore: (id: string) => void; ondelete: (p: string) => void
+  let { doc, onopen, onsave, onprop, onleaveprop, onrestore, ondelete }: {
+    doc: api.Doc; onopen: (p: string) => void; onsave: (card: api.Card) => Promise<boolean>; onprop: (key: string, value: api.Value | null) => void; onleaveprop: (path: string, key: string, value: api.Value) => Promise<boolean>; onrestore: (id: string) => void; ondelete: (p: string) => void
   } = $props()
 
   let title = $state(''), summary = $state(''), tags = $state<string[]>([]), tag = $state(''), project = $state('')
@@ -84,14 +84,17 @@
     allTags.join(',') !== (doc.card.tags ?? []).join(',') || project !== (doc.card.project ?? ''))
   // App calls this on every way out, so what was typed is on disk first. False: it could not be saved.
   let saving: Promise<boolean> | null = null
-  export function flush(): Promise<boolean> {
-    if (saving) return saving.then((ok) => ok && flush()) // typed since that save began
-    if (!dirty) return Promise.resolve(true)
+  let properties = $state<Props>()
+  export async function flush(): Promise<boolean> {
+    if (saving) return (await saving) && flush() // typed since that save began
+    const half = properties?.typed()
+    if (half && !(await onleaveprop(doc.card.path, ...half))) return false
+    if (!dirty) return true
     const card = { ...doc.card, title, summary, tags: allTags, project }
     addTag()
     return (saving = onsave(card).finally(() => (saving = null)))
   }
-  export function unsaved() { return dirty }
+  export function unsaved() { return dirty || !!properties?.typed() }
 
   const by = $derived(doc.card.created_by && doc.card.created_by !== 'human' ? agentName(doc.card.created_by) : 'a person')
   const size = $derived(doc.size < 1024 ? `${doc.size} B` : doc.size < 1 << 20 ? `${(doc.size / 1024).toFixed(1)} KB` : `${(doc.size / (1 << 20)).toFixed(1)} MB`)
@@ -127,7 +130,7 @@
   </form>
 
   {#if /\.(md|markdown)$/i.test(doc.card.path)}
-    {#key doc.card.path}<Props props={doc.props ?? {}} onset={onprop} />{/key}
+    {#key doc.card.path}<Props bind:this={properties} props={doc.props ?? {}} onset={onprop} />{/key}
   {/if}
   <Backlinks {doc} {onopen} />
 
