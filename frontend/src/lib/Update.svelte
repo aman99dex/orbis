@@ -77,7 +77,8 @@
       } else if (await before()) await updates.install()
     } catch (e) {
       // How far an install got before failing differs by system, so nothing is claimed about it.
-      said = String(e).startsWith('Close quick capture') ? String(e) : 'Couldn’t install the update. Try again later.'
+      said = /^(Close quick capture|Orbis was moved to )/.test(String(e)) ? String(e) : 'Couldn’t install the update. Try again later.'
+      if (said.startsWith('Orbis was moved to ')) ready = null // trying again can't work, and would hide where it is
     }
     busy = ''
     wait?.close()
@@ -90,6 +91,9 @@
     warned = false
     back()
   }
+
+  /** Closing Orbis now could leave half a program behind. */
+  export const installing = () => busy === 'install'
 
   export function commands(): Command[] {
     if (!offered) return []

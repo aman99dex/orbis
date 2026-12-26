@@ -7,12 +7,19 @@ export const fill = (text: string, title: string) => text.replace(/\{\{\s*date\s
 
 export const templates = (cards: api.Card[]) => cards.filter((c) => /^templates\/.*\.md$/i.test(c.path))
 
+/** A template's text. One that can't be read must not become an empty note. */
+async function read(path: string): Promise<string> {
+  const d = await api.openDoc(path)
+  if (!d.text) throw `The template ${path} can’t be used. ${api.WHY[d.why ?? 'binary'].join(' ')}`
+  return d.content
+}
+
 /** Today's note, made from templates/daily.md the first time. */
 export async function daily(cards: api.Card[]): Promise<string> {
   const path = `notes/daily/${today()}.md`
   if (!cards.some((c) => c.path === path)) {
     const t = cards.find((c) => c.path.toLowerCase() === 'templates/daily.md')
-    await api.createText(path, t ? fill((await api.openDoc(t.path)).content, today()) : `# ${today()}\n\n`)
+    await api.createText(path, t ? fill(await read(t.path), today()) : `# ${today()}\n\n`)
   }
   return path
 }
@@ -24,6 +31,6 @@ export async function fromTemplate(cards: api.Card[], template: string, folder: 
   const have = new Set(cards.map((c) => c.path.toLowerCase()))
   let path = `${stem}.md`
   for (let i = 2; have.has(path.toLowerCase()); i++) path = `${stem}-${i}.md`
-  await api.createText(path, fill((await api.openDoc(template)).content, `${base} ${today()}`))
+  await api.createText(path, fill(await read(template), `${base} ${today()}`))
   return path
 }

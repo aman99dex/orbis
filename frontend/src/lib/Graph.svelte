@@ -4,6 +4,7 @@
   import Sigma from 'sigma'
   import forceAtlas2 from 'graphology-layout-forceatlas2'
   import * as api from './api'
+  import { onScale } from './platform'
 
   let { focus, onopen }: { focus: string | null; onopen: (p: string) => void } = $props()
 
@@ -141,7 +142,8 @@
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-look'] })
     const dark = matchMedia('(prefers-color-scheme: dark)')
     dark.addEventListener('change', draw)
-    return () => { off(); theme.disconnect(); dark.removeEventListener('change', draw); renderer?.kill() }
+    const offScale = onScale(draw)
+    return () => { off(); theme.disconnect(); dark.removeEventListener('change', draw); offScale(); renderer?.kill() }
   })
 
   const centerLabel = $derived(data?.nodes?.find((n) => n.id === center))

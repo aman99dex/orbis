@@ -77,7 +77,7 @@ pub struct File {
 /// One side of a comparison.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Side {
-    kind: &'static str, // none, text, odd (text with characters that aren't UTF-8), binary, big
+    kind: &'static str, // none, text, odd (text with characters that aren't UTF-8), utf16, binary, big
     text: String,
     size: u64,
 }
@@ -361,6 +361,9 @@ fn inside(folder: &Path, path: &str) -> Result<PathBuf> {
 
 fn side(raw: Vec<u8>) -> Side {
     let size = raw.len() as u64;
+    if crate::gui::is_utf16(&raw) {
+        return Side { kind: "utf16", text: String::new(), size };
+    }
     if raw.contains(&0) {
         return Side { kind: "binary", text: String::new(), size };
     }
@@ -449,9 +452,16 @@ fn commit(folder: &Path, paths: &[String], message: &str, stop: &AtomicBool) -> 
     if !new.is_empty() {
         let out = with(&["add", "--intent-to-add"], &new)?;
         if !out.status.success() {
+            let stopped = stop.load(Relaxed);
+            if stopped {
+                held.release(&out); // or `undo` finds the index locked
+            }
             undo()?;
+            if stopped {
+                bail!("Stopped. Nothing was committed.");
+            }
+            bail!("Git couldn't add the new files.\n{}", said(&out));
         }
-        done(out, "Git couldn't add the new files.")?;
     }
     let out = with(&["commit", "--quiet", "--only", "-m", message], &names);
     let ok = out.as_ref().is_ok_and(|o| o.status.success());
@@ -461,8 +471,8 @@ fn commit(folder: &Path, paths: &[String], message: &str, stop: &AtomicBool) -> 
         now.head.as_ref().map_or(!tip.is_empty(), |h| !tip.starts_with(h.as_bytes()))
     };
     if !made {
-        if stop.load(Relaxed) {
-            held.release();
+        if let (true, Ok(out)) = (stop.load(Relaxed), &out) {
+            held.release(out);
         }
         undo()?;
         if stop.load(Relaxed) {
@@ -498,8 +508,9 @@ impl Held {
         Self(Some(r.dir.join("index.lock")).filter(|p| !p.exists()))
     }
     /// Only for a git that was stopped before it was done: until then the lock can be no one else's.
-    fn release(self) {
-        if let Some(p) = self.0 {
+    /// One that says it found the lock taken didn't make it.
+    fn release(self, ended: &Output) {
+        if let Some(p) = self.0.filter(|_| !said(ended).contains("index.lock")) {
             let _ = std::fs::remove_file(p); // mostly there is none
         }
     }
@@ -531,7 +542,7 @@ fn switch(folder: &Path, name: &str, new: bool, stop: &AtomicBool) -> Result<Str
         } else if there {
             return Ok(format!("A check that runs after the switch (a hook) reported a problem:\n{}", said(&out)));
         } else if stop.load(Relaxed) {
-            held.release();
+            held.release(&out);
             let still = now.branch.as_ref().map_or("not on a branch".into(), |b| format!("on {b}"));
             let all = |r: &Repo| r.files.iter().map(|f| (f.path.clone(), f.kind, f.staged)).collect::<Vec<_>>();
             if all(&now) == all(&state(folder)?) {
@@ -847,6 +858,8 @@ mod tests {
         assert_eq!((b.new.kind, b.new.text.as_str()), ("odd", "caf\u{fffd}\n"));
         fs::write(d.join("a.md"), b"\0\x01").unwrap();
         assert_eq!(compare(d, "a.md", None).unwrap().new.kind, "binary");
+        fs::write(d.join("a.md"), b"\xff\xfeh\0i\0").unwrap();
+        assert_eq!(compare(d, "a.md", None).unwrap().new.kind, "utf16");
         fs::write(d.join("a.md"), vec![b'x'; MAX_TEXT as usize + 1]).unwrap();
         commit(d, &own(&["a.md"]), "big").unwrap();
         fs::remove_file(d.join("a.md")).unwrap();
@@ -1015,6 +1028,10 @@ mod tests {
         let tmp = repo();
         let d = tmp.path();
         fs::write(d.join("new.md"), "x\n").unwrap();
+        // Stopped at once, while the new file is still being added.
+        let e = super::commit(d, &own(&["new.md"]), "x", &AtomicBool::new(true)).unwrap_err().to_string();
+        assert_eq!(e, "Stopped. Nothing was committed.");
+        assert!(state(d).unwrap().files[0].untracked);
         hook(d, "pre-commit", "sleep 60");
         let e = stopped(|s| super::commit(d, &own(&["new.md"]), "x", s)).unwrap_err().to_string();
         assert_eq!(e, "Stopped. Nothing was committed.");

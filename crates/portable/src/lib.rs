@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use orbis_vault::{META_DIR, Vault, split_ext};
+use orbis_vault::{META_DIR, TEMP, Vault, split_ext, tidy_exports};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use zip::write::SimpleFileOptions;
@@ -59,6 +59,7 @@ pub fn export(v: &Vault, dest: &Path) -> Result<usize> {
     let tmp = zw.finish()?.into_inner().map_err(|e| e.into_error())?;
     tmp.as_file().sync_all()?;
     tmp.persist(dest).with_context(|| format!("save {}", dest.display()))?;
+    tidy_exports(dir, SystemTime::now());
     Ok(files.len())
 }
 
@@ -73,7 +74,7 @@ fn sidecars(dir: &Path, prefix: &str, out: &mut Vec<(PathBuf, String)>) -> Resul
         }
         if kind.is_dir() {
             sidecars(&e.path(), &rel, out)?;
-        } else if name.ends_with(".json") && !name.starts_with(".orbis-tmp-") {
+        } else if name.ends_with(".json") && !name.starts_with(TEMP) {
             out.push((e.path(), rel));
         }
     }
@@ -172,7 +173,7 @@ fn import_capped(v: &Vault, src: &Path, cap: u64) -> Result<Imported> {
 
 fn temp_in(dir: &Path) -> io::Result<NamedTempFile> {
     let mut b = tempfile::Builder::new();
-    b.prefix(".orbis-tmp-");
+    b.prefix(TEMP);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

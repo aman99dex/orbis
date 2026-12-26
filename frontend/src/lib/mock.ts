@@ -83,6 +83,9 @@ function card(path: string): Card {
     created_by: 'human', updated: '2026-01-01T00:00:00Z',
   }
 }
+/** As `as_text` in src-tauri/src/gui.rs; each character here stands for a byte, and � for one that isn't UTF-8. */
+const whyNot = (path: string, raw: string) => (path.endsWith('.pdf') ? 'binary' : /^(\xff\xfe|\xfe\xff)/.test(raw) ? 'utf16' : raw.includes('\0') ? 'binary'
+  : raw.includes('\ufffd') ? 'encoding' : raw.length > 8 << 20 ? 'big' : null)
 const all = () => [...files.keys()].map(card)
 const CARD_KEYS = ['title', 'summary', 'tags', 'project', 'links', 'created_by', 'session']
 const FM = /^---\r?\n([\s\S]*?)\r?\n?---\r?\n/
@@ -174,8 +177,8 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
       return all().filter((c) => words.every((w) => `${c.title} ${c.summary}`.toLowerCase().includes(w))).slice(0, 50)
     }
     case 'open_doc': {
-      const content = read(a.path)
-      return { props: /\.md$/i.test(a.path) ? props(a.path) : {}, card: card(a.path), content, text: !a.path.endsWith('.pdf'), size: content.length, revision: rev(content) }
+      const raw = read(a.path), why = whyNot(a.path, raw), content = why ? '' : raw
+      return { props: /\.md$/i.test(a.path) ? props(a.path) : {}, card: card(a.path), content, text: !why, why, size: raw.length, revision: rev(raw) }
     }
     case 'save_content': {
       await sleep(150)
@@ -260,7 +263,7 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
         if (next !== c && /\.md$/.test(p)) { write(p, next, true); updated.push(p) }
       }
       emit([a.path, a.to, ...updated])
-      return { path: a.to, updated, failed: [] }
+      return { path: a.to, updated, failed: [], left: (window as any).__mock.left ?? [] }
     }
     case 'rename_folder': {
       if (dirs.has(a.to)) throw `${a.to} already exists`
@@ -273,7 +276,7 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
         if (v) { versions.set(next(p), v); versions.delete(p) }
       }
       emit([])
-      return { path: a.to, updated: [], failed: [] }
+      return { path: a.to, updated: [], failed: [], left: [] }
     }
     case 'trash_folder': {
       if (!confirm(`Move ${a.path} and everything in it to the recycle bin?`)) return false

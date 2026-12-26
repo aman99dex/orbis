@@ -5,12 +5,14 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
   import * as api from './api'
+  import Names from './Names.svelte'
   import Undo from './Undo.svelte'
   import './panes.css'
 
   let { cards, onopen }: { cards: api.Card[]; onopen: (path: string) => void } = $props()
 
   let tags = $state.raw<{ tag: string; paths: string[] }[] | null>(null)
+  let unread = $state.raw<api.Unread[]>([])
   let picked = $state(chosen)
   $effect(() => { chosen = picked })
   let name = $state('')
@@ -19,7 +21,7 @@
   let error = $state('')
 
   async function load() {
-    try { tags = await api.tags() } catch (e) { error = String(e) }
+    try { const got = await api.tags(); tags = got.items; unread = got.unread } catch (e) { error = String(e) }
   }
   onMount(() => { load(); return api.onVaultChanged(load) })
 
@@ -62,6 +64,7 @@
 <div class="pane tags">
   <Undo bind:done what="tag change" onchange={load} />
   {#if error}<p class="status bad" role="alert">{error}</p>{/if}
+  {#each unread as u (u.reason)}<Names what="Not looked in ({u.reason})" names={u.paths} count={u.count} />{/each}
   {#if tags && !all.length}<p class="status">No tags yet. Write #tag in a note, or add tags to its card.</p>{/if}
   <ul class="all" aria-label="All tags">
     {#each all as t (t.tag)}

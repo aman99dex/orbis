@@ -36,7 +36,7 @@ export const gitCommands = ({ files, write, emit }: With): Record<string, (a: an
     }
     return out.sort((a, b) => (String(a.path) < String(b.path) ? -1 : 1))
   }
-  const side = (s?: string) => (s === undefined ? { kind: 'none', text: '', size: 0 } : { kind: s.includes('\0') ? 'binary' : 'text', text: s.includes('\0') ? '' : s, size: s.length })
+  const side = (s?: string) => (s === undefined ? { kind: 'none', text: '', size: 0 } : { kind: s.startsWith('\xff\xfe') ? 'utf16' : s.includes('\0') ? 'binary' : 'text', text: s.includes('\0') ? '' : s, size: s.length })
   return {
     git_here: () => ({ here: git.repo, above: git.above }),
     git_stop: () => { runs('stop'); git.stop(); return null },

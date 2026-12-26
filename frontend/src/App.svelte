@@ -35,7 +35,7 @@
   import { agentActions } from './lib/agents.svelte'
   import AgentPanel from './lib/AgentPanel.svelte'
   import { chat, saveWith, waiting as asking, working } from './lib/acp.svelte'
-  import { isMod, modKey } from './lib/platform'
+  import { dropPoint, isMod, modKey } from './lib/platform'
   import { agentName, ago, findFile, frontmatterLength } from './lib/changes'
   import skill from '../../docs/agent-skill/SKILL.md?raw'
   import ViewPane from './lib/ViewPane.svelte'
@@ -542,12 +542,15 @@
       const held = sides.filter((s) => s.path && within(s.path, from)).map((s) => ({ side: s, at: s.path!, m: s.mode }))
       for (const { side } of held) { side.path = null; side.doc = null } // no editor may save to the old name while it moves
       let now = from
+      error = ''
       try {
         if (to !== from) now = await call(from, to)
         follow(from, now)
         await then(now)
       } finally {
+        const said = error // what the move couldn't do; opening clears it
         for (const { side, at, m } of held) if (shown(side)) await open(moved(at, from, now), { m, side })
+        error = [said, error].filter(Boolean).join('. ')
       }
     } catch (e) { fail(e) }
   }
@@ -578,7 +581,7 @@
     try {
       if (!(await leaveAll())) return
       const d = await api.openDoc(path)
-      if (!d.text) throw `${path} can't be duplicated: it isn't readable text, or it is too large`
+      if (!d.text) throw `${path} can’t be duplicated here. ${api.WHY[d.why ?? 'binary'][0]} You can copy it outside Orbis instead.`
       const dir = path.slice(0, path.lastIndexOf('/') + 1), file = path.slice(dir.length)
       const ext = file.match(/\.view\.json$/i)?.[0] ?? file.match(/(?<=.)\.[^.]*$/)?.[0] ?? ''
       const have = new Set(cards.map((c) => c.path.toLowerCase()))
@@ -754,6 +757,7 @@
   // A failed save keeps the window open once; a conflict until it is resolved.
   let closeWarned = false
   async function canClose() {
+    if (update?.installing()) return false // it restarts by itself
     if (await leaveAll()) return mayEnd('Close Orbis again')
     if (sides.some((s) => editors[s.id]?.conflicted())) { closeWarned = false; return false }
     if (closeWarned) return mayEnd('Close Orbis again')
@@ -972,7 +976,7 @@
       ? getCurrentWebview().onDragDropEvent((e) => {
           const p = e.payload
           dropping = p.type === 'enter' || p.type === 'over'
-          if (p.type === 'drop' && p.paths.length) dropped(p.paths, p.position.x / devicePixelRatio, p.position.y / devicePixelRatio)
+          if (p.type === 'drop' && p.paths.length) dropped(p.paths, ...dropPoint(p.position, devicePixelRatio))
         })
       : null
     const keys = (e: KeyboardEvent) => {
@@ -1062,9 +1066,12 @@
     window.addEventListener('mousedown', side, true)
     window.addEventListener('mouseup', side, true)
     const links = (e: Event) => {
-      const { updated, failed } = (e as CustomEvent<{ updated: string[]; failed: string[] }>).detail
+      const { updated, failed, left } = (e as CustomEvent<api.Moved>).detail
       if (updated.length) notice = `Updated links in ${updated.length} ${updated.length === 1 ? 'note' : 'notes'}`
-      if (failed.length) error = `Couldn't update the links in ${failed.join(', ')}`
+      const wrong = []
+      if (failed.length) wrong.push(`Couldn't update the links in ${failed.join(', ')}`)
+      if (left.length) wrong.push(`The card or old versions of ${left.length === 1 ? left[0] : `${left.length} files`} couldn't be moved too. Rename it back to have them again`)
+      if (wrong.length) error = wrong.join('. ')
     }
     window.addEventListener('orbis:links', links)
     return () => { for (const t of presses) window.removeEventListener(t, pressed, true); for (const t of holds) window.removeEventListener(t, hold, true); small.removeEventListener('change', resized); window.removeEventListener('blur', intoFrame); clearTimeout(watch); off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('keydown', early, true); window.removeEventListener('mousedown', side, true); window.removeEventListener('mouseup', side, true); window.removeEventListener('orbis:links', links) }

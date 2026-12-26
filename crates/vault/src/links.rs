@@ -1,8 +1,7 @@
 //! Links between files: finding them with their positions, keeping them working across a
 //! rename (editing only the link's own text), and the lines that refer to a note.
 
-use std::collections::HashMap;
-use std::fs;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use anyhow::{Context as _, Result, bail};
@@ -10,7 +9,7 @@ use regex::Regex;
 use serde::Serialize;
 
 use crate::text::{join, percent_decode, split_frontmatter};
-use crate::{Vault, is_md, key_lines, parse_front, revision_of, split_ext, write_atomic};
+use crate::{AgentChange, Vault, is_md, key_lines, moving::step, parse_front, revision_of, split_ext, write_atomic};
 
 /// `[[name]]`, `](<path>)`, `](path)`, `[id]: path`, `href="path"`, `src='path'`
 static LINK: LazyLock<Regex> = LazyLock::new(|| {
@@ -38,6 +37,8 @@ pub struct Renamed {
     pub updated: Vec<String>,
     /// Files that hold such a link but couldn't be written.
     pub failed: Vec<String>,
+    /// Moved files whose card, versions or agent mark are still kept under the old name.
+    pub left: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -153,7 +154,7 @@ fn file_name(p: &str) -> &str {
 }
 
 /// The files of the folder, for working out what a link points at.
-struct Names {
+pub(crate) struct Names {
     all: Vec<String>,
     lower: Vec<String>,
     by_path: HashMap<String, usize>,
@@ -161,7 +162,7 @@ struct Names {
 }
 
 impl Names {
-    fn new(all: Vec<String>) -> Self {
+    pub(crate) fn new(all: Vec<String>) -> Self {
         let lower: Vec<String> = all.iter().map(|p| p.to_lowercase()).collect();
         let mut by_path = HashMap::new();
         let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
@@ -176,10 +177,14 @@ impl Names {
         Self { all, lower, by_path, by_name }
     }
 
+    /// The file with this path, whatever the letter case.
+    pub(crate) fn get(&self, p: &str) -> Option<&str> {
+        self.by_path.get(&p.to_lowercase()).map(|i| self.all[*i].as_str())
+    }
+
     /// Where a relative Markdown or HTML link from `src` leads.
     fn path(&self, src: &str, link: &str) -> Option<&str> {
-        let p = join(src, link)?.to_lowercase();
-        self.by_path.get(&p).map(|i| self.all[*i].as_str())
+        self.get(&join(src, link)?)
     }
 
     /// What `[[name]]` in `src` opens: beside the file first, then from the top, then anywhere.
@@ -220,7 +225,8 @@ fn encode(p: &str) -> String {
 }
 
 /// `text` (of the file now at `src`, before at `was`) with links adjusted for files that moved.
-fn relink(text: &str, was: &str, src: &str, moves: &HashMap<String, String>, old: &Names, new: &Names) -> Result<Option<String>> {
+/// `edited` text was written since: what a link in it leads to now is what it means.
+fn relink(text: &str, was: &str, src: &str, moves: &HashMap<String, String>, old: &Names, new: &Names, edited: bool) -> Result<Option<String>> {
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     let body = text.len() - split_frontmatter(text).1.len();
     for f in find_links(text) {
@@ -230,7 +236,7 @@ fn relink(text: &str, was: &str, src: &str, moves: &HashMap<String, String>, old
         let Some(target) = target else { continue };
         let want = moves.get(target).map_or(target, String::as_str);
         let now = if f.wiki { new.wiki(src, raw) } else { new.path(src, &decoded) };
-        if now == Some(want) {
+        if now == Some(want) || (edited && now.is_some()) {
             continue;
         }
         let written = if f.wiki {
@@ -255,14 +261,19 @@ fn relink(text: &str, was: &str, src: &str, moves: &HashMap<String, String>, old
     if let Some(span) = key_lines(fm, "links") {
         let at = text.len() - text.trim_start_matches('\u{FEFF}').len() + text.trim_start_matches('\u{FEFF}').find(fm).unwrap_or(0);
         let list = &fm[span.clone()];
-        let hits = moves.iter().filter(|(from, to)| from != to).flat_map(|(from, to)| list.match_indices(from.as_str()).map(move |(i, _)| (i, from, to)));
+        let hits = moves.iter().filter(|(from, to)| from != to && !(edited && new.get(from).is_some())).flat_map(|(from, to)| list.match_indices(from.as_str()).map(move |(i, _)| (i, from, to)));
         for (i, from, to) in hits {
             let i = at + span.start + i;
             let before = text[..i].chars().next_back();
             let after = text[i + from.len()..].chars().next();
             // Wikilinks were dealt with above; editing one twice would mangle it.
             let done = text[..i].ends_with("[[") || edits.iter().any(|e| e.0 < i + from.len() && i < e.1);
-            if !done && matches!(before, Some(' ' | '[' | '"' | '\'' | ',')) && matches!(after, None | Some(',' | ']' | '"' | '\'' | '\r' | '\n')) {
+            // After a space it may be the end of a longer name ("Old Work/a.md"), unless the entry starts there.
+            let lead = text[..i].trim_end();
+            let starts = before != Some(' ')
+                || lead.ends_with([',', '[', ':'])
+                || lead.strip_suffix('-').is_some_and(|l| l.rsplit('\n').next().unwrap_or(l).trim().is_empty());
+            if !done && starts && matches!(before, Some(' ' | '[' | '"' | '\'' | ',')) && matches!(after, None | Some(',' | ']' | '"' | '\'' | '\r' | '\n')) {
                 let plain = !to.contains(['#', ',', '[', ']', '{', '}', ':', '"', '\'', '\\']);
                 edits.push((i, i + from.len(), match before {
                     Some('"') => to.replace('\\', "\\\\").replace('"', "\\\""),
@@ -310,7 +321,7 @@ fn line_at(text: &str, at: usize) -> String {
 }
 
 impl Vault {
-    fn names(&self) -> Result<Vec<String>> {
+    pub(crate) fn names(&self) -> Result<Vec<String>> {
         let mut all = Vec::new();
         self.walk(|rel, _| {
             all.push(rel);
@@ -322,19 +333,21 @@ impl Vault {
     /// `rename`, then every link that would now lead elsewhere (or nowhere) is rewritten,
     /// with a snapshot of each file first. Hold the folder lock.
     pub fn rename_linked(&self, from: &str, to: &str) -> Result<Renamed> {
+        self.finish_held(); // it may be about the same files
         let from = self.rel(&self.resolve(from)?)?;
         let before = self.names()?;
         // The name as it is on disk, which may differ in case from what was asked.
         let same = |p: &&String| p.to_lowercase() == from.to_lowercase();
         let from = before.iter().find(|p| **p == from).or_else(|| before.iter().find(same)).cloned().unwrap_or(from.clone());
-        let marked = self.marked();
-        let to = self.rename(&from, to)?;
-        self.fix_links(before, &HashMap::from([(from, to.clone())]), &marked, to)
+        let (a, b) = self.may_rename(&from, to)?;
+        let moves = HashMap::from([(a.0.clone(), b.0.clone())]);
+        self.move_linked(before, &moves, a, b)
     }
 
     /// Renames or moves a folder with everything in it, and keeps the links to its files
     /// working. Hold the folder lock. Also returns where each file was and is now.
     pub fn rename_folder(&self, from: &str, to: &str) -> Result<(Renamed, HashMap<String, String>)> {
+        self.finish_held();
         let ((from, a), (to, b)) = (self.at(from)?, self.at(to)?);
         if !a.is_dir() || a.is_symlink() {
             bail!("{from} is not a folder");
@@ -350,35 +363,44 @@ impl Vault {
             bail!("a folder's name can't contain {c} because links into it wouldn't work");
         }
         let before = self.names()?;
-        let marked = self.marked();
-        fs::create_dir_all(b.parent().context("no parent folder")?)?;
-        fs::rename(&a, &b).with_context(|| format!("move {from} (is a file in it open in another program?)"))?;
         let inside = format!("{from}/");
         let moves: HashMap<String, String> =
             before.iter().filter_map(|p| Some((p.clone(), format!("{to}/{}", p.strip_prefix(&inside)?)))).collect();
-        for (was, now) in &moves {
-            if let Err(e) = self.carry(was, now) {
-                eprintln!("orbis: the card or versions of {was} stayed behind: {e:#}");
+        let why = format!("move {from} (is a file in it open in another program?)");
+        Ok((self.move_linked(before, &moves, (from, a), (to, b)).context(why)?, moves))
+    }
+
+    /// The notes with links that `moves` (old path to new) would leave leading elsewhere, by
+    /// their old path, with the revision each has before the move.
+    pub(crate) fn linking(&self, moves: &HashMap<String, String>, old: &Names, new: &Names) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for was in old.all.iter().filter(|p| is_md(p)) {
+            let Ok(raw) = self.read_raw(was) else { continue };
+            let Ok(text) = std::str::from_utf8(&raw) else { continue };
+            // One that can't be changed is in too, and said to have failed later.
+            if !matches!(relink(text, was, moves.get(was).unwrap_or(was), moves, old, new, false), Ok(None)) {
+                out.insert(was.clone(), revision_of(&raw));
             }
         }
-        Ok((self.fix_links(before, &moves, &marked, to)?, moves))
+        out
     }
 
-    fn marked(&self) -> Vec<String> {
-        self.agent_changes().into_iter().map(|c| c.path).collect()
-    }
-
-    /// Rewrites the links that `moves` (old path to new) would leave leading elsewhere.
-    fn fix_links(&self, before: Vec<String>, moves: &HashMap<String, String>, marked: &[String], path: String) -> Result<Renamed> {
-        let after: Vec<String> = before.iter().map(|p| moves.get(p).unwrap_or(p).clone()).collect();
-        let back: HashMap<&str, &str> = moves.iter().map(|(a, b)| (b.as_str(), a.as_str())).collect();
-        let (old, new) = (Names::new(before), Names::new(after));
-        let mut out = Renamed { path, ..Default::default() };
-        for src in new.all.iter().filter(|p| is_md(p)) {
-            let was = back.get(src.as_str()).copied().unwrap_or(src);
-            let Ok(raw) = self.read_raw(src) else { continue };
+    /// Rewrites the links in `notes` (from `linking`). In one that has changed since, only the
+    /// links that lead nowhere.
+    pub(crate) fn fix_links(&self, notes: &BTreeMap<String, String>, moves: &HashMap<String, String>, old: &Names, new: &Names) -> Renamed {
+        let mut out = Renamed::default();
+        for (was, revision) in notes {
+            let src = moves.get(was).unwrap_or(was);
+            if !is_md(src) || new.get(src).is_none() {
+                continue;
+            }
+            let Ok(raw) = self.read_raw(src) else {
+                out.failed.push(src.clone());
+                continue;
+            };
             let Ok(text) = String::from_utf8(raw) else { continue };
-            let next = match relink(&text, was, src, moves, &old, &new) {
+            let found = revision_of(text.as_bytes());
+            let next = match relink(&text, was, src, moves, old, new, found != *revision) {
                 Ok(Some(next)) => next,
                 Ok(None) => continue,
                 Err(e) => {
@@ -387,22 +409,31 @@ impl Vault {
                     continue;
                 }
             };
-            // An agent's unreviewed change stays unreviewed.
-            let mark = marked.iter().any(|m| m == was).then(|| self.read_mark(src).ok()).flatten();
-            let done = self.snapshot(src).and_then(|()| self.replace_raw(src, text.as_bytes(), next.as_bytes()));
+            // An agent's unreviewed change stays unreviewed. Its mark is written first: cut short
+            // in between, the note is still as it was, and both are done again.
+            let fixed = revision_of(next.as_bytes());
+            let mark = self.read_mark(src).ok().filter(|m| m.revision == found || m.revision == fixed);
+            let save_mark = |revision: &str| match &mark {
+                Some(m) => write_atomic(&self.mark_path(src)?, &serde_json::to_vec(&AgentChange { revision: revision.into(), ..m.clone() })?),
+                None => Ok(()),
+            };
+            let done = self.snapshot(src).and_then(|()| {
+                step();
+                save_mark(&fixed)?;
+                step();
+                self.replace_raw(src, text.as_bytes(), next.as_bytes())
+            });
             if let Err(e) = done {
                 eprintln!("orbis: couldn't update the links in {src}: {e:#}");
+                let _ = save_mark(&found);
                 out.failed.push(src.clone());
                 continue;
             }
-            if let Some(mut m) = mark.filter(|m| m.revision == revision_of(text.as_bytes())) {
-                m.revision = revision_of(next.as_bytes());
-                write_atomic(&self.mark_path(src)?, &serde_json::to_vec(&m).context("agent mark")?)?;
-            }
+            step();
             out.updated.push(src.clone());
         }
         out.updated.sort();
-        Ok(out)
+        out
     }
 
     /// The line of each file in `linked` that links to `rel`, and the lines of `others`

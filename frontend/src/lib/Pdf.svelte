@@ -3,6 +3,7 @@
   import { onMount } from 'svelte'
   import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs' // legacy: older WebKitGTK
   import worker from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
+  import { onScale } from './platform'
 
   pdfjs.GlobalWorkerOptions.workerSrc = worker
 
@@ -40,7 +41,9 @@
       }
     }).catch((e) => (error = String(e)))
 
-    return () => { seen.disconnect(); task.destroy() }
+    // On a screen with other scaling the pages are drawn again: seen anew, each counts as scrolled to.
+    const offScale = onScale(() => { for (const box of host.querySelectorAll('.page')) { box.replaceChildren(); seen.unobserve(box); seen.observe(box) } })
+    return () => { offScale(); seen.disconnect(); task.destroy() }
   })
 </script>
 

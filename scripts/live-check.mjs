@@ -110,6 +110,8 @@ const part = async (name, f) => { try { await f() } catch (e) { check(name, fals
 try {
   await start(['-root', B]); await key('w', 'KeyW', 2) // first run in an empty folder
   check('an empty folder gets the standard layout', existsSync(join(B, 'notes')))
+  const at = await js(`return [screenX, screenY, screenX + innerWidth, screenY + innerHeight, screen.availLeft, screen.availTop, screen.availLeft + screen.availWidth, screen.availTop + screen.availHeight, devicePixelRatio]`)
+  check('the window opens inside the screen, whatever its scaling', at[0] >= at[4] - 1 && at[1] >= at[5] - 1 && at[2] <= at[6] + 1 && at[3] <= at[7] + 1, at.join())
   await shot('empty'); await click(`document.querySelector('[aria-label="Close window"]')`); await Promise.race([app.done, sleep(5000)])
   check('the close button ends the app', app.code === 0, app.code)
 

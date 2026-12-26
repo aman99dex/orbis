@@ -14,6 +14,17 @@ impl std::ops::Deref for T {
     }
 }
 
+#[test]
+fn links_are_worked_out_after_a_sync_that_was_cut_short() {
+    let t = setup();
+    t.raw("a.md", "to [[b]]\n");
+    t.raw("b.md", "b\n");
+    let files: Vec<_> = ["a.md", "b.md"].map(|p| (p.to_string(), t.ix.stamp(p, &fs::metadata(t.v.root.join(p)).unwrap(), false))).into();
+    t.ix.load_all(&files, |docs| t.ix.save(docs)).unwrap(); // killed here
+    assert_eq!(t.ix.sync().unwrap(), 0, "nothing is read again");
+    assert_eq!(t.ix.backlinks("b.md").unwrap(), ["a.md"]);
+}
+
 fn setup() -> T {
     let dir = tempfile::tempdir().unwrap();
     let v = Vault::open(dir.path()).unwrap();
@@ -134,6 +145,20 @@ fn big_hub_is_skipped() {
     }
     t.sync().unwrap();
     assert_eq!(t.neighbors("notes/n0.md", 1).unwrap().0.len(), 1);
+}
+
+/// What a rename from a.md to b.md leaves on disk when Orbis is killed right after the move.
+#[test]
+fn a_rename_that_was_cut_short_is_finished_before_the_first_sync() {
+    let t = setup();
+    t.raw("b.md", "zebra");
+    t.raw("n.md", "[[a]]\n");
+    let notes = HashMap::from([("n.md", orbis_vault::revision_of(b"[[a]]\n"))]);
+    let record = serde_json::json!({"from": "a.md", "to": "b.md", "first": "", "stamp": null, "notes": notes});
+    t.raw(".orbis/rename.json", &record.to_string());
+    t.catch_up(|| {}).unwrap();
+    assert_eq!(t.backlinks("b.md").unwrap(), ["n.md"]);
+    assert!(!t.v.root.join(".orbis/rename.json").exists());
 }
 
 #[test]
@@ -369,6 +394,82 @@ fn a_big_folder_is_listed_before_it_is_read() {
     ix.sync_listed(|| panic!("nothing is new")).unwrap();
 }
 
+/// All the tables say, in the order of the files.
+fn contents(ix: &Index) -> Vec<String> {
+    let db = ix.db();
+    db.execute_batch(
+        "INSERT INTO fts(fts, rank) VALUES('integrity-check', 1);
+         CREATE VIRTUAL TABLE IF NOT EXISTS temp.words USING fts5vocab(main, fts, instance);",
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    for sql in [
+        "SELECT json_array(path, stem, type, title, summary, tags, project, created_by, session, updated, mtime, size, props) FROM nodes ORDER BY path",
+        "SELECT json_array(n.path, f.title, f.summary, f.tags, f.body) FROM fts f LEFT JOIN nodes n ON n.id = f.rowid ORDER BY n.path",
+        "SELECT json_array(n.path, w.term, w.col, w.offset) FROM temp.words w LEFT JOIN nodes n ON n.id = w.doc ORDER BY 1",
+        "SELECT json_array(src, kind, raw, dst, name) FROM edges ORDER BY src, kind, raw",
+        "SELECT json_array(path, name, alias) FROM aliases ORDER BY path, name, alias",
+    ] {
+        let mut st = db.prepare(sql).unwrap();
+        out.extend(st.query_map([], |r| r.get::<_, String>(0)).unwrap().map(|r| r.unwrap()));
+    }
+    out
+}
+
+#[test]
+fn reading_a_big_folder_gives_what_reading_each_file_gives() {
+    let t = setup();
+    let mut all = Vec::new();
+    for i in 0..620 {
+        let (ext, text) = match i % 6 {
+            0 | 1 => ("md", format!("---\ntitle: Note {i}\ntags: [t{}, Big]\naliases: [Alias {i}, shared]\nproject: P{}\ndue: 2027-01-01\n---\n#in/{} [[f{}]] [[alias {}|x]] [[shared]] [[none]] [p](f{}.html)", i % 7, i % 3, i % 5, i + 1, i + 6, i + 2)),
+            2 => ("html", format!("<title>Page {i}</title><a href='f{}.md'>words {i}</a>", i - 2)),
+            3 => ("ts", format!("export const v{i} = 'word{i}'\n")),
+            4 => ("png", "\u{1}".into()),
+            _ => ("txt", String::new()),
+        };
+        let rel = format!("d{}/s{}/f{i}.{ext}", i % 4, i % 3);
+        fs::create_dir_all(t.v.root.join(&rel).parent().unwrap()).unwrap();
+        t.raw(&rel, &text);
+        if i % 12 == 4 {
+            t.v.save_card(Card { summary: format!("card {i}"), tags: vec!["pics".into()], links: vec!["d0/s0/f0.md".into()], ..c(&rel) }).unwrap();
+        }
+        all.push(rel);
+    }
+    assert_eq!(t.sync().unwrap(), all.len());
+    let big = contents(&t);
+    assert!(big.iter().any(|l| l.contains("card 604")), "cards are read");
+    let log: i64 = t.ix.db().query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0)).unwrap();
+    assert_eq!(log, 1000, "it empties its log itself again");
+
+    let one = Connection::open_in_memory().unwrap();
+    one.execute_batch(SCHEMA).unwrap();
+    let one = Index { v: t.v.clone(), db: Mutex::new(one), tidied: AtomicBool::new(true) };
+    all.iter().for_each(|rel| one.put(rel).unwrap());
+    assert!(contents(&one) == big);
+
+    // Read again over what is there: the same, and in the same places, which is what makes it fast.
+    let ids = |ix: &Index| ix.db().prepare("SELECT path FROM nodes ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect::<Vec<String>>();
+    let before = ids(&t);
+    t.write(|db| Ok(db.execute("UPDATE nodes SET mtime = -1 WHERE id % 3 = 0", []).map(|_| ())?)).unwrap();
+    assert_eq!(t.sync().unwrap(), all.len() / 3);
+    assert_eq!(ids(&t), before);
+    assert!(contents(&t) == big);
+}
+
+#[test]
+fn a_sync_that_cannot_save_stops() {
+    let t = setup();
+    let files: Vec<_> = (0..400).map(|i| (format!("notes/{i}.md"), Stamp { mtime: 0, size: 0 })).collect();
+    files.iter().for_each(|(rel, _)| t.raw(rel, "x"));
+    let mut calls = 0;
+    let done = t.load_all(&files, |_| {
+        calls += 1;
+        anyhow::bail!("disk full")
+    });
+    assert!(done.is_err() && calls == 1);
+}
+
 #[test]
 fn finding_opens_only_code_that_can_match() {
     let dir = tempfile::tempdir().unwrap();
@@ -393,6 +494,13 @@ fn finding_opens_only_code_that_can_match() {
     assert_eq!(find("let  total", false), ["a.ts"]); // the spaces count, though the cache has them run together
     assert_eq!(find("let total", false), Vec::<String>::new());
     assert_eq!(find("^noth", true), ["b.ts"]);
+    assert_eq!(ix.cut().unwrap(), ["long.js"]);
+
+    // Not UTF-8: whether it matches can't be told, so it is named even when the cache shows no match.
+    ix.v.write_raw("latin.ts", b"caf\xe9").unwrap();
+    ix.sync().unwrap();
+    let found = ix.find(&Find { text: "caf\u{e9}".into(), ..Default::default() }, "").unwrap();
+    assert_eq!(found.unread[0].paths, ["latin.ts"]);
 }
 
 /// BIG=folder cargo test -p orbis-index --release how_long -- --ignored --nocapture
@@ -400,7 +508,9 @@ fn finding_opens_only_code_that_can_match() {
 #[ignore]
 fn how_long() {
     let root = std::path::PathBuf::from(std::env::var("BIG").unwrap());
-    let _ = fs::remove_dir_all(root.join(META_DIR));
+    for name in ["index.db", "index.db-wal", "index.db-shm"] {
+        let _ = fs::remove_file(root.join(META_DIR).join(name));
+    }
     let ix = Index::open(Vault::open(&root).unwrap()).unwrap();
     let t = Instant::now();
     let done = std::sync::atomic::AtomicBool::new(false);
@@ -414,6 +524,17 @@ fn how_long() {
                 std::thread::sleep(Duration::from_millis(5));
             }
             println!("longest wait of the window: {worst:?}");
+        });
+        s.spawn(|| {
+            let other = Index::open(ix.v.clone()).unwrap();
+            let mut worst = Duration::ZERO;
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let one = Instant::now();
+                other.write(|db| Ok(db.execute("DELETE FROM aliases WHERE path = 'none'", []).map(|_| ())?)).unwrap();
+                worst = worst.max(one.elapsed());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            println!("longest wait of another process to write: {worst:?}");
         });
         ix.sync_listed(|| println!("listed after {:?}", t.elapsed())).unwrap();
         println!("read after {:?}", t.elapsed());
@@ -429,4 +550,21 @@ fn how_long() {
         let found = ix.find(&Find { text: text.into(), ..Default::default() }, "").unwrap();
         println!("find {text}: {:?}, {} files, cut short: {}", t.elapsed(), found.files.len(), found.capped);
     }
+}
+
+/// Linux can't be told when a file was made.
+#[test]
+#[cfg(windows)] // elsewhere the day a file was last changed can't be set
+fn opening_clears_away_what_a_killed_orbis_left() {
+    use std::os::windows::fs::FileTimesExt;
+    let t = setup();
+    t.raw("notes/a.md", "a");
+    let [old, fresh] = ["notes/.orbis-tmp-aB3xY9", "notes/.orbis-tmp-Zz81Qp"].map(|p| t.v.root.join(p));
+    for p in [&old, &fresh] {
+        fs::write(p, "typed").unwrap();
+    }
+    let then = SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60);
+    fs::File::options().write(true).open(&old).unwrap().set_times(fs::FileTimes::new().set_modified(then).set_created(then)).unwrap();
+    assert_eq!(t.sync().unwrap(), 1);
+    assert!(!old.exists() && fresh.exists());
 }

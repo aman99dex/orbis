@@ -78,6 +78,7 @@
       box.checked = !on
       if (!String(e).startsWith('CONFLICT')) { error = String(e); return }
       error = 'This note changed on disk, so it was reloaded. Tick the box again.'
+      if (String(e).includes('Another text saved')) error = `${e}. ${error}` // it names the file that text is in
       const fresh = await api.openDoc(path)
       local = { of, rev, content: fresh.content, revision: fresh.revision }
     }
@@ -187,7 +188,7 @@
         {:else}
           <div class="other">
             <h2>Orbis can't show this file here</h2>
-            <p>{['md', 'markdown', 'txt'].includes(ext) ? 'It is too large to open in the app.' : 'Open it from your computer with the app you normally use.'}</p>
+            {#each api.WHY[doc.why ?? 'binary'] as line (line)}<p>{line}</p>{/each}
             <p class="path">{path}</p>
             <button class="primary" onclick={() => api.reveal(path).catch((e) => (error = String(e)))}>Show in {files}</button>
             {#if error}<p role="alert">{error}</p>{/if}
@@ -209,7 +210,7 @@
   .img img { margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
   .other { flex-direction: column; align-items: center; text-align: center; gap: 8px; }
   .other h2 { margin: auto 0 0; font-size: 24px; font-weight: 700; }
-  .other p { margin: 0; color: var(--ink-2); }
+  .other p { margin: 0; max-width: 60ch; color: var(--ink-2); }
   .other .path { font: 13px var(--mono); overflow-wrap: anywhere; max-width: 100%; }
   .other button { margin: 8px 0 auto; padding: 8px 18px; }
   .text { max-width: 860px; margin: 0 auto; padding: 18px 32px 90px; font: 14px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }

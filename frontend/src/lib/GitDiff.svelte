@@ -28,6 +28,8 @@
     if (!cur) return ''
     const { old: a, new: b } = cur, sizes = `Before: ${words(a)}. Now: ${words(b)}.`
     if (a.kind === 'binary' || b.kind === 'binary') return `This isn’t text, so it can’t be compared here. ${sizes}`
+    if (b.kind === 'utf16') return `This file is saved as UTF-16, so it can’t be compared here. Save it as UTF-8 in a text editor. ${sizes}`
+    if (a.kind === 'utf16') return `The old version was saved as UTF-16, so it can’t be compared here. ${sizes}`
     if (a.kind === 'big' || b.kind === 'big') return `This file is too big to compare here. ${sizes}`
     if (!a.text && !b.text) return 'The file is empty.'
     if (a.text === b.text) return file.kind === 'renamed' ? 'Only the name changed.' : 'The text is the same.'

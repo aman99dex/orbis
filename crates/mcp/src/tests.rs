@@ -296,6 +296,19 @@ async fn append_card_history_move() {
 }
 
 #[tokio::test]
+async fn a_move_says_when_the_card_stayed_behind() {
+    let (c, v, _d) = connect().await;
+    std::fs::write(v.root.join("files/a.txt"), "a").unwrap();
+    v.set_title("files/a.txt", "Mine").unwrap();
+    std::fs::write(v.root.join(".orbis/meta/new"), "in the way").unwrap();
+    let m = ok(&c, "orbis_move", json!({"path": "files/a.txt", "new_path": "new/a.txt"})).await;
+    assert!(m["path"] == "new/a.txt" && m["left_behind"].as_str().unwrap().contains("old name"), "{m}");
+    // Moving it back is what the answer says to do.
+    assert_eq!(ok(&c, "orbis_move", json!({"path": "new/a.txt", "new_path": "files/a.txt"})).await["left_behind"], Value::Null);
+    assert_eq!(v.read("files/a.txt").unwrap().0.title, "Mine");
+}
+
+#[tokio::test]
 async fn parallel_edits_are_not_lost() {
     let (c, v, _d) = connect().await;
     let body: String = (0..20).map(|i| format!("slot{i};\n")).collect();
@@ -516,6 +529,23 @@ async fn lists_search_lines_backlinks() {
     v.write_raw("notes/w.md", b"---\r\ntitle: W\r\n---\r\n\r\n# A\r\nx\r\n").unwrap();
     let r = ok(&c, "orbis_read", json!({"path": "notes/w.md", "section": "A"})).await;
     assert_eq!(r["content"], "# A\r\nx\r\n");
+
+    // What wasn't looked at is named.
+    assert!(ok(&c, "orbis_search", json!({"query": "zebra"})).await.get("partly").is_none());
+    ok(&c, "orbis_write", json!({"title": "long", "summary": "s", "content": format!("{}zebra #late", "word\n".repeat(60_000))})).await;
+    let s = ok(&c, "orbis_search", json!({"query": "zebra"})).await;
+    assert!(paths(&s).is_empty() && s["partly"].as_str().unwrap().contains("notes/long.md"), "{s}");
+    let t = ok(&c, "orbis_list", json!({"show": "tags"})).await;
+    assert!(t["tags"].get("late").is_none() && t["partly"].as_str().unwrap().contains("notes/long.md"), "{t}");
+    std::fs::remove_file(v.root.join("notes/ref.md")).unwrap();
+    let t = ok(&c, "orbis_list", json!({"show": "tasks"})).await;
+    assert_eq!(t["unread"], "couldn't be read: notes/ref.md");
+}
+
+#[test]
+fn a_long_list_of_paths_is_cut_short() {
+    let some = |n: usize| some_of(&(1..=n).map(|i| format!("{i}.md")).collect::<Vec<_>>());
+    assert_eq!((some(0), some(3).unwrap().as_str(), some(5).unwrap().as_str()), (None, "1.md, 2.md, 3.md", "1.md, 2.md, 3.md and 2 more"));
 }
 
 /// Two agents, each with its own server, on one folder.
@@ -554,12 +584,18 @@ async fn two_agents_editing_at_once() {
 
 #[tokio::test]
 async fn resources_and_prompts() {
-    let (c, _v, _d) = doc().await;
+    let (c, v, _d) = doc().await;
     let all = c.list_all_resources().await.unwrap();
     assert_eq!((all[0].uri.as_str(), all[0].name.as_str()), ("orbis://notes/d.md", "D"));
     let r = c.read_resource(rmcp::model::ReadResourceRequestParams::new("orbis://notes/d.md")).await.unwrap();
     assert!(serde_json::to_string(&r).unwrap().contains("call Sam"));
     assert!(c.read_resource(rmcp::model::ReadResourceRequestParams::new("orbis://../secret.md")).await.is_err());
+    std::fs::write(v.root.join("notes/old.txt"), b"caf\xe9").unwrap();
+    let said = c.read_resource(rmcp::model::ReadResourceRequestParams::new("orbis://notes/old.txt")).await.unwrap_err().to_string();
+    assert!(said.contains("UTF-8") && said.contains("can't be read"), "{said}");
+    let old = ok(&c, "orbis_read", json!({"path": "notes/old.txt"})).await;
+    assert!(old["warning"].as_str().unwrap().contains("UTF-8"), "{old}");
+    assert!(ok(&c, "orbis_read", json!({"path": "notes/d.md"})).await.get("warning").is_none());
     let names: Vec<_> = c.list_all_prompts().await.unwrap().into_iter().map(|p| p.name).collect();
     assert_eq!(names, ["load-context", "save-learnings"]);
     let p = c.get_prompt(rmcp::model::GetPromptRequestParams::new("load-context")).await.unwrap();

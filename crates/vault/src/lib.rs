@@ -3,7 +3,10 @@
 
 mod find;
 mod links;
+mod moving;
+mod swap;
 mod text;
+mod tidy;
 
 use std::fs;
 use std::io::{Read as _, Write as _};
@@ -16,9 +19,10 @@ use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 use sha2::{Digest, Sha256};
 
-pub use find::{Changed, Find, Found, Outcome, Pick, Tag, Task, pattern, toggle_task};
+pub use find::{Changed, Find, Found, Listed, Outcome, Pick, Tag, Task, Unread, pattern, toggle_task};
 pub use links::{Reference, Renamed};
 pub use text::{default_title, extract_links, plain_text, slug, split_frontmatter};
+pub use tidy::{TEMP, tidy_exports};
 
 /// Frontmatter keys that make up the card; every other key is a property.
 pub const CARD_KEYS: [&str; 7] = ["title", "summary", "tags", "project", "links", "created_by", "session"];
@@ -39,7 +43,7 @@ pub const TYPE_DIRS: [(&str, &str); 6] = [
 pub const META_DIR: &str = ".orbis";
 
 /// Caps how much text is read for indexing and summaries.
-const MAX_BODY: u64 = 256 << 10;
+pub const MAX_BODY: u64 = 256 << 10;
 
 /// Old versions kept per file.
 const MAX_HISTORY: usize = 20;
@@ -113,8 +117,12 @@ impl Vault {
     /// Takes the folder's write lock, shared by every Orbis process. Hold it from reading a
     /// file to writing it back. Not reentrant: take it once, at the outermost operation.
     pub fn lock(&self) -> Result<Lock> {
+        self.lock_within(500)
+    }
+
+    fn lock_within(&self, tries: u32) -> Result<Lock> {
         let file = fs::File::options().create(true).truncate(false).write(true).open(self.own(self.root.join(META_DIR).join("lock"))?)?;
-        for _ in 0..500 {
+        for _ in 0..tries {
             match file.try_lock() {
                 Ok(()) => return Ok(Lock(Some(file))),
                 Err(fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(20)),
@@ -189,30 +197,78 @@ impl Vault {
         self.kept("meta", rel, ".json")
     }
 
+    /// Whether files in this folder can have such cards at all: there is a place for them, not a link.
+    pub fn has_sidecars(&self, folder: &str) -> bool {
+        let mut dir = self.root.join(META_DIR).join("meta");
+        // Joining nothing adds a slash, and a name with one at its end is what the link leads to.
+        if !folder.is_empty() {
+            dir.push(folder);
+        }
+        self.own(dir).is_ok_and(|dir| dir.is_dir())
+    }
+
+    /// What the disk says of the card for `rel`, if it has one. Only for a folder that `has_sidecars`
+    /// has just said yes to: the way there is not checked for links again.
+    pub fn sidecar_meta(&self, rel: &str) -> Option<fs::Metadata> {
+        fs::symlink_metadata(self.place("meta", rel, ".json")).ok().filter(|m| !m.is_symlink())
+    }
+
+    fn kept(&self, what: &str, rel: &str, suffix: &str) -> Result<PathBuf> {
+        self.own(self.place(what, rel, suffix))
+    }
+
     /// Where Orbis keeps something about the file `rel`: under its own name with `suffix`, or a
     /// shortened one if the disk doesn't take a name that long.
-    fn kept(&self, what: &str, rel: &str, suffix: &str) -> Result<PathBuf> {
+    fn place(&self, what: &str, rel: &str, suffix: &str) -> PathBuf {
         let dir = self.root.join(META_DIR).join(what);
         let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
         let long = |s: &str| if cfg!(windows) { s.encode_utf16().count() } else { s.len() };
         if long(name) + suffix.len() <= 255 {
-            return self.own(dir.join(format!("{rel}{suffix}")));
+            return dir.join(format!("{rel}{suffix}"));
         }
         let start: String = name.chars().take(40).collect();
-        self.own(dir.join(folder).join(format!("{start}~{}{suffix}", revision_of(name.as_bytes()))))
+        dir.join(folder).join(format!("{start}~{}{suffix}", revision_of(name.as_bytes())))
     }
 
     /// Calls `f` for every content file; hidden files and folders are skipped,
     /// and so are entries the OS won't let us stat.
-    pub fn walk(&self, mut f: impl FnMut(String, fs::Metadata) -> Result<()>) -> Result<()> {
-        for e in walkdir::WalkDir::new(&self.root).sort_by_file_name().into_iter().filter_entry(visible).flatten() {
+    pub fn walk(&self, f: impl FnMut(String, fs::Metadata) -> Result<()>) -> Result<()> {
+        self.walk_all(f, |_| {}).map(drop)
+    }
+
+    /// `walk`; returns the temp files and folders it went past, for `tidy`.
+    pub fn walk_past(&self, f: impl FnMut(String, fs::Metadata) -> Result<()>) -> Result<Vec<PathBuf>> {
+        self.walk_all(f, |_| {})
+    }
+
+    /// `walk_past`, which tells `missed` of folders that couldn't be listed.
+    fn walk_all(&self, mut f: impl FnMut(String, fs::Metadata) -> Result<()>, mut missed: impl FnMut(String)) -> Result<Vec<PathBuf>> {
+        let mut temps = Vec::new();
+        let shown = |e: &walkdir::DirEntry| {
+            if tidy::is_temp(e.file_name()) {
+                temps.push(e.path().to_path_buf());
+            }
+            visible(e)
+        };
+        for e in walkdir::WalkDir::new(&self.root).sort_by_file_name().into_iter().filter_entry(shown) {
+            let e = match e {
+                Ok(e) => e,
+                Err(e) => {
+                    // One deleted meanwhile has nothing left to miss.
+                    let gone = e.io_error().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                    if !gone && let Some(p) = e.path() && let Ok(rel) = self.rel(p) {
+                        missed(format!("{rel}/"));
+                    }
+                    continue;
+                }
+            };
             if e.file_type().is_file()
                 && let Ok(meta) = e.metadata()
             {
                 f(self.rel(e.path())?, meta)?;
             }
         }
-        Ok(())
+        Ok(temps)
     }
 
     /// The card and, for text files, the body without frontmatter (capped at 256 KiB).
@@ -234,7 +290,7 @@ impl Vault {
             let mut raw = Vec::new();
             // A drawing cut short isn't valid JSON, so its words would be lost.
             let cap = if ext_of(rel) == ".excalidraw" { 16 << 20 } else { MAX_BODY };
-            fs::File::open(&abs)?.take(cap).read_to_end(&mut raw)?;
+            fs::File::open(&abs).with_context(|| format!("open {rel}"))?.take(cap).read_to_end(&mut raw)?;
             body = String::from_utf8_lossy(&raw).into_owned();
         }
         let mut c = Card::default();
@@ -349,10 +405,10 @@ impl Vault {
                 None => content.to_vec(),
             };
             self.snapshot(&c.path)?;
-            write_over(&through(&abs), was.as_deref(), &out)?;
+            write_over(&through(&abs), was.as_deref(), &out, was.is_none())?;
         } else {
             self.snapshot(&c.path)?;
-            write_over(&through(&abs), was.as_deref(), content)?;
+            write_over(&through(&abs), was.as_deref(), content, was.is_none())?;
             strip_body_links(&mut c, &String::from_utf8_lossy(content), &[]);
             self.write_sidecar(&c)?;
         }
@@ -365,10 +421,15 @@ impl Vault {
         write_atomic(&through(&self.resolve(rel)?), content)
     }
 
+    /// `write_raw`, if there is no such file yet, not even one another program made a moment ago.
+    pub fn write_new(&self, rel: &str, content: &[u8]) -> Result<()> {
+        write_over(&through(&self.resolve(rel)?), None, content, true)
+    }
+
     /// `write_raw`, if the file still holds `old`. For every change worked out from what was read:
     /// other programs don't take our lock.
     pub fn replace_raw(&self, rel: &str, old: &[u8], content: &[u8]) -> Result<()> {
-        write_over(&through(&self.resolve(rel)?), Some(old), content)
+        write_over(&through(&self.resolve(rel)?), Some(old), content, false)
     }
 
     /// Changes only the title.
@@ -479,6 +540,18 @@ impl Vault {
 
     /// Renames a file inside the vault, card included. Never overwrites.
     pub fn rename(&self, from: &str, to: &str) -> Result<String> {
+        let ((from, a), (to, b)) = self.may_rename(from, to)?;
+        fs::create_dir_all(b.parent().unwrap())?;
+        fs::rename(&a, &b)?;
+        // The file has moved: an error now would leave the links to it as they were.
+        if let Err(e) = self.carry(&from, &to, false) {
+            eprintln!("orbis: the card or versions of {from} stayed behind: {e:#}");
+        }
+        Ok(to)
+    }
+
+    /// Both names, cleaned and as absolute paths, if the file `from` can be renamed to `to`.
+    fn may_rename(&self, from: &str, to: &str) -> Result<((String, PathBuf), (String, PathBuf))> {
         let ((from, a), (to, b)) = (self.at(from)?, self.at(to)?);
         if !a.is_file() {
             bail!("{from} is not a file");
@@ -495,35 +568,35 @@ impl Vault {
         if let Some(c) = name(&to).chars().find(|c| is_md(&to) && "#^[]|".contains(*c) && !name(&from).contains(*c)) {
             bail!("a note's name can't contain {c} because links to it wouldn't work");
         }
-        fs::create_dir_all(b.parent().unwrap())?;
-        fs::rename(&a, &b)?;
-        // The file has moved: an error now would leave the links to it as they were.
-        if let Err(e) = self.carry(&from, &to) {
-            eprintln!("orbis: the card or versions of {from} stayed behind: {e:#}");
-        }
-        Ok(to)
+        Ok(((from, a), (to, b)))
     }
 
     /// Moves what Orbis keeps about a file after the file itself: card, versions, agent mark.
-    fn carry(&self, from: &str, to: &str) -> Result<()> {
+    /// `again` finishes one that was cut short: what the new name has got since stays.
+    fn carry(&self, from: &str, to: &str, again: bool) -> Result<()> {
+        let goes = |a: &Path, b: &Path| a.exists() && !(again && b.exists() && !same_file::is_same_file(a, b).unwrap_or(false));
         let (sa, sb) = (self.sidecar_path(from)?, self.sidecar_path(to)?);
-        if sa.exists() {
+        if goes(&sa, &sb) {
             fs::create_dir_all(sb.parent().unwrap())?;
             fs::rename(sa, sb)?;
+            moving::step();
         }
         // Versions follow the file, joining any left by a deleted file of that name.
         let (ha, hb) = (self.history_dir(from)?, self.history_dir(to)?);
         for id in self.history(from)? {
             fs::create_dir_all(&hb)?;
             fs::rename(ha.join(&id), hb.join(&id))?;
+            moving::step();
         }
         let (ma, mb) = (self.mark_path(from)?, self.mark_path(to)?);
-        if ma.exists() {
+        if goes(&ma, &mb) {
             // It holds the path too, which a shortened name is found by.
             let mark = AgentChange { path: to.into(), ..self.read_mark(from)? };
             fs::create_dir_all(mb.parent().unwrap())?;
-            fs::rename(ma, &mb)?; // moved first: a name that only changes case is one file
-            write_atomic(&mb, &serde_json::to_vec(&mark)?)?;
+            write_atomic(&ma, &serde_json::to_vec(&mark)?)?; // before it moves: cut short here, it can still be moved later
+            moving::step();
+            fs::rename(ma, mb)?;
+            moving::step();
         }
         Ok(())
     }
@@ -573,7 +646,7 @@ impl Vault {
     pub fn restore(&self, rel: &str, id: &str) -> Result<()> {
         let data = self.version(rel, id)?;
         if !self.resolve(rel)?.exists() {
-            return self.write_raw(rel, &data);
+            return self.write_new(rel, &data);
         }
         let now = self.read_raw(rel)?;
         self.snapshot(rel)?;
@@ -1010,11 +1083,11 @@ fn through(abs: &Path) -> PathBuf {
 
 /// Temp file + rename, so a crash never leaves half a file.
 fn write_atomic(abs: &Path, data: &[u8]) -> Result<()> {
-    write_over(abs, None, data)
+    write_over(abs, None, data, false)
 }
 
-/// `write_atomic`; with `old`, only over a file that still holds exactly that.
-fn write_over(abs: &Path, old: Option<&[u8]>, data: &[u8]) -> Result<()> {
+/// `write_atomic`; with `old`, only over a file that still holds exactly that; with `new`, only where there is none.
+fn write_over(abs: &Path, old: Option<&[u8]>, data: &[u8], new: bool) -> Result<()> {
     let dir = abs.parent().context("no parent folder")?;
     let file = abs.file_name().context("no file name")?;
     fs::create_dir_all(dir)?;
@@ -1027,7 +1100,7 @@ fn write_over(abs: &Path, old: Option<&[u8]>, data: &[u8]) -> Result<()> {
         bail!("Can't save {name}: it is read-only");
     }
     let mut b = tempfile::Builder::new();
-    b.prefix(".orbis-tmp-");
+    b.prefix(TEMP);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1037,16 +1110,29 @@ fn write_over(abs: &Path, old: Option<&[u8]>, data: &[u8]) -> Result<()> {
     let mut tmp = b.tempfile_in(dir)?;
     tmp.write_all(data)?;
     tmp.as_file().sync_all()?;
-    let tmp = tempfile::TempPath::try_from_path(tmp.keep().map_err(|e| e.error)?.1)?; // an ordinary file from here on
+    let mut tmp = tempfile::TempPath::try_from_path(tmp.keep().map_err(|e| e.error)?.1)?; // an ordinary file from here on
     // Windows refuses to replace a file while another program (an agent, a virus
     // scanner, OneDrive) has it open, usually for milliseconds: try again for a second.
     for left in (0..20).rev() {
         // Looked at each time: what keeps it busy may be writing to it.
-        let error = match swap(&tmp, abs, old) {
-            Ok(true) => return Ok(()),
-            Ok(false) => bail!("CONFLICT: {name} was changed by another program just now"),
-            Err(e) if old.is_some() && e.kind() == std::io::ErrorKind::NotFound => bail!("CONFLICT: {name} was moved or deleted just now"),
-            Err(e) => e,
+        let error = if new {
+            match tmp.persist_noclobber(abs) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => bail!("CONFLICT: {name} was made by another program just now"),
+                // Some disks (exFAT, network folders) can only replace.
+                Err(e) if cfg!(not(windows)) && !abs.exists() => return fs::rename(&e.path, abs).with_context(|| format!("Can't save {name}")),
+                Err(e) => {
+                    tmp = e.path;
+                    e.error
+                }
+            }
+        } else {
+            match swap::swap(&mut tmp, abs, old, data, left == 0) {
+                Ok(None) => return Ok(()),
+                Ok(Some(more)) => bail!("CONFLICT: {name} was changed by another program just now{more}"),
+                Err(e) if old.is_some() && e.kind() == std::io::ErrorKind::NotFound => bail!("CONFLICT: {name} was moved or deleted just now"),
+                Err(e) => e,
+            }
         };
         let busy = cfg!(windows) && (error.kind() == std::io::ErrorKind::PermissionDenied || matches!(error.raw_os_error(), Some(32 | 33)));
         if !busy || left == 0 {
@@ -1056,34 +1142,6 @@ fn write_over(abs: &Path, old: Option<&[u8]>, data: &[u8]) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     unreachable!("the last try returns")
-}
-
-/// Puts `tmp` in the place of `abs`; false if that no longer holds `old`.
-fn swap(tmp: &Path, abs: &Path, old: Option<&[u8]>) -> std::io::Result<bool> {
-    // Opening it fails while another program has it open for writing, and none can start until it
-    // is replaced: nothing is written between the look at it and the rename.
-    let done = {
-        let _held = match look(abs, old, 1 | 4) { // FILE_SHARE_READ | FILE_SHARE_DELETE
-            Err(e) if old.is_none() && e.kind() == std::io::ErrorKind::NotFound => None,
-            Ok(None) => return Ok(false),
-            held => held?,
-        };
-        fs::rename(tmp, abs)
-    };
-    // Some disks (exFAT, network folders) never replace an open file, not even one only we have
-    // open. There, a program that writes right after this second look can still be missed. On
-    // every disk, so can one that puts a new file here during the rename.
-    if cfg!(windows) && done.is_err() {
-        return match look(abs, old, 0) {
-            Ok(Some(alone)) => {
-                drop(alone);
-                fs::rename(tmp, abs).map(|()| true)
-            }
-            Ok(None) => Ok(false),
-            Err(_) => done.map(|()| true),
-        };
-    }
-    done.map(|()| true)
 }
 
 /// The file, open, if it holds `old`. `share` is what others may do with it meanwhile (Windows only).

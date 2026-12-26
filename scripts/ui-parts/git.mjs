@@ -61,6 +61,8 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await click(await row('notes/नोट é.md')); check('a new file has nothing on the left', await has('Not in Git yet', '.diff') && !(await js(`return !!document.querySelector('.diff .gone')`)))
   await click(await row('notes/note-2.md')); check('a removed one has nothing on the right', await until(`document.querySelector('.diff .gone') && !document.querySelector('.diff .added')`) && !(await text('.diff')).includes('Open file'))
   await click(await row('notes/note-1.md')); check('what isn’t text is said to be', await has('isn’t text', '.diff'))
+  await js(`window.__mock.write('notes/note-1.md', '\\xff\\xfeh\\0i\\0')`)
+  check('but text saved as UTF-16 is called that', await has('saved as UTF-16', '.diff') && !(await text('.diff')).includes('isn’t text'), await text('.diff'))
   await click(await row('notes/note-3.md')); check('and so are mere line endings', await has('Only the line endings changed, from LF to CRLF', '.diff'))
 
   const three = await disk('notes/note-3.md')

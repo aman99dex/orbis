@@ -14,7 +14,10 @@ use crate::gui::{App, Cmd, text};
 
 /// This program, for an agent to run as its MCP server. Inside an AppImage the running binary lives in a temporary mount.
 pub fn own_exe() -> PathBuf {
-    std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok()).unwrap_or_else(|| "orbis".into())
+    let exe = std::env::current_exe().ok();
+    let appdir = std::env::var_os("APPDIR").map(PathBuf::from);
+    let image = std::env::var_os("APPIMAGE").filter(|_| exe.as_ref().is_some_and(|e| crate::update::own_appimage(e, appdir.as_deref())));
+    image.map(PathBuf::from).or(exe).unwrap_or_else(|| "orbis".into())
 }
 
 /// The words that start this agent in the open folder.

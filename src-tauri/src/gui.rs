@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use orbis_index::{Edge, GNode, PropRow, Query};
 use orbis_mcp::memory::Memory;
-use orbis_vault::{AgentChange, Card, Changed, Find, Found, Outcome, Pick, Properties, Reference, Renamed, Tag, Task, Vault};
+use orbis_vault::{AgentChange, Card, Changed, Find, Found, Listed, Outcome, Pick, Properties, Reference, Renamed, Tag, Task, Vault};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::NewWindowResponse;
@@ -83,10 +83,26 @@ pub(crate) fn lock(saves: &Saves) -> std::sync::MutexGuard<'_, std::collections:
     saves.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A file's content if it can be edited as text. Text that isn't UTF-8 stays closed:
-/// saving a lossy copy would corrupt it.
-fn as_text(path: &str, raw: Vec<u8>) -> Option<String> {
-    (raw.len() <= MAX_TEXT && (orbis_vault::is_text(path) || orbis_vault::is_textual(path, &raw))).then(|| String::from_utf8(raw).ok()).flatten()
+/// The mark that Windows programs, old Notepad among them, put at the start of UTF-16 text.
+pub(crate) fn is_utf16(raw: &[u8]) -> bool {
+    raw.starts_with(&[0xff, 0xfe]) || raw.starts_with(&[0xfe, 0xff])
+}
+
+/// A file's content if it can be edited as text, or why not (`WHY` in frontend/src/lib/api.ts has the words).
+/// Text that isn't UTF-8 stays closed: saving a lossy copy would corrupt it.
+fn as_text(path: &str, raw: Vec<u8>) -> std::result::Result<String, &'static str> {
+    if orbis_vault::is_binary_ext(orbis_vault::split_ext(path).1) {
+        return Err("binary");
+    }
+    if is_utf16(&raw) {
+        return Err("utf16");
+    }
+    let zeros = raw.contains(&0);
+    match String::from_utf8(raw) {
+        Err(_) if !zeros => Err("encoding"),
+        Ok(text) if !zeros || orbis_vault::is_text(path) => if text.len() > MAX_TEXT { Err("big") } else { Ok(text) },
+        _ => Err("binary"),
+    }
 }
 
 /// Saves the editor buffer if the file is still what the editor started from.
@@ -104,8 +120,8 @@ fn save(v: &Vault, saves: &Saves, path: &str, content: &str, revision: &str) -> 
     let new = orbis_vault::revision_of(content.as_bytes());
     if new != revision {
         // `open_doc` gave no text for these, so whatever this is, it isn't an edit of the file.
-        if as_text(path, old.clone()).is_none() {
-            bail!("{path} isn't a text file that can be edited here");
+        if as_text(path, old.clone()).is_err() {
+            bail!("{path} can't be edited here; open it to see why");
         }
         // Saved once, it could never be opened or saved here again.
         if content.len() > MAX_TEXT {
@@ -131,6 +147,7 @@ struct Doc {
     card: Card,
     content: String,
     text: bool,
+    why: Option<&'static str>,
     size: u64,
     revision: String,
     props: Properties,
@@ -169,7 +186,7 @@ fn doc(v: &Vault, path: &str) -> Result<Doc> {
     let revision = orbis_vault::revision_of(&raw);
     let size = raw.len() as u64;
     let content = as_text(path, raw);
-    Ok(Doc { card, text: content.is_some(), content: content.unwrap_or_default(), size, revision, props })
+    Ok(Doc { card, text: content.is_ok(), why: content.as_ref().err().copied(), content: content.unwrap_or_default(), size, revision, props })
 }
 
 #[tauri::command(async)]
@@ -215,7 +232,7 @@ fn new_file(v: &Vault, kind: &str, title: &str, folder: Option<&str>) -> Result<
     };
     // No card yet, so the title follows what the person writes.
     if untitled {
-        v.write_raw(&path, if ext == ".md" { "# " } else { &body }.as_bytes())?;
+        v.write_new(&path, if ext == ".md" { "# " } else { &body }.as_bytes())?;
         return Ok(path);
     }
     let card = Card { path, title, created_by: "human".into(), ..Default::default() };
@@ -248,7 +265,7 @@ fn export_file(v: &Vault, path: &str, ext: &str, data: &[u8]) -> Result<String> 
         return Err(anyhow!("can only export png or svg"));
     }
     let to = v.free_path(&format!("{}.{ext}", orbis_vault::split_ext(path).0));
-    v.write_raw(&to, data)?;
+    v.write_new(&to, data)?;
     Ok(to)
 }
 
@@ -275,7 +292,7 @@ fn new_image(v: &Vault, data: &[u8]) -> Result<String> {
     let ext = image_ext(data).context("that isn't a PNG, JPEG, GIF, WebP, AVIF or BMP image")?;
     let name = format!("pasted-{}.{ext}", chrono::Local::now().format("%Y-%m-%d-%H%M%S"));
     let path = v.new_path("image", Some("images"), &name);
-    v.write_raw(&path, data)?;
+    v.write_new(&path, data)?;
     Ok(path)
 }
 
@@ -415,6 +432,7 @@ struct Moved {
     path: String,
     updated: Vec<String>,
     failed: Vec<String>,
+    left: Vec<String>,
 }
 
 /// Renames and keeps the links to the file working.
@@ -423,7 +441,7 @@ fn rename(handle: AppHandle, app: State<App>, path: String, to: String) -> Cmd<M
     let f = app.folder();
     let mut written = lock(&f.saves);
     let _files = text(f.ix.v.lock())?;
-    let Renamed { path: new, updated, failed } = text(f.ix.v.rename_linked(&path, &to))?;
+    let Renamed { path: new, updated, failed, left } = text(f.ix.v.rename_linked(&path, &to))?;
     let mut paths = vec![path, new.clone()];
     paths.extend(updated.iter().filter(|p| **p != new).cloned());
     for p in &paths {
@@ -431,7 +449,7 @@ fn rename(handle: AppHandle, app: State<App>, path: String, to: String) -> Cmd<M
         reindex(&f, p);
     }
     changed(&handle, paths);
-    Ok(Moved { path: new, updated, failed })
+    Ok(Moved { path: new, updated, failed, left })
 }
 
 #[tauri::command(async)]
@@ -439,7 +457,7 @@ fn rename_folder(handle: AppHandle, app: State<App>, path: String, to: String) -
     let f = app.folder();
     let mut written = lock(&f.saves);
     let _files = text(f.ix.v.lock())?;
-    let (Renamed { path: new, updated, failed }, moves) = text(f.ix.v.rename_folder(&path, &to))?;
+    let (Renamed { path: new, updated, failed, left }, moves) = text(f.ix.v.rename_folder(&path, &to))?;
     let mut paths: Vec<String> = moves.into_iter().flat_map(|(a, b)| [a, b]).collect();
     paths.extend(updated.iter().cloned());
     paths.sort();
@@ -449,7 +467,7 @@ fn rename_folder(handle: AppHandle, app: State<App>, path: String, to: String) -
         reindex(&f, p);
     }
     changed(&handle, vec![]);
-    Ok(Moved { path: new, updated, failed })
+    Ok(Moved { path: new, updated, failed, left })
 }
 
 #[tauri::command(async)]
@@ -536,7 +554,7 @@ fn undo_rewrite(handle: AppHandle, app: State<App>, files: Vec<Changed>) -> Cmd<
 }
 
 #[tauri::command(async)]
-fn tags(app: State<App>) -> Cmd<Vec<Tag>> {
+fn tags(app: State<App>) -> Cmd<Listed<Tag>> {
     text(app.folder().ix.v.tags())
 }
 
@@ -546,7 +564,7 @@ fn retag(handle: AppHandle, app: State<App>, from: String, to: Option<String>) -
 }
 
 #[tauri::command(async)]
-fn tasks(app: State<App>) -> Cmd<Vec<Task>> {
+fn tasks(app: State<App>) -> Cmd<Listed<Task>> {
     text(app.folder().ix.v.tasks())
 }
 
@@ -575,7 +593,7 @@ fn new_text(v: &Vault, path: &str, content: &str) -> Result<bool> {
     if v.resolve(path)?.exists() {
         return Ok(false);
     }
-    v.write_raw(path, content.as_bytes())?;
+    v.write_new(path, content.as_bytes())?;
     Ok(true)
 }
 
@@ -732,11 +750,7 @@ fn open_external(url: String) -> Cmd<()> {
 /// The one-liner that connects Claude Code to this Orbis.
 #[tauri::command(async)]
 fn agent_command(app: State<App>) -> String {
-    // Inside an AppImage the running binary lives in a temporary mount.
-    let exe = std::env::var_os("APPIMAGE")
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok())
-        .unwrap_or_else(|| "orbis".into());
+    let exe = crate::agents::own_exe();
     let root = app.folder().ix.v.root.clone();
     format!(r#"claude mcp add orbis --scope user -- "{}" mcp -root "{}""#, exe.display(), root.display())
 }
@@ -843,6 +857,15 @@ fn set_fullscreen(window: WebviewWindow, on: bool) -> Cmd<()> {
 /// Where the main window was before it moved to another screen for a talk.
 static BEFORE_TALK: std::sync::Mutex<Option<tauri::PhysicalPosition<i32>>> = std::sync::Mutex::new(None);
 
+/// Where the presenter view goes on its screen, in the logical pixels a window is made with. At
+/// 200% a 1920x1080 screen has only 960x540 of them, less than the window would like.
+fn presenter_place(work: &tauri::PhysicalRect<i32, u32>, scale: f64) -> (tauri::LogicalPosition<f64>, tauri::LogicalSize<f64>) {
+    let at = work.position.to_logical::<f64>(scale);
+    let room = work.size.to_logical::<f64>(scale);
+    // 40 on each side, and the title bar.
+    (tauri::LogicalPosition::new(at.x + 40.0, at.y + 40.0), tauri::LogicalSize::new((room.width - 80.0).min(1100.0), (room.height - 112.0).min(720.0)))
+}
+
 /// Opens or closes the presenter view, a second window that shows only app content: it gets no
 /// permissions (capabilities/presenter.json) and no vault files. With a second screen the main
 /// window moves there for the audience. False means nothing was opened: one screen, not `anyway`.
@@ -882,8 +905,8 @@ fn presenter(handle: AppHandle, window: WebviewWindow, open: bool, anyway: bool)
         .on_navigation(may_navigate)
         .on_new_window(|_, _| NewWindowResponse::Deny);
     if let Some(h) = &here {
-        let at = h.position().to_logical::<f64>(h.scale_factor());
-        view = view.position(at.x + 40.0, at.y + 40.0);
+        let (at, size) = presenter_place(h.work_area(), h.scale_factor());
+        view = view.position(at.x, at.y).inner_size(size.width, size.height);
     }
     let view = view.build().map_err(fail)?;
     if let Some(m) = other {
@@ -998,7 +1021,7 @@ fn open(handle: &AppHandle, root: &Path) -> Result<Folder> {
 fn sync_behind(handle: &AppHandle, f: Arc<Folder>) {
     let handle = handle.clone();
     std::thread::spawn(move || {
-        if let Err(e) = f.ix.sync_listed(|| changed(&handle, Vec::new())) {
+        if let Err(e) = f.ix.catch_up(|| changed(&handle, Vec::new())) {
             eprintln!("orbis: initial sync: {e:#}");
         }
         changed(&handle, Vec::new());
@@ -1035,6 +1058,10 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
         .title("Orbis")
         .inner_size(1320.0, 840.0)
         .min_inner_size(720.0, 480.0)
+        // Scaled up, a small screen has less room than that: 1536x816 at 125%, 960x492 at 200%.
+        // The margin is the invisible edge Windows gives a window without a frame.
+        .prevent_overflow_with_margin(tauri::LogicalSize::new(16.0, 9.0))
+        .center()
         .background_color(tauri::window::Color(23, 18, 43, 255))
         .on_navigation(may_navigate)
         .on_new_window(|_, _| NewWindowResponse::Deny);
@@ -1161,6 +1188,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_presenter_view_fits_a_scaled_screen() {
+        // The screen's corner and its room without a taskbar in real pixels, and its scaling.
+        for (x, y, w, h, scale) in [(0, 0, 1920, 984, 2.0), (0, 0, 1920, 1008, 1.5), (-2560, 60, 2560, 1380, 1.25), (1920, 0, 3840, 2064, 1.0)] {
+            let work = tauri::PhysicalRect { position: (x, y).into(), size: (w, h).into() };
+            let (at, size) = presenter_place(&work, scale);
+            let (left, top) = (at.x * scale, at.y * scale);
+            // The smallest it can be is 640x420, and a title bar is about 32.
+            let (right, bottom) = (left + size.width.max(640.0) * scale, top + (size.height.max(420.0) + 32.0) * scale);
+            assert!(left >= x.into() && top >= y.into() && right <= f64::from(x) + f64::from(w) && bottom <= f64::from(y) + f64::from(h), "{w}x{h} at {scale}: {left},{top} to {right},{bottom}");
+        }
+    }
+
+    #[test]
     fn save_conflict() {
         let dir = tempfile::tempdir().unwrap();
         let v = Vault::open(dir.path()).unwrap();
@@ -1218,12 +1258,56 @@ mod tests {
     #[test]
     fn any_text_opens_and_nothing_else() {
         for ok in ["a.c", "Makefile", "x.weird", "a.json", "a.md"] {
-            assert_eq!(as_text(ok, "é = 1\r\n".into()).as_deref(), Some("é = 1\r\n"), "{ok}");
+            assert_eq!(as_text(ok, "é = 1\r\n".into()).as_deref(), Ok("é = 1\r\n"), "{ok}");
         }
-        assert!(as_text("a.dat", vec![1, 0, 2]).is_none());
-        assert!(as_text("a.txt", vec![0xff, 0xfe]).is_none());
-        assert!(as_text("a.png", b"text".into()).is_none());
-        assert!(as_text("a.c", vec![b'a'; MAX_TEXT + 1]).is_none());
+        assert!(as_text("a.dat", vec![1, 0, 2]).is_err());
+        assert!(as_text("a.txt", vec![0xff, 0xfe]).is_err());
+        assert!(as_text("a.png", b"text".into()).is_err());
+        assert!(as_text("a.c", vec![b'a'; MAX_TEXT + 1]).is_err());
+    }
+
+    #[test]
+    fn a_file_that_does_not_open_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        let big = "x".repeat(MAX_TEXT + 1).into_bytes();
+        let utf16 = b"\xff\xfeh\0i\0".to_vec();
+        for (path, raw, why) in [
+            ("fine.md", b"hi".to_vec(), None),
+            ("big.txt", big.clone(), Some("big")),
+            ("big.rs", big.clone(), Some("big")),
+            ("big.weird", big.clone(), Some("big")),
+            ("notepad.txt", utf16.clone(), Some("utf16")),
+            ("notepad.ini", utf16.clone(), Some("utf16")),
+            ("other-end.md", b"\xfe\xff\0h\0i".to_vec(), Some("utf16")),
+            // Its size is not what keeps it closed.
+            ("long.md", [utf16, big.clone()].concat(), Some("utf16")),
+            ("western.md", b"caf\xe9".to_vec(), Some("encoding")),
+            ("western.py", b"caf\xe9".to_vec(), Some("encoding")),
+            ("picture.txt", b"\x89PNG\r\n\x1a\n\0\0".to_vec(), Some("binary")),
+            ("some.dat", vec![1, 0, 2], Some("binary")),
+            ("film.mp4", big, Some("binary")),
+        ] {
+            std::fs::write(dir.path().join(path), raw).unwrap();
+            let d = serde_json::to_value(doc(&v, path).unwrap()).unwrap();
+            assert_eq!((d["text"].as_bool(), d["why"].as_str()), (Some(why.is_none()), why), "{path}");
+        }
+        // The task list can still show a box in a file that is too big: ticking it doesn't blame the wrong thing.
+        let r = v.revision("big.txt").unwrap();
+        let said = save(&v, &Saves::default(), "big.txt", "x", &r).unwrap_err().to_string();
+        assert!(said.contains("big.txt") && !said.contains("isn't a text file"), "{said}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_program_holds_is_named() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        std::fs::write(dir.path().join("held.md"), "x").unwrap();
+        let _held = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.path().join("held.md")).unwrap();
+        let said = text(doc(&v, "held.md")).err().unwrap();
+        assert!(said.starts_with("open held.md: "), "{said}");
     }
 
     #[test]

@@ -155,7 +155,7 @@ fn run(cmd: Cmd, root: PathBuf) -> Result<()> {
             let (done, wait) = std::sync::mpsc::channel();
             let behind = ix.clone();
             std::thread::spawn(move || {
-                if let Err(e) = behind.sync() {
+                if let Err(e) = behind.catch_up(|| {}) {
                     eprintln!("orbis: initial sync: {e:#}"); // keep serving; the watcher heals it
                 }
                 let _ = done.send(());

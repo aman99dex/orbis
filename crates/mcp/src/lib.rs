@@ -268,9 +268,16 @@ fn read_text(v: &Vault, path: &str) -> Result<(String, String)> {
     let rel = existing(v, path)?;
     let raw = v.read_raw(&rel)?;
     if !is_textual(&rel, &raw) {
-        bail!("{rel} isn't a UTF-8 text file, so its content can't be edited");
+        bail!("{rel} isn't a UTF-8 text file, so it can't be read or edited as text");
     }
     Ok((rel, String::from_utf8(raw)?))
+}
+
+/// The first few paths and how many more there are; None if there are none.
+fn some_of(paths: &[String]) -> Option<String> {
+    let more = paths.len().saturating_sub(3);
+    let names = paths[..paths.len() - more].join(", ");
+    (!paths.is_empty()).then(|| if more > 0 { format!("{names} and {more} more") } else { names })
 }
 
 /// Card filters shared by property and task listings.
@@ -393,6 +400,8 @@ impl Server {
         let mut reply = json!({"results": out});
         if full {
             reply["more"] = "raise limit or narrow by tag, project or type".into();
+        } else if let Some(s) = some_of(&self.ix.cut()?) {
+            reply["partly"] = format!("only the first 256 KB of these is searched: {s}").into();
         }
         Ok(reply)
     }
@@ -416,7 +425,12 @@ impl Server {
                 let all = self.ix.tags()?;
                 let total = all.len();
                 let tags: serde_json::Map<_, _> = all.into_iter().take(asked.unwrap_or(100)).map(|(t, n)| (t, n.into())).collect();
-                return Ok(json!({"tags": tags, "total": total}));
+                let mut reply = json!({"tags": tags, "total": total});
+                let long: Vec<String> = self.ix.cut()?.into_iter().filter(|p| is_md(p)).collect();
+                if let Some(s) = some_of(&long) {
+                    reply["partly"] = format!("only the first 256 KB of these was looked at: {s}").into();
+                }
+                return Ok(reply);
             }
             "tasks" => return self.open_tasks(&q, i.path.as_deref(), after, asked.unwrap_or(30)),
             other => bail!("show {other:?}: use tags or tasks"),
@@ -463,11 +477,15 @@ impl Server {
         rows.retain(|r| only.as_ref().is_none_or(|p| *p == r.path) && after.is_none_or(|t| r.updated >= t));
         rows.sort_by_key(|r| std::cmp::Reverse(r.updated));
         let mut found: Vec<(Option<String>, Value)> = Vec::new();
+        let mut unread = Vec::new();
         for r in rows {
             if !(q.kind.is_empty() && q.tag.is_empty() && q.project.is_empty()) && !self.ix.card(&r.path).is_ok_and(|c| matches(&c, q)) {
                 continue;
             }
-            let Ok(raw) = self.ix.v.read_raw(&r.path) else { continue };
+            let Ok(raw) = self.ix.v.read_raw(&r.path) else {
+                unread.push(r.path);
+                continue;
+            };
             let text = String::from_utf8_lossy(&raw);
             let note_due = r.props.get("due").and_then(Value::as_str).filter(|d| is_date(d));
             for (_, line, l) in prose_lines(&text) {
@@ -483,7 +501,11 @@ impl Server {
         found.sort_by_key(|(due, _)| (due.is_none(), due.clone()));
         let total = found.len();
         let tasks: Vec<Value> = found.into_iter().take(max).map(|(_, v)| v).collect();
-        Ok(json!({"tasks": tasks, "total": total}))
+        let mut reply = json!({"tasks": tasks, "total": total});
+        if let Some(s) = some_of(&unread) {
+            reply["unread"] = format!("couldn't be read: {s}").into();
+        }
+        Ok(reply)
     }
 
     #[tool(
@@ -553,6 +575,9 @@ impl Server {
                 return Ok(out);
             }
             out["total_lines"] = total.into();
+        }
+        if std::str::from_utf8(&raw).is_err() {
+            out["warning"] = "not saved as UTF-8: characters shown as \u{fffd} are others in the file, and it can't be edited here".into();
         }
         let mut content: String = body.split_inclusive('\n').skip(skip).take(take).collect();
         let end = skip.saturating_add(take).min(total);
@@ -763,7 +788,7 @@ impl Server {
         }
         // Their review keeps its own starting point; marking again would lose it.
         let marked: Vec<String> = self.ix.v.agent_changes().into_iter().map(|c| c.path).collect();
-        let Renamed { path: to, updated, failed } = self.ix.v.rename_linked(&from, &i.new_path)?;
+        let Renamed { path: to, updated, failed, left } = self.ix.v.rename_linked(&from, &i.new_path)?;
         self.ix.remove(&from)?;
         self.index(&to)?;
         for rel in &updated {
@@ -775,6 +800,9 @@ impl Server {
         let mut out = json!({"path": to, "updated_links": updated});
         if !failed.is_empty() {
             out["not_updated"] = json!(failed);
+        }
+        if !left.is_empty() {
+            out["left_behind"] = "its card or saved versions couldn't be moved and are still kept under the old name; moving the file back brings them back".into();
         }
         Ok(out)
     }

@@ -64,6 +64,7 @@ Build order: `vault → index → mcp` (dogfood with Claude Code from here) `→
   .orbis/index.db             SQLite cache (excluded from zip, rebuilt on demand)
   .orbis/history/<relpath>/   earlier versions of a file, for undo and restore
   .orbis/agent/<relpath>.json agent changes waiting for review
+  .orbis/rename.json          the rename going on, to finish it if it is cut short
 ```
 
 Subfolders inside each type folder are free-form. Grouping across types uses the `project:` field.

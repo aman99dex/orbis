@@ -641,13 +641,67 @@ fn nothing_is_written_between_the_look_and_the_replacing() {
                         std::thread::sleep(wait);
                         theirs.write_all(b" THEIR WORK").unwrap();
                     });
-                    let said = write_over(&abs, Some(b"old"), b"ours");
+                    let said = write_over(&abs, Some(b"old"), b"ours", false);
                     t.join().unwrap();
                     assert_eq!(fs::read_to_string(&abs).unwrap(), "old THEIR WORK", "Orbis said {said:?}");
                 }
             });
         }
     });
+}
+
+/// Another program puts a new file in place, as many editors do, right between Orbis's last look and its own rename.
+#[test]
+fn a_file_put_in_place_at_the_same_moment_is_never_lost() {
+    let (_d, v) = open();
+    let folder = v.root.join("notes");
+    let abs = folder.join("a.md");
+    let theirs = |text: &'static str| {
+        let (new, abs) = (folder.join(format!("{text}.txt")), abs.clone());
+        fs::write(&new, text).unwrap();
+        Box::new(move || if !text.is_empty() { drop(fs::rename(new, abs)) }) as Box<dyn FnOnce()>
+    };
+    // One other save; a second one just as the first is put back; one a little later than the first.
+    for saves in [vec!["one"], vec!["two", "three"], vec!["", "four"]] {
+        v.write_raw("notes/a.md", b"old").unwrap();
+        swap::MEANWHILE.set(saves.iter().map(|&t| theirs(t)).collect());
+        let said = v.replace_raw("notes/a.md", b"old", b"ours");
+        swap::MEANWHILE.set(vec![]);
+        let texts: Vec<String> = fs::read_dir(&folder).unwrap().map(|e| fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+        assert!(saves.iter().all(|t| texts.iter().any(|x| x == t)), "{saves:?}: {texts:?}, and Orbis said {said:?}");
+        // Where Orbis says it saved, their rename failed or came later, so they know.
+        let now = fs::read_to_string(&abs).unwrap();
+        assert_eq!(said.is_ok(), now == "ours", "{saves:?}: {now:?}, and Orbis said {said:?}");
+        assert_eq!(said.is_ok(), saves[0].is_empty());
+        assert!(said.is_ok() || said.unwrap_err().to_string().starts_with("CONFLICT"));
+        assert!(cfg!(windows) || saves[0].is_empty() || now == *saves.last().unwrap(), "{now:?}");
+    }
+    v.replace_raw("notes/a.md", &fs::read(&abs).unwrap(), b"next").unwrap();
+    assert_eq!(fs::read(&abs).unwrap(), b"next");
+    assert!(fs::read_dir(&folder).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".orbis-tmp-")));
+}
+
+/// Two programs make the same new file at the same moment: the later one hears of it.
+#[test]
+fn a_new_file_never_replaces_one_made_just_now() {
+    let (_d, v) = open();
+    v.write_new("notes/a.md", b"theirs").unwrap();
+    let said = v.write_new("notes/a.md", b"ours").unwrap_err().to_string();
+    assert!(said.starts_with("CONFLICT: a.md"), "{said}");
+    assert_eq!(v.read_raw("notes/a.md").unwrap(), b"theirs");
+    assert_eq!(fs::read_dir(v.root.join("notes")).unwrap().count(), 1, "no temp file is left");
+}
+
+/// A program that keeps the folder open for writing doesn't stop saves.
+#[test]
+#[cfg(windows)]
+fn a_folder_held_open_can_still_be_saved_in() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_d, v) = open();
+    v.write_raw("notes/a.md", b"old").unwrap();
+    let _held = fs::File::options().access_mode(2).custom_flags(0x0200_0000).open(v.root.join("notes")).unwrap(); // FILE_ADD_FILE
+    v.replace_raw("notes/a.md", b"old", b"ours").unwrap();
+    assert_eq!(v.read_raw("notes/a.md").unwrap(), b"ours");
 }
 
 #[test]
@@ -735,7 +789,7 @@ fn restore_never_replaces_what_it_could_not_read() {
     assert_eq!(v.read_raw("notes/a.md").unwrap(), b"newest");
 }
 
-fn link_dir(at: &Path, to: &Path) {
+pub(crate) fn link_dir(at: &Path, to: &Path) {
     #[cfg(windows)]
     assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap().status.success());
     #[cfg(unix)]
@@ -765,6 +819,7 @@ fn nothing_is_kept_through_a_link() {
         fs::create_dir_all(v.root.join(META_DIR).join(what)).unwrap();
         link_dir(&v.root.join(META_DIR).join(what).join("sub"), &out);
     }
+    assert!(!v.has_sidecars("sub") && v.has_sidecars(""));
     assert!(v.set_title("sub/package", "Mine").is_err());
     assert!(v.snapshot("sub/package").is_err());
     assert!(v.mark_agent("sub/package", "x", true).is_err());
@@ -776,6 +831,9 @@ fn nothing_is_kept_through_a_link() {
     assert_eq!(v.read_raw("sub/package").unwrap(), b"x");
     assert_eq!(fs::read_to_string(out.join("package.json")).unwrap(), "precious");
     assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+    fs::rename(v.root.join(META_DIR).join("meta"), d.path().join("old meta")).unwrap();
+    link_dir(&v.root.join(META_DIR).join("meta"), &out);
+    assert!(!v.has_sidecars(""));
 }
 
 /// The name of the next version can be worked out, so a link can be waiting there.

@@ -85,6 +85,7 @@ export function mount(host: HTMLElement, initial: Scene, opts: { dark: boolean; 
       })
     },
     theme(d: boolean) { dark = d; draw() },
+    refresh: () => api?.refresh(),
     unmount() { queueMicrotask(() => root.unmount()) },
   }
 }

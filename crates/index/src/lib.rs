@@ -8,12 +8,14 @@ mod watch;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
-use orbis_vault::{Card, Find, Found, META_DIR, Properties, Reference, Vault, default_title, is_md, plain_text, split_ext, type_of};
-use rusqlite::{Connection, ErrorCode, OpenFlags, Row, TransactionBehavior, params, params_from_iter};
+use orbis_vault::{Card, Find, Found, MAX_BODY, META_DIR, Properties, Reference, Vault, default_title, is_md, is_text, plain_text, split_ext, type_of};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension as _, Row, TransactionBehavior, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
 pub use pdf::{print_pdf_text, set_pdf_helper};
@@ -60,13 +62,30 @@ const CARD_COLS: &str = "n.path, n.type, n.title, n.summary, n.tags, n.project, 
 /// hundreds of files doesn't make everything a neighbor of everything.
 const MAX_HUB: i64 = 50;
 
-/// Files read per write transaction, so the window and the other process never wait long.
+/// Files saved per write transaction, so the window and the other process never wait long.
 const BATCH: usize = 100;
 
 pub struct Index {
     pub v: Vault,
     // ponytail: one connection per process; WAL + busy_timeout handle the GUI/MCP pair
     db: Mutex<Connection>,
+    /// Whether this process has cleared away what a killed one left in the folder.
+    tidied: AtomicBool,
+}
+
+/// From `Index::bulk`; back to normal when it is dropped.
+struct Bulk<'a> {
+    ix: &'a Index,
+    stop: Option<SyncSender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Bulk<'_> {
+    fn drop(&mut self) {
+        self.stop.take();
+        let _ = self.thread.take().map(|t| t.join());
+        let _ = self.ix.empties_log(true);
+    }
 }
 
 /// Filters for search/list. Empty means "any".
@@ -128,7 +147,7 @@ impl Index {
     /// Opens (or creates) the cache at <vault>/.orbis/index.db.
     pub fn open(v: Vault) -> Result<Self> {
         let db = open_db(&v.root.join(META_DIR).join("index.db"))?;
-        Ok(Self { v, db: Mutex::new(db) })
+        Ok(Self { v, db: Mutex::new(db), tidied: AtomicBool::new(false) })
     }
 
     /// `Vault::find`, which opens only the code whose words here can match.
@@ -154,7 +173,9 @@ impl Index {
         let mut rows = st.query([])?;
         let mut out = HashSet::new();
         while let Some(r) = rows.next()? {
-            if !re.is_match(r.get_ref(1)?.as_str()?) {
+            // Text that isn't UTF-8 was changed on its way here; `Vault::find` says that it can't search it.
+            let body = r.get_ref(1)?.as_str()?;
+            if !re.is_match(body) && !body.contains('\u{FFFD}') {
                 out.insert(r.get(0)?);
             }
         }
@@ -164,6 +185,13 @@ impl Index {
     /// Indexes new/changed files, drops deleted ones; returns how many were (re)indexed.
     pub fn sync(&self) -> Result<usize> {
         self.sync_listed(|| {})
+    }
+
+    /// The first `sync_listed` after opening. It also finishes a rename that was cut short, so
+    /// the notes that changes are read as they are after it.
+    pub fn catch_up(&self, listed: impl FnOnce()) -> Result<usize> {
+        self.v.finish_rename();
+        self.sync_listed(listed)
     }
 
     /// `sync`, for a window that waits: when much is new, `listed` runs once every file is there by
@@ -176,8 +204,16 @@ impl Index {
             rows.collect::<rusqlite::Result<_>>()?
         };
         let (mut changed, mut names) = (Vec::new(), Vec::new());
-        self.v.walk(|rel, meta| {
-            let stamp = self.stamp(&rel, &meta);
+        // Asked once for each folder, not for every file: looking for links on the way is slow.
+        let mut has_cards: HashMap<String, bool> = HashMap::new();
+        let temps = self.v.walk_past(|rel, meta| {
+            let folder = folder_of(&rel);
+            let cards = has_cards.get(folder).copied().unwrap_or_else(|| {
+                let found = self.v.has_sidecars(folder);
+                has_cards.insert(folder.into(), found);
+                found
+            });
+            let stamp = self.stamp(&rel, &meta, cards);
             let old = known.remove(&rel);
             if old.is_none() {
                 names.push(name_only(&rel, &meta));
@@ -187,26 +223,73 @@ impl Index {
             }
             Ok(())
         })?;
+        let bulk = if changed.len() > 500 { self.bulk().ok() } else { None }; // without it, it is only slower
         if names.len() > 500 {
-            self.write(|db| names.iter().try_for_each(|d| insert(db, d)))?;
+            // Another process may have read some of them by now: what it has is more than a name.
+            let there = |db: &Connection, d: &Doc| db.prepare_cached("SELECT 1 FROM nodes WHERE path=?")?.exists([&d.card.path]);
+            for some in names.chunks(1000) {
+                self.write(|db| some.iter().try_for_each(|d| if there(db, d)? { Ok(()) } else { insert(db, d) }))?;
+            }
             listed();
         }
         drop(names);
 
         let mut n = 0;
-        for chunk in changed.chunks(BATCH) {
-            // Read before locking: disk is the slow part.
-            let docs = self.load_all(chunk);
+        self.load_all(&changed, |docs| {
             n += docs.len();
-            self.write(|db| docs.iter().try_for_each(|d| insert(db, d)))?;
-        }
-        if !changed.is_empty() || !known.is_empty() {
+            self.save(docs)
+        })?;
+        drop(bulk);
+        let unlinked: i64 = self.db().query_row("PRAGMA application_id", [], |r| r.get(0))?;
+        if !changed.is_empty() || !known.is_empty() || unlinked != 0 {
             self.write(|db| {
-                known.keys().try_for_each(|gone| delete(db, gone))?;
-                resolve_wikilinks(db)
+                known.keys().try_for_each(|gone| delete(db, gone).map(drop))?;
+                resolve_wikilinks(db)?;
+                Ok(db.pragma_update(None, "application_id", 0)?)
             })?;
         }
+        // Last, so nobody waits for it.
+        if !self.tidied.swap(true, Ordering::Relaxed) {
+            self.v.tidy(temps, SystemTime::now());
+        }
         Ok(n)
+    }
+
+    /// While a lot is saved, the slow part of it, writing the log into the database and waiting for
+    /// the disk, is done by a connection of its own. Nobody waits for that one.
+    fn bulk(&self) -> Result<Bulk<'_>> {
+        let log = Connection::open(self.v.root.join(META_DIR).join("index.db"))?;
+        self.empties_log(false)?;
+        let (stop, stopped) = sync_channel::<()>(0);
+        let thread = std::thread::spawn(move || {
+            loop {
+                let last = stopped.recv_timeout(Duration::from_millis(250)) == Err(RecvTimeoutError::Disconnected);
+                let _ = log.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+                if last {
+                    return;
+                }
+            }
+        });
+        Ok(Bulk { ix: self, stop: Some(stop), thread: Some(thread) })
+    }
+
+    /// Whether this connection writes the log into the database itself, as SQLite does unless told not to.
+    fn empties_log(&self, yes: bool) -> Result<()> {
+        Ok(self.db().pragma_update_and_check(None, "wal_autocheckpoint", if yes { 1000 } else { 0 }, |_| Ok(()))?)
+    }
+
+    /// Saves one batch of a sync. Marked in the file (`application_id`) until `[[links]]` are worked
+    /// out at the end: a sync that never got there is known by it.
+    fn save(&self, docs: &[(usize, Doc)]) -> Result<()> {
+        let start = Instant::now();
+        self.write(|db| {
+            docs.iter().try_for_each(|(_, d)| insert(db, d))?;
+            Ok(db.pragma_update(None, "application_id", 1)?)
+        })?;
+        // Whoever waits to read or write only looks now and then, and would find it taken again
+        // each time. Reading files goes on meanwhile.
+        std::thread::sleep(start.elapsed() / 8);
+        Ok(())
     }
 
     /// (Re)indexes one file now.
@@ -214,7 +297,7 @@ impl Index {
         let abs = self.v.resolve(rel)?;
         let rel = self.v.rel(&abs)?;
         let meta = fs::metadata(&abs).with_context(|| format!("open {rel}"))?;
-        let doc = self.load(&rel, self.stamp(&rel, &meta))?;
+        let doc = self.load(&rel, self.stamp(&rel, &meta, self.v.has_sidecars(folder_of(&rel))))?;
         self.write(|db| {
             insert(db, &doc)?;
             resolve_wikilinks_for(db, &doc.card.path)
@@ -235,7 +318,7 @@ impl Index {
             // '0' is the character after '/'.
             let mut st = db.prepare_cached("SELECT path FROM nodes WHERE path = ?1 OR (path >= ?1 || '/' AND path < ?1 || '0')")?;
             gone = st.query_map([rel], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-            gone.iter().try_for_each(|p| delete(db, p))?;
+            gone.iter().try_for_each(|p| delete(db, p).map(drop))?;
             gone.iter().try_for_each(|p| resolve_wikilinks_for(db, p))
         })?;
         Ok(gone)
@@ -285,6 +368,15 @@ impl Index {
         let mut st = db.prepare("SELECT dst, count(DISTINCT src) AS n FROM edges WHERE kind = 'tag' GROUP BY dst ORDER BY n DESC, dst")?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Text files only the start of which is kept here: searching doesn't reach the rest.
+    pub fn cut(&self) -> Result<Vec<String>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT path FROM nodes WHERE size > ?1 ORDER BY path")?;
+        let rows = st.query_map([MAX_BODY as i64], |r| r.get(0))?;
+        // Drawings are read whole.
+        Ok(rows.filter(|p| p.as_ref().map_or(true, |p: &String| is_text(p) && !p.to_ascii_lowercase().ends_with(".excalidraw"))).collect::<rusqlite::Result<_>>()?)
     }
 
     /// Paths of files that link to `rel`.
@@ -401,31 +493,55 @@ impl Index {
     }
 
     /// mtime is the newer of the file and its sidecar card, so editing only the
-    /// card of a PDF still counts as a change.
-    fn stamp(&self, rel: &str, meta: &fs::Metadata) -> Stamp {
+    /// card of a PDF still counts as a change. `cards` is what `has_sidecars` said of its folder.
+    fn stamp(&self, rel: &str, meta: &fs::Metadata, cards: bool) -> Stamp {
         let nanos = |m: &fs::Metadata| m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i64);
         let mut mtime = nanos(meta);
         // Markdown cards live in frontmatter, never a sidecar.
-        if !is_md(rel)
-            && let Ok(side) = self.v.sidecar_path(rel).and_then(|p| Ok(fs::metadata(p)?))
+        if cards
+            && !is_md(rel)
+            && let Some(side) = self.v.sidecar_meta(rel)
         {
             mtime = mtime.max(nanos(&side));
         }
         Stamp { mtime, size: meta.len() as i64 }
     }
 
-    /// Reads files in parallel (first-time opens are slow under antivirus),
-    /// skipping any that fail so one bad file can't stop a sync.
-    fn load_all(&self, files: &[(String, Stamp)]) -> Vec<Doc> {
-        let load = |(rel, stamp): &(String, Stamp)| self.load(rel, *stamp).map_err(|e| eprintln!("orbis: skipped {rel}: {e:#}")).ok();
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    /// Reads files on many threads (first-time opens are slow under antivirus) and hands them to
+    /// `save` a batch at a time, with their places in `files`. Reading goes on while a batch is
+    /// saved, and one slow file holds up no other. A file that fails is skipped, so it can't stop a sync.
+    fn load_all(&self, files: &[(String, Stamp)], mut save: impl FnMut(&[(usize, Doc)]) -> Result<()>) -> Result<()> {
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(files.len());
+        let next = AtomicUsize::new(0);
         std::thread::scope(|s| {
-            let parts: Vec<_> = files
-                .chunks(files.len().div_ceil(threads).max(1))
-                .map(|part| s.spawn(move || part.iter().filter_map(load).collect::<Vec<_>>()))
-                .collect();
-            // A panic in a reader is a bug; pass it on.
-            parts.into_iter().flat_map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+            // Holds little, so files read but not saved yet never fill the memory.
+            let (tx, rx) = sync_channel(threads);
+            for _ in 0..threads {
+                let (tx, next) = (tx.clone(), &next);
+                s.spawn(move || {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((rel, stamp)) = files.get(i) else { return };
+                        match self.load(rel, *stamp) {
+                            Ok(doc) => {
+                                if tx.send((i, doc)).is_err() {
+                                    return; // nobody takes it any more: saving failed
+                                }
+                            }
+                            Err(e) => eprintln!("orbis: skipped {rel}: {e:#}"),
+                        }
+                    }
+                });
+            }
+            drop(tx);
+            loop {
+                let mut docs: Vec<_> = rx.iter().take(BATCH).collect();
+                if docs.is_empty() {
+                    return Ok(());
+                }
+                docs.sort_unstable_by_key(|(i, _)| *i);
+                save(&docs)?;
+            }
         })
     }
 
@@ -489,7 +605,10 @@ fn try_open(path: &Path) -> rusqlite::Result<Connection> {
     Ok(db)
 }
 
-/// Replaces whatever the cache holds for this file.
+fn folder_of(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
 /// A file not read yet. No real file has this stamp, so a sync that is cut short reads it next time.
 fn name_only(rel: &str, meta: &fs::Metadata) -> Doc {
     let card = Card {
@@ -502,16 +621,19 @@ fn name_only(rel: &str, meta: &fs::Metadata) -> Doc {
     Doc { card, text: String::new(), props: Properties::new(), inline: Vec::new(), stamp: Stamp { mtime: -1, size: -1 } }
 }
 
+/// Replaces whatever the cache holds for this file. It keeps its id: the full-text table writes out
+/// all it has gathered each time an id is lower than the last, which made a first read very slow.
 fn insert(db: &Connection, d: &Doc) -> Result<()> {
     let c = &d.card;
     let rel = c.path.as_str();
-    delete(db, rel)?;
+    let old = delete(db, rel)?;
     let name = rel.rsplit('/').next().unwrap_or(rel);
     db.prepare_cached(
-        "INSERT INTO nodes(path,stem,type,title,summary,tags,project,created_by,session,updated,mtime,size,props)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO nodes(id,path,stem,type,title,summary,tags,project,created_by,session,updated,mtime,size,props)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )?
     .execute(params![
+        old,
         rel,
         split_ext(name).0.to_lowercase(),
         c.kind,
@@ -557,12 +679,16 @@ fn insert(db: &Connection, d: &Doc) -> Result<()> {
     Ok(())
 }
 
-fn delete(db: &Connection, rel: &str) -> Result<()> {
-    db.prepare_cached("DELETE FROM fts WHERE rowid=(SELECT id FROM nodes WHERE path=?)")?.execute([rel])?;
-    db.prepare_cached("DELETE FROM nodes WHERE path=?")?.execute([rel])?;
+/// Returns the id the file had.
+fn delete(db: &Connection, rel: &str) -> Result<Option<i64>> {
+    let id = db.prepare_cached("SELECT id FROM nodes WHERE path=?")?.query_row([rel], |r| r.get(0)).optional()?;
+    if let Some(id) = id {
+        db.prepare_cached("DELETE FROM fts WHERE rowid=?")?.execute([id])?;
+        db.prepare_cached("DELETE FROM nodes WHERE id=?")?.execute([id])?;
+    }
     db.prepare_cached("DELETE FROM edges WHERE src=?")?.execute([rel])?;
     db.prepare_cached("DELETE FROM aliases WHERE path=?")?.execute([rel])?;
-    Ok(())
+    Ok(id)
 }
 
 /// Points "[[name]]" links matching `filter` at the file with that stem (or

@@ -1,5 +1,5 @@
 // The find, tags and tasks commands for the browser mock (see crates/vault/src/find.rs).
-import type { Changed, Outcome, Query, Task } from './api'
+import type { Changed, Listed, Outcome, Query, Task, Unread } from './api'
 
 const kept = new Map<string, string>() // the versions a rewrite replaced
 
@@ -18,6 +18,18 @@ export function findCommands(files: Map<string, string>, write: (path: string, c
     out.count += count
     out.changed.push({ path, id, revision: rev(next) })
   }
+  const MB = 1 << 20
+  // Text with U+FFFD in it plays a file that isn't UTF-8.
+  function readable(list: [string, string][], most: number) {
+    const unread: Unread[] = []
+    const left = (reason: string, path: string) => {
+      const u = unread.find((u) => u.reason === reason) ?? unread[unread.push({ reason, count: 0, paths: [] }) - 1]
+      if (++u.count <= 100) u.paths.push(path)
+      return false
+    }
+    return { unread, list: list.filter(([p, c]) => (c.length > most * MB ? left(`over ${most} MB`, p) : c.includes('\uFFFD') ? left('not UTF-8 text', p) : true)) }
+  }
+  const tooBig = 'it is over 8 MB, the most Orbis can edit'
   const outcome = (): Outcome => ({ count: 0, changed: [], skipped: [] })
   const front = (c: string) => c.match(/^---\r?\n[\s\S]*?^tags: *(.*?)\r?$[\s\S]*?^---/m)?.[1].replace(/[[\]]/g, '').split(',').map((t) => t.trim()).filter(Boolean) ?? []
   const inline = /(?<=^|\s)#([\p{L}\p{N}_/-]*[\p{L}_-][\p{L}\p{N}_/-]*)/gmu
@@ -25,7 +37,8 @@ export function findCommands(files: Map<string, string>, write: (path: string, c
     find: ({ query, with: w }) => {
       const re = pattern(query)
       const code = [...files].filter(([p]) => /\.(ts|js|py|rs|txt)$/i.test(p))
-      const found = [...notes(), ...code].flatMap(([path, c]) => {
+      const { list, unread } = readable([...notes(), ...code], 64)
+      const found = list.flatMap(([path, c]) => {
         const hits = c.split('\n').flatMap((line, n) => {
           let at = 0
           const pieces = [...line.matchAll(re)].map((m) => {
@@ -35,15 +48,16 @@ export function findCommands(files: Map<string, string>, write: (path: string, c
           })
           return pieces.length ? [{ line: n, pieces, tail: line.slice(at) }] : []
         })
-        return hits.length ? [{ path, revision: rev(c), hits }] : []
+        return hits.length ? [{ path, revision: rev(c), big: c.length > 8 * MB, hits }] : []
       })
-      return { files: found, capped: false, unreadable: [] }
+      return { files: found, capped: false, unread }
     },
     replace: ({ query, with: w, picks }) => {
       const out = outcome()
       for (const p of picks) {
         const c = files.get(p.path)!
         if (rev(c) !== p.revision) { out.skipped.push({ path: p.path, reason: 'it changed since the preview' }); continue }
+        if (c.length > 8 * MB) { out.skipped.push({ path: p.path, reason: tooBig }); continue }
         let count = 0
         const next = c.split('\n').map((line, n) => {
           if (!p.lines.includes(n)) return line
@@ -63,19 +77,22 @@ export function findCommands(files: Map<string, string>, write: (path: string, c
       return out
     },
     tags: () => {
+      const { list, unread } = readable(notes(), 8)
       const tags = new Map<string, { tag: string; paths: string[] }>()
-      for (const [p, c] of notes()) for (const t of [...front(c), ...[...c.matchAll(inline)].map((m) => m[1])]) {
+      for (const [p, c] of list) for (const t of [...front(c), ...[...c.matchAll(inline)].map((m) => m[1])]) {
         const e = tags.get(t.toLowerCase()) ?? { tag: t, paths: [] }
         if (!e.paths.includes(p)) e.paths.push(p)
         tags.set(t.toLowerCase(), e)
       }
-      return [...tags.values()]
+      return { items: [...tags.values()], capped: false, unread }
     },
     retag: ({ from, to }) => {
       if (to !== null && !/^#?[\p{L}\p{N}_/-]+$/u.test(to)) throw 'a tag is letters, numbers, - and _, with / to nest'
       const out = outcome(), low = String(from).toLowerCase()
       const next = (t: string) => (t.toLowerCase() === low || t.toLowerCase().startsWith(low + '/') ? (to === null ? '' : to.replace(/^#/, '') + t.slice(low.length)) : t)
       for (const [p, c] of notes()) {
+        if (c.length > 8 * MB) { out.skipped.push({ path: p, reason: "it is over 8 MB, so it wasn't looked in" }); continue }
+        if (c.includes('\uFFFD')) { out.skipped.push({ path: p, reason: "it isn't UTF-8 text" }); continue }
         let count = 0
         const body = c.replace(inline, (all, t) => { const n = next(t); if (n === t) return all; count++; return n && '#' + n })
           .replace(/^tags: *(.*?)$/m, (all, list: string) => {
@@ -89,11 +106,14 @@ export function findCommands(files: Map<string, string>, write: (path: string, c
       }
       return out
     },
-    tasks: (): Task[] => notes().flatMap(([path, c]) => c.split('\n').flatMap((raw, line) => {
+    tasks: (): Listed<Task> => {
+      const { list, unread } = readable(notes(), 8)
+      return { capped: false, unread, items: list.flatMap(([path, c]) => c.split('\n').flatMap((raw, line) => {
       const m = raw.match(/^[ \t>]*(?:[-*+]|\d+[.)])[ \t]+\[([ xX])\](?:[ \t]+(.*))?$/)
       const due = m?.[2]?.match(/(?:\bdue:\s*|(?:^|\s)@|📅\s*)(\d{4}-\d{2}-\d{2})/)?.[1] ?? ''
       return m ? [{ path, line, raw, text: m[2] ?? '', done: m[1] !== ' ', due }] : []
-    })),
+      })) }
+    },
     set_task: ({ path, line, expected, done }) => {
       const lines = files.get(path)!.split('\n')
       if (lines[line] !== expected) throw 'CONFLICT: that line changed; the list has been refreshed'

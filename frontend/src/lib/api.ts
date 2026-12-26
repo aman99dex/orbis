@@ -11,7 +11,9 @@ export type Card = {
 }
 export type Value = string | number | boolean | (string | number | boolean)[]
 export type Props = Record<string, any>
-export type Doc = { card: Card; content: string; text: boolean; size: number; revision: string; props?: Props }
+export type Doc = { card: Card; content: string; text: boolean; why?: Why | null; size: number; revision: string; props?: Props }
+/** Why a file's text can't be shown (`as_text` in src-tauri/src/gui.rs). */
+export type Why = 'big' | 'utf16' | 'encoding' | 'binary'
 export type PropRow = { path: string; title: string; updated: number; props: Props }
 export type Reference = { path: string; line: string }
 export type Edge = { from: string; to: string; kind: string }
@@ -38,6 +40,13 @@ export function call<T>(cmd: string, args: Record<string, unknown> = {}): Promis
 export const root = () => call<string>('root')
 export const cards = () => call<Card[]>('cards')
 export const search = (q: string) => call<Card[]>('search', { q })
+/** The same in words, and what to do about it. */
+export const WHY: Record<Why, [string, string]> = {
+  big: ['It is over 8 MB, the most Orbis can open as text.', 'Open it in another app, or split it into smaller files.'],
+  utf16: ['It is saved as UTF-16, which old Notepad calls “Unicode”. Orbis opens UTF-8 text.', 'Open it in Notepad or another text editor and save it again with the encoding UTF-8.'],
+  encoding: ['It isn’t saved as UTF-8, the only kind of text Orbis opens.', 'If it is text, open it in a text editor and save it again with the encoding UTF-8.'],
+  binary: ['It isn’t text inside.', 'Open it from your computer with the app you normally use.'],
+}
 export const openDoc = (path: string) => call<Doc>('open_doc', { path })
 export const saveContent = (path: string, content: string, revision: string) => call<string>('save_content', { path, content, revision })
 /** Saves a pasted or dropped image in the folder; resolves to its path. The bytes go raw, not as JSON. */
@@ -55,16 +64,18 @@ export const folders = () => call<string[]>('folders')
 export const saveExport = async (path: string, ext: 'png' | 'svg', blob: Blob) =>
   call<string>('save_export', { path, ext, data: Array.from(new Uint8Array(await blob.arrayBuffer())) })
 export const createFolder = (path: string) => call<null>('create_folder', { path })
-/** Renames, and rewrites links to the file; how many files changed is announced as `orbis:links`. */
-export async function rename(path: string, to: string): Promise<string> {
-  const r = await call<{ path: string; updated: string[]; failed: string[] }>('rename', { path, to })
-  if (r.updated.length || r.failed.length) window.dispatchEvent(new CustomEvent('orbis:links', { detail: r }))
+/** `failed`: notes whose links couldn't be updated. `left`: moved files whose card or versions stayed behind. */
+export interface Moved { path: string; updated: string[]; failed: string[]; left: string[] }
+const moved = (r: Moved) => {
+  if (r.updated.length || r.failed.length || r.left.length) window.dispatchEvent(new CustomEvent('orbis:links', { detail: r }))
   return r.path
 }
+/** Renames, and rewrites links to the file; how many files changed is announced as `orbis:links`. */
+export async function rename(path: string, to: string): Promise<string> {
+  return moved(await call<Moved>('rename', { path, to }))
+}
 export async function renameFolder(path: string, to: string): Promise<string> {
-  const r = await call<{ path: string; updated: string[]; failed: string[] }>('rename_folder', { path, to })
-  if (r.updated.length || r.failed.length) window.dispatchEvent(new CustomEvent('orbis:links', { detail: r }))
-  return r.path
+  return moved(await call<Moved>('rename_folder', { path, to }))
 }
 export const trashFolder = (path: string) => call<boolean>('trash_folder', { path })
 export const rows = (folder: string) => call<PropRow[]>('rows', { folder })
@@ -97,7 +108,10 @@ export const bringPreview = (kind: 'notion' | 'folder') => call<Brought | null>(
 export const bringImport = () => call<Brought>('bring_import')
 export type Query = { text: string; case: boolean; word: boolean; regex: boolean }
 export type Hit = { line: number; pieces: { pre: string; hit: string; new: string }[]; tail: string }
-export type Found = { files: { path: string; revision: string; hits: Hit[] }[]; capped: boolean; unreadable: string[] }
+/** Files that weren't looked in: how many, and the first of them. */
+export type Unread = { reason: string; count: number; paths: string[] }
+export type Found = { files: { path: string; revision: string; big: boolean; hits: Hit[] }[]; capped: boolean; unread: Unread[] }
+export type Listed<T> = { items: T[]; capped: boolean; unread: Unread[] }
 export type Changed = { path: string; id: string; revision: string }
 export type Outcome = { count: number; changed: Changed[]; skipped: { path: string; reason: string }[] }
 export type Task = { path: string; line: number; raw: string; text: string; done: boolean; due: string }
@@ -105,9 +119,9 @@ export const find = (query: Query, withText: string) => call<Found>('find', { qu
 export const replace = (query: Query, withText: string, picks: { path: string; revision: string; lines: number[] }[]) =>
   call<Outcome>('replace', { query, with: withText, picks })
 export const undoRewrite = (files: Changed[]) => call<Outcome>('undo_rewrite', { files })
-export const tags = () => call<{ tag: string; paths: string[] }[]>('tags')
+export const tags = () => call<Listed<{ tag: string; paths: string[] }>>('tags')
 export const retag = (from: string, to: string | null) => call<Outcome>('retag', { from, to })
-export const tasks = () => call<Task[]>('tasks')
+export const tasks = () => call<Listed<Task>>('tasks')
 export const setTask = (t: Task, done: boolean) => call<null>('set_task', { path: t.path, line: t.line, expected: t.raw, done })
 export const memoryMode = () => call<'local' | 'server' | ''>('memory_mode')
 export const memoryContext = () => call<string>('memory_context')
@@ -157,6 +171,7 @@ export function onVaultChanged(cb: (paths: string[]) => void): () => void {
 /** `canClose` runs before the window closes; resolving false keeps it open. */
 export function onClose(canClose: () => Promise<boolean>, dirty: () => boolean): () => void {
   if (mock) {
+    (window as any).__canClose = canClose
     const h = (e: BeforeUnloadEvent) => { if (dirty()) { canClose(); e.preventDefault() } }
     window.addEventListener('beforeunload', h)
     return () => window.removeEventListener('beforeunload', h)

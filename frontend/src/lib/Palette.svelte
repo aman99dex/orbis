@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import * as api from './api'
+  import { modKey } from './platform'
   import Icon, { type IconName } from './Icon.svelte'
 
   export type Command = { label: string; icon: IconName; hint?: string; words?: string; run: () => void }
@@ -80,7 +81,7 @@
           <Icon name={c.icon} /><span class="t">{c.label}</span><kbd>{c.hint ?? ''}</kbd>
         </button>
       {/each}
-      {#if !count && found === q.trim() && q.trim()}<p role="status">Nothing matches “{q.trim()}”.</p>{/if}
+      {#if !files.length && found === q.trim() && q.trim()}<p role="status">{count ? 'No file' : 'Nothing'} matches “{q.trim()}”. This looks at the start of each file (256 KB); {modKey} Shift F looks at all of it.</p>{/if}
     </div>
   </div>
 </dialog>

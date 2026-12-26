@@ -374,7 +374,7 @@ pub fn bring(v: &Vault, src: &Source) -> Result<Brought> {
     if plan.files.is_empty() {
         bail!("there is nothing to import there");
     }
-    let tmp = tempfile::Builder::new().prefix(".orbis-tmp-").tempdir_in(&v.root)?;
+    let tmp = tempfile::Builder::new().prefix(orbis_vault::TEMP).tempdir_in(&v.root)?;
     let columns = if notion { columns(&mut found, &plan) } else { HashMap::new() };
 
     let mut left = MAX_BYTES;

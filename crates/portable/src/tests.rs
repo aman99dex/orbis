@@ -139,3 +139,20 @@ fn cap_counts_real_bytes() {
     assert!(import_capped(&v, &zip, 1000).is_err());
     assert_eq!(snapshot(&v).keys().collect::<Vec<_>>(), ["files/a"]);
 }
+
+/// Linux can't be told when a file was made.
+#[test]
+#[cfg(windows)] // elsewhere the day a file was last changed can't be set
+fn an_export_clears_away_what_a_killed_one_left() {
+    use std::os::windows::fs::FileTimesExt;
+    let (_d, v) = vault();
+    let out = tempfile::tempdir().unwrap();
+    let [old, fresh] = [".orbis-tmp-aB3xY9", ".orbis-tmp-Zz81Qp"].map(|p| out.path().join(p));
+    for p in [&old, &fresh] {
+        fs::write(p, "half a zip").unwrap();
+    }
+    let then = SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60);
+    File::options().write(true).open(&old).unwrap().set_times(fs::FileTimes::new().set_modified(then).set_created(then)).unwrap();
+    export(&v, &out.path().join("orbis.zip")).unwrap();
+    assert!(!old.exists() && fresh.exists() && out.path().join("orbis.zip").exists());
+}
