@@ -1,0 +1,133 @@
+name: update-test
+
+# A real update on real machines, which release.yml can't show: an installed Orbis finds a newer one, checks
+# it, replaces itself and starts again (scripts/update-check.mjs). It ships nothing and needs no secret.
+# `published` updates a published version to the newest one; `throwaway` builds two versions with a key of
+# their own and also offers a false version and a changed file.
+on:
+  push:
+    branches: ["stage/update-test"]
+  workflow_dispatch:
+    inputs:
+      from:
+        description: The published version to start from
+        default: "0.5.1"
+
+permissions:
+  contents: read
+
+env:
+  # Not APPIMAGE_EXTRACT_AND_RUN: people's AppImages are mounted, and the update replaces a mounted one.
+  LINUX_DRIVE: xvfb openbox libfuse2 webkit2gtk-driver
+
+jobs:
+  published:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      FROM: ${{ inputs.from || '0.5.1' }}
+      GH_TOKEN: ${{ github.token }}
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - name: Fetch what people download
+        run: |
+          [[ "$FROM" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version: $FROM"; exit 1; }
+          echo "TO=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq '.tagName | ltrimstr("v")')" >> "$GITHUB_ENV"
+          mkdir get
+          case "$RUNNER_OS" in
+            Windows) files="Orbis-Setup-windows-x64.exe" ;;
+            Linux) files="Orbis-linux-x86_64.AppImage orbis-linux-amd64.deb" ;;
+            macOS) files="Orbis-macos-universal.app.tar.gz Orbis-macos-universal.dmg" ;;
+          esac
+          for f in $files; do gh release download "v$FROM" --repo "$GITHUB_REPOSITORY" --pattern "$f" --dir get; done
+      # WebView2 takes no debugging port from the environment in an elevated process, and the runner is one.
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $k = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $k -Force | Out-Null
+          Set-ItemProperty $k 'orbis.exe' '--remote-debugging-port=9333 --remote-allow-origins=*'
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_DRIVE ./get/orbis-linux-amd64.deb
+
+      - if: runner.os == 'Windows'
+        run: node scripts/update-check.mjs --real "$(cygpath -w "$PWD/get/Orbis-Setup-windows-x64.exe")" "$FROM" "$TO"
+      - if: runner.os == 'macOS'
+        run: node scripts/update-check.mjs --real get/Orbis-macos-universal.app.tar.gz "$FROM" "$TO"
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a sh -c 'openbox & exec node scripts/update-check.mjs --real get/Orbis-linux-x86_64.AppImage "$FROM" "$TO"'
+
+      # Copies that can't replace themselves must say so, not try.
+      - if: (success() || failure()) && runner.os == 'Linux'
+        run: xvfb-run -a sh -c 'openbox & exec node scripts/update-check.mjs --blocked /usr/bin/orbis "deb package can.t update itself"'
+      - if: (success() || failure()) && runner.os == 'Linux'
+        run: |
+          mkdir closed && cp get/Orbis-linux-x86_64.AppImage closed/ && chmod 755 closed/*.AppImage && chmod 555 closed
+          xvfb-run -a sh -c 'openbox & exec node scripts/update-check.mjs --blocked "$PWD/closed/Orbis-linux-x86_64.AppImage" "can.t write to the folder"'
+      - if: (success() || failure()) && runner.os == 'macOS'
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint /Volumes/OrbisTest get/Orbis-macos-universal.dmg
+          node scripts/update-check.mjs --blocked /Volumes/OrbisTest/Orbis.app "can.t replace itself where it is|Move Orbis to the Applications folder"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: "published-${{ matrix.os }}", path: shots, if-no-files-found: ignore }
+
+  throwaway:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y $LINUX_DRIVE libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - name: Two versions, with their own name, key and server
+        run: |
+          mkdir t
+          npx tauri signer generate --ci -p test -w t/k > /dev/null
+          case "$RUNNER_OS" in Windows) kind=nsis ext=exe ;; Linux) kind=appimage ext=AppImage ;; macOS) kind=app ext=app.tar.gz ;; esac
+          for v in 0.0.1 0.0.2; do
+            V=$v node -e 'const f=require("fs");f.writeFileSync("t/c.json",JSON.stringify({productName:"OrbisUpdateTest",mainBinaryName:"orbis-update-test",identifier:"dev.orbis.test",version:process.env.V,plugins:{updater:{pubkey:f.readFileSync("t/k.pub","utf8").trim(),endpoints:["http://127.0.0.1:8765/latest.json"],dangerousInsecureTransportProtocol:true}}}))'
+            sed -i.bak "s/^version = \".*\"/version = \"$v\"/" Cargo.toml # what `orbis version` says, as in release.yml
+            rm -rf target/release/bundle
+            npx tauri build --bundles $kind --config t/c.json
+            case "$kind" in
+              nsis) cp target/release/bundle/nsis/*-setup.exe t/$v.exe ;;
+              appimage) cp target/release/bundle/appimage/*.AppImage t/$v.AppImage ;;
+              # As release.yml packs it.
+              app) COPYFILE_DISABLE=1 tar -czf t/$v.app.tar.gz -C target/release/bundle/macos OrbisUpdateTest.app ;;
+            esac
+          done
+          export TAURI_SIGNING_PRIVATE_KEY="$(cat t/k)" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=test
+          npx tauri signer sign --app-version 0.0.2 t/0.0.2.$ext > /dev/null
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $k = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $k -Force | Out-Null
+          Set-ItemProperty $k 'orbis-update-test.exe' '--remote-debugging-port=9333 --remote-allow-origins=*'
+      - if: runner.os != 'Linux'
+        run: node scripts/update-check.mjs t
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a sh -c 'openbox & exec node scripts/update-check.mjs t'
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: "throwaway-${{ matrix.os }}", path: shots, if-no-files-found: ignore }
