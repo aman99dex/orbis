@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use orbis_index::{Edge, GNode, PropRow, Query};
 use orbis_mcp::memory::Memory;
-use orbis_vault::{AgentChange, Card, Changed, Find, Found, Outcome, Pick, Properties, Reference, Renamed, Tag, Task, Vault};
+use orbis_vault::{AgentChange, Card, Changed, Find, Found, Listed, Outcome, Pick, Properties, Reference, Renamed, Tag, Task, Vault};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::NewWindowResponse;
@@ -553,7 +553,7 @@ fn undo_rewrite(handle: AppHandle, app: State<App>, files: Vec<Changed>) -> Cmd<
 }
 
 #[tauri::command(async)]
-fn tags(app: State<App>) -> Cmd<Vec<Tag>> {
+fn tags(app: State<App>) -> Cmd<Listed<Tag>> {
     text(app.folder().ix.v.tags())
 }
 
@@ -563,7 +563,7 @@ fn retag(handle: AppHandle, app: State<App>, from: String, to: Option<String>) -
 }
 
 #[tauri::command(async)]
-fn tasks(app: State<App>) -> Cmd<Vec<Task>> {
+fn tasks(app: State<App>) -> Cmd<Listed<Task>> {
     text(app.folder().ix.v.tasks())
 }
 

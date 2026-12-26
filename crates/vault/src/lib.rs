@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 use sha2::{Digest, Sha256};
 
-pub use find::{Changed, Find, Found, Outcome, Pick, Tag, Task, pattern, toggle_task};
+pub use find::{Changed, Find, Found, Listed, Outcome, Pick, Tag, Task, Unread, pattern, toggle_task};
 pub use links::{Reference, Renamed};
 pub use text::{default_title, extract_links, plain_text, slug, split_frontmatter};
 
@@ -40,7 +40,7 @@ pub const TYPE_DIRS: [(&str, &str); 6] = [
 pub const META_DIR: &str = ".orbis";
 
 /// Caps how much text is read for indexing and summaries.
-const MAX_BODY: u64 = 256 << 10;
+pub const MAX_BODY: u64 = 256 << 10;
 
 /// Old versions kept per file.
 const MAX_HISTORY: usize = 20;
@@ -205,8 +205,24 @@ impl Vault {
 
     /// Calls `f` for every content file; hidden files and folders are skipped,
     /// and so are entries the OS won't let us stat.
-    pub fn walk(&self, mut f: impl FnMut(String, fs::Metadata) -> Result<()>) -> Result<()> {
-        for e in walkdir::WalkDir::new(&self.root).sort_by_file_name().into_iter().filter_entry(visible).flatten() {
+    pub fn walk(&self, f: impl FnMut(String, fs::Metadata) -> Result<()>) -> Result<()> {
+        self.walk_all(f, |_| {})
+    }
+
+    /// `walk`, which tells `missed` of folders that couldn't be listed.
+    fn walk_all(&self, mut f: impl FnMut(String, fs::Metadata) -> Result<()>, mut missed: impl FnMut(String)) -> Result<()> {
+        for e in walkdir::WalkDir::new(&self.root).sort_by_file_name().into_iter().filter_entry(visible) {
+            let e = match e {
+                Ok(e) => e,
+                Err(e) => {
+                    // One deleted meanwhile has nothing left to miss.
+                    let gone = e.io_error().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                    if !gone && let Some(p) = e.path() && let Ok(rel) = self.rel(p) {
+                        missed(format!("{rel}/"));
+                    }
+                    continue;
+                }
+            };
             if e.file_type().is_file()
                 && let Ok(meta) = e.metadata()
             {

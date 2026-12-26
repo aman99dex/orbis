@@ -14,13 +14,20 @@ use crate::links::{code_mask, link_spans};
 use crate::text::{broken_frontmatter, split_frontmatter};
 use crate::{Vault, Card, apply_front, ext_of, is_md, is_text, key_lines, parse_front, revision_of, set_keys, write_atomic};
 
-/// Larger files aren't searched, as the editor won't open them either.
+/// The most the editor opens, so nothing larger is changed here either.
 const MAX_FILE: u64 = 8 << 20;
-/// Code larger than this was made by a program, not written.
+/// Code larger than this was mostly made by a program, not written: it is searched last.
 const MAX_CODE: u64 = 1 << 20;
+/// Larger files aren't searched.
+const MAX_SEARCH: u64 = 64 << 20;
+/// Files read into memory together, unless one alone is larger.
+const MAX_TOGETHER: u64 = 32 << 20;
 /// Matching lines shown at most.
 const MAX_HITS: usize = 2000;
-const BUDGET: Duration = Duration::from_secs(10);
+/// Files named for each reason they weren't read.
+const MAX_NAMED: usize = 100;
+/// For everything, and for the large files that come last.
+const BUDGET: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(2)];
 
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default)]
@@ -53,16 +60,35 @@ pub struct Hit {
 pub struct FileHits {
     pub path: String,
     pub revision: String,
+    /// Too large to be opened or changed here.
+    pub big: bool,
     pub hits: Vec<Hit>,
+}
+
+/// Files that weren't looked in, and why.
+#[derive(Debug, Serialize)]
+pub struct Unread {
+    pub reason: String,
+    pub count: usize,
+    /// The first of them.
+    pub paths: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
 pub struct Found {
     pub files: Vec<FileHits>,
-    /// Not all of the folder was searched, or not every match is listed.
+    /// Not every match is listed.
     pub capped: bool,
-    /// Files that aren't UTF-8 text, so they were left out.
-    pub unreadable: Vec<String>,
+    pub unread: Vec<Unread>,
+}
+
+/// Tags or tasks from every note.
+#[derive(Debug, Serialize)]
+pub struct Listed<T> {
+    pub items: Vec<T>,
+    /// There are more than are listed.
+    pub capped: bool,
+    pub unread: Vec<Unread>,
 }
 
 /// The lines of one file picked for replacing, as they were when previewed.
@@ -131,10 +157,10 @@ fn lines(text: &str) -> impl Iterator<Item = (&str, &str)> {
 }
 
 /// Every match on a line as (range, replacement). Empty matches are ignored.
-fn matches(re: &Regex, f: &Find, line: &str, with: &str) -> Vec<(usize, usize, String)> {
+fn matches<'a>(re: &'a Regex, f: &'a Find, line: &'a str, with: &'a str) -> impl Iterator<Item = (usize, usize, String)> + 'a {
     let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     re.captures_iter(line)
-        .filter_map(|c| {
+        .filter_map(move |c| {
             let m = c.get(0)?;
             let whole = !f.word || (!word(line[..m.start()].chars().next_back()) && !word(line[m.end()..].chars().next()));
             if m.is_empty() || !whole {
@@ -148,7 +174,17 @@ fn matches(re: &Regex, f: &Find, line: &str, with: &str) -> Vec<(usize, usize, S
             }
             Some((m.start(), m.end(), new))
         })
-        .collect()
+}
+
+fn leave_out(unread: &mut Vec<Unread>, reason: &str, path: &str) {
+    let at = unread.iter().position(|u| u.reason == reason).unwrap_or_else(|| {
+        unread.push(Unread { reason: reason.to_string(), count: 0, paths: vec![] });
+        unread.len() - 1
+    });
+    unread[at].count += 1;
+    if unread[at].paths.len() < MAX_NAMED {
+        unread[at].paths.push(path.to_string());
+    }
 }
 
 fn first_chars(s: &str, n: usize) -> String {
@@ -319,42 +355,74 @@ pub fn toggle_task(text: &str, line: usize, expected: &str, done: bool) -> Optio
 }
 
 impl Vault {
-    /// Notes and plain text files, and after them the code `code` wants: (path, text). Returns false if cut short.
-    fn each_text(&self, code: impl Fn(&str) -> bool, mut f: impl FnMut(&str, Option<&str>) -> bool) -> Result<bool> {
+    /// Text files up to `most` bytes that `want` takes, as (path, text): notes, then code, then large files.
+    /// Stops when `f` returns false. Returns whether it got to the end, and what wasn't read.
+    fn each_text(&self, most: u64, want: impl Fn(&str) -> bool, f: impl FnMut(&str, &str) -> bool) -> Result<(bool, Vec<Unread>)> {
+        self.each_text_within(BUDGET, most, want, f)
+    }
+
+    fn each_text_within(&self, budget: [Duration; 2], most: u64, want: impl Fn(&str) -> bool, mut f: impl FnMut(&str, &str) -> bool) -> Result<(bool, Vec<Unread>)> {
+        const FAILED: &str = "couldn't be read";
         let start = Instant::now();
-        let (mut paths, mut rest) = (Vec::new(), Vec::new());
-        self.walk(|rel, meta| {
-            if is_md(&rel) || ext_of(&rel) == ".txt" {
-                if meta.len() <= MAX_FILE {
-                    paths.push(rel);
+        let (mut small, mut code, mut big, mut unread, mut closed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let is_note = |p: &str| is_md(p) || ext_of(p) == ".txt";
+        self.walk_all(
+            |rel, meta| {
+                let (note, size) = (is_note(&rel), meta.len());
+                if !is_text(&rel) || ext_of(&rel) == ".excalidraw" || !want(&rel) {
+                } else if size > most {
+                    leave_out(&mut unread, &format!("over {} MB", most >> 20), &rel);
+                } else if size > if note { MAX_FILE } else { MAX_CODE } {
+                    big.push((rel, size));
+                } else if note {
+                    small.push((rel, size));
+                } else {
+                    code.push((rel, size));
                 }
-            } else if meta.len() <= MAX_CODE && is_text(&rel) && ext_of(&rel) != ".excalidraw" && code(&rel) {
-                rest.push(rel);
-            }
-            Ok(())
-        })?;
-        paths.append(&mut rest);
+                Ok(())
+            },
+            |folder| closed.push(folder),
+        )?;
+        closed.iter().for_each(|p| leave_out(&mut unread, FAILED, p));
+        small.append(&mut code);
+        big.sort_by_key(|(p, size)| (!is_note(p), *size));
         // Opening files is the slow part, so several are read at once, and then looked at in order.
         let at_once = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
-        for some in paths.chunks(at_once * 32) {
-            if start.elapsed() > BUDGET {
-                return Ok(false);
-            }
-            let read = std::thread::scope(|s| {
-                let parts: Vec<_> = some
-                    .chunks(32)
-                    .map(|part| s.spawn(|| part.iter().map(|p| (p, self.read_raw(p))).collect::<Vec<_>>()))
-                    .collect();
-                parts.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect::<Vec<_>>()
-            });
-            for (p, raw) in read {
-                let Ok(raw) = raw else { continue };
-                if !f(p, String::from_utf8(raw).ok().as_deref()) {
-                    return Ok(false);
+        for (mut files, time) in [&small[..], &big[..]].into_iter().zip(budget) {
+            let until = (Instant::now() + time).min(start + budget[0]);
+            while !files.is_empty() {
+                if Instant::now() >= until {
+                    files.iter().for_each(|(p, _)| leave_out(&mut unread, "ran out of time", p));
+                    break;
+                }
+                let mut bytes = 0;
+                let fit = files.iter().take(at_once * 32).take_while(|(_, size)| {
+                    bytes += size;
+                    bytes <= MAX_TOGETHER
+                });
+                let (some, rest) = files.split_at(fit.count().max(1));
+                files = rest;
+                let read = std::thread::scope(|s| {
+                    let parts: Vec<_> = some
+                        .chunks(some.len().div_ceil(at_once))
+                        .map(|part| s.spawn(|| part.iter().map(|(p, _)| (p, self.read_raw(p))).collect::<Vec<_>>()))
+                        .collect();
+                    parts.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect::<Vec<_>>()
+                });
+                for (p, raw) in read {
+                    match raw.map(String::from_utf8) {
+                        Ok(Ok(text)) => {
+                            if !f(p, &text) {
+                                return Ok((false, unread));
+                            }
+                        }
+                        Ok(Err(_)) => leave_out(&mut unread, "not UTF-8 text", p),
+                        Err(_) => leave_out(&mut unread, FAILED, p),
+                    }
                 }
             }
         }
-        Ok(true)
+        Ok((true, unread))
     }
 
     /// Every matching line, grouped by file; `with` fills in what each match would become.
@@ -363,14 +431,11 @@ impl Vault {
         let re = pattern(find)?;
         let mut out = Found::default();
         let (mut total, mut more) = (0, false);
-        let all = self.each_text(|p| !skip.contains(p), |path, text| {
-            let Some(text) = text else {
-                out.unreadable.push(path.to_string());
-                return true;
-            };
+        let want = |p: &str| is_md(p) || ext_of(p) == ".txt" || !skip.contains(p);
+        let (all, unread) = self.each_text(MAX_SEARCH, want, |path, text| {
             let mut hits = Vec::new();
             for (n, (line, _)) in lines(text.strip_prefix('\u{FEFF}').unwrap_or(text)).enumerate() {
-                let found = matches(&re, find, line, with);
+                let found: Vec<_> = matches(&re, find, line, with).take(20).collect();
                 if found.is_empty() {
                     continue;
                 }
@@ -381,7 +446,7 @@ impl Vault {
                 total += 1;
                 let mut at = 0;
                 let mut pieces = Vec::new();
-                for (a, b, new) in found.into_iter().take(20) {
+                for (a, b, new) in found {
                     let pre = &line[at..a];
                     let pre = if at == 0 { last_chars(pre, 60) } else { first_chars(pre, 60) };
                     pieces.push(Piece { pre, hit: first_chars(&line[a..b], 200), new: first_chars(&new, 200) });
@@ -390,11 +455,12 @@ impl Vault {
                 hits.push(Hit { line: n, pieces, tail: first_chars(&line[at..], 80) });
             }
             if !hits.is_empty() {
-                out.files.push(FileHits { path: path.to_string(), revision: revision_of(text.as_bytes()), hits });
+                out.files.push(FileHits { path: path.to_string(), revision: revision_of(text.as_bytes()), big: text.len() as u64 > MAX_FILE, hits });
             }
             !more
         })?;
         out.capped = !all;
+        out.unread = unread;
         Ok(out)
     }
 
@@ -417,7 +483,13 @@ impl Vault {
     fn edit(&self, out: &mut Outcome, path: &str, edit: impl FnOnce(&str) -> Result<Option<(String, usize)>>) {
         let done = (|| {
             let Ok(text) = String::from_utf8(self.read_raw(path)?) else { bail!("it isn't UTF-8 text") };
+            if text.len() as u64 > MAX_FILE {
+                bail!("it is over 8 MB, the most Orbis can edit");
+            }
             let Some((new, n)) = edit(&text)? else { return Ok(None) };
+            if new.len() as u64 > MAX_FILE {
+                bail!("it would be over 8 MB, the most Orbis can edit");
+            }
             Ok(Some((self.rewrite(path, &text, &new)?, n)))
         })();
         match done {
@@ -461,10 +533,9 @@ impl Vault {
     }
 
     /// Every tag, from frontmatter and the text, with the notes that carry it.
-    pub fn tags(&self) -> Result<Vec<Tag>> {
+    pub fn tags(&self) -> Result<Listed<Tag>> {
         let mut tags: BTreeMap<String, Tag> = BTreeMap::new();
-        self.each_text(|_| false, |path, text| {
-            let Some(text) = text.filter(|_| is_md(path)) else { return true };
+        let (_, unread) = self.each_text(MAX_FILE, is_md, |path, text| {
             let inline = inline_tags(text).into_iter().map(|(a, b)| text[a + 1..b].to_string());
             for t in front_tags(text).into_iter().chain(inline) {
                 let t = t.trim_start_matches('#').trim_end_matches('/');
@@ -478,7 +549,7 @@ impl Vault {
             }
             true
         })?;
-        Ok(tags.into_values().collect())
+        Ok(Listed { items: tags.into_values().collect(), capped: false, unread })
     }
 
     /// Renames (or merges into an existing) tag everywhere; None removes it. Hold the folder lock.
@@ -488,14 +559,19 @@ impl Vault {
         if from.is_empty() || to.is_some_and(|t| !valid_tag(t)) {
             bail!("a tag is letters, numbers, - and _, with / to nest, and not only numbers");
         }
-        let mut paths = Vec::new();
-        self.walk(|rel, meta| {
-            if is_md(&rel) && meta.len() <= MAX_FILE {
-                paths.push(rel);
-            }
-            Ok(())
-        })?;
-        let mut out = Outcome::default();
+        let (mut paths, mut out, mut closed) = (Vec::new(), Outcome::default(), Vec::new());
+        self.walk_all(
+            |rel, meta| {
+                if is_md(&rel) && meta.len() > MAX_FILE {
+                    out.skipped.push(Skipped { path: rel, reason: "it is over 8 MB, so it wasn't looked in".into() });
+                } else if is_md(&rel) {
+                    paths.push(rel);
+                }
+                Ok(())
+            },
+            |path| closed.push(Skipped { path, reason: "this folder couldn't be read".into() }),
+        )?;
+        out.skipped.append(&mut closed);
         for p in paths {
             self.edit(&mut out, &p, |text| retagged(text, from, to.unwrap_or("")));
         }
@@ -503,10 +579,9 @@ impl Vault {
     }
 
     /// Every `- [ ]` across the notes, in file order.
-    pub fn tasks(&self) -> Result<Vec<Task>> {
+    pub fn tasks(&self) -> Result<Listed<Task>> {
         let mut out = Vec::new();
-        self.each_text(|_| false, |path, text| {
-            let Some(text) = text.filter(|_| is_md(path)) else { return true };
+        let (all, unread) = self.each_text(MAX_FILE, is_md, |path, text| {
             let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
             let mask = code_mask(text);
             let body = text.len() - split_frontmatter(text).1.len();
@@ -527,7 +602,7 @@ impl Vault {
             }
             out.len() < 5000
         })?;
-        Ok(out)
+        Ok(Listed { items: out, capped: !all, unread })
     }
 }
 

@@ -393,6 +393,13 @@ fn finding_opens_only_code_that_can_match() {
     assert_eq!(find("let  total", false), ["a.ts"]); // the spaces count, though the cache has them run together
     assert_eq!(find("let total", false), Vec::<String>::new());
     assert_eq!(find("^noth", true), ["b.ts"]);
+    assert_eq!(ix.cut().unwrap(), ["long.js"]);
+
+    // Not UTF-8: whether it matches can't be told, so it is named even when the cache shows no match.
+    ix.v.write_raw("latin.ts", b"caf\xe9").unwrap();
+    ix.sync().unwrap();
+    let found = ix.find(&Find { text: "caf\u{e9}".into(), ..Default::default() }, "").unwrap();
+    assert_eq!(found.unread[0].paths, ["latin.ts"]);
 }
 
 /// BIG=folder cargo test -p orbis-index --release how_long -- --ignored --nocapture

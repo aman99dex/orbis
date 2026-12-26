@@ -5,17 +5,19 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import * as api from './api'
+  import Names from './Names.svelte'
   import './panes.css'
 
   let { cards, onopen }: { cards: api.Card[]; onopen: (path: string, line: number) => void } = $props()
 
   let tasks = $state.raw<api.Task[] | null>(null)
+  let unread = $state.raw<api.Unread[]>([]), capped = $state(false)
   let by = $state(kept.by), show = $state(kept.show)
   $effect(() => { kept.by = by; kept.show = show })
   let error = $state('')
 
   async function load() {
-    try { tasks = await api.tasks() } catch (e) { error = String(e) }
+    try { const got = await api.tasks(); tasks = got.items; unread = got.unread; capped = got.capped } catch (e) { error = String(e) }
   }
   onMount(() => { load(); return api.onVaultChanged(load) })
 
@@ -55,6 +57,8 @@
     </span>
   </div>
   {#if error}<p class="status bad" role="alert">{error}</p>{/if}
+  {#if capped}<p class="status">Only the first {tasks?.length} tasks are listed. There are more.</p>{/if}
+  {#each unread as u (u.reason)}<Names what="Not looked in ({u.reason})" names={u.paths} count={u.count} />{/each}
   {#if tasks && !groups.length}<p class="status">No {show} tasks. Write “- [ ] something” in a note, with “due: 2026-01-31” if it has a date.</p>{/if}
   {#each groups as [k, list] (k)}
     <h3 class:bad={by === 'due' && !!k && k < today && show !== 'done'}>{by === 'note' ? title(k) : k || 'No date'}{#if by === 'note'} <small>{k}</small>{/if}</h3>

@@ -106,7 +106,10 @@ export const bringPreview = (kind: 'notion' | 'folder') => call<Brought | null>(
 export const bringImport = () => call<Brought>('bring_import')
 export type Query = { text: string; case: boolean; word: boolean; regex: boolean }
 export type Hit = { line: number; pieces: { pre: string; hit: string; new: string }[]; tail: string }
-export type Found = { files: { path: string; revision: string; hits: Hit[] }[]; capped: boolean; unreadable: string[] }
+/** Files that weren't looked in: how many, and the first of them. */
+export type Unread = { reason: string; count: number; paths: string[] }
+export type Found = { files: { path: string; revision: string; big: boolean; hits: Hit[] }[]; capped: boolean; unread: Unread[] }
+export type Listed<T> = { items: T[]; capped: boolean; unread: Unread[] }
 export type Changed = { path: string; id: string; revision: string }
 export type Outcome = { count: number; changed: Changed[]; skipped: { path: string; reason: string }[] }
 export type Task = { path: string; line: number; raw: string; text: string; done: boolean; due: string }
@@ -114,9 +117,9 @@ export const find = (query: Query, withText: string) => call<Found>('find', { qu
 export const replace = (query: Query, withText: string, picks: { path: string; revision: string; lines: number[] }[]) =>
   call<Outcome>('replace', { query, with: withText, picks })
 export const undoRewrite = (files: Changed[]) => call<Outcome>('undo_rewrite', { files })
-export const tags = () => call<{ tag: string; paths: string[] }[]>('tags')
+export const tags = () => call<Listed<{ tag: string; paths: string[] }>>('tags')
 export const retag = (from: string, to: string | null) => call<Outcome>('retag', { from, to })
-export const tasks = () => call<Task[]>('tasks')
+export const tasks = () => call<Listed<Task>>('tasks')
 export const setTask = (t: Task, done: boolean) => call<null>('set_task', { path: t.path, line: t.line, expected: t.raw, done })
 export const memoryMode = () => call<'local' | 'server' | ''>('memory_mode')
 export const memoryContext = () => call<string>('memory_context')

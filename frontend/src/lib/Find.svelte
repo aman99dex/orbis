@@ -7,6 +7,7 @@
   import { onMount } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
   import * as api from './api'
+  import Names from './Names.svelte'
   import Undo from './Undo.svelte'
   import './panes.css'
 
@@ -54,14 +55,16 @@
   onMount(() => api.onVaultChanged(() => search()))
 
   const title = (p: string) => cards.find((c) => c.path === p)?.title ?? p
+  // A file too large for Orbis to change is listed, but never picked.
+  const ticked = (f: api.Found['files'][number]) => (f.big ? [] : f.hits.filter((h) => !off.has(key(f, h.line))))
   const lines = $derived(shown?.found.files.reduce((n, f) => n + f.hits.length, 0) ?? 0)
-  const chosen = $derived(shown?.found.files.reduce((n, f) => n + f.hits.filter((h) => !off.has(key(f, h.line))).length, 0) ?? 0)
+  const chosen = $derived(shown?.found.files.reduce((n, f) => n + ticked(f).length, 0) ?? 0)
 
   async function apply() {
     if (!shown || busy || stale) return
     busy = true
     const picks = shown.found.files
-      .map((f) => ({ path: f.path, revision: f.revision, lines: f.hits.map((h) => h.line).filter((l) => !off.has(key(f, l))) }))
+      .map((f) => ({ path: f.path, revision: f.revision, lines: ticked(f).map((h) => h.line) }))
       .filter((p) => p.lines.length)
     try {
       done = await api.replace(shown.query, shown.with, picks)
@@ -90,15 +93,16 @@
   {#if error}<p class="status bad" role="alert">{error}</p>{/if}
   {#if shown}
     <p class="status" role="status">{lines ? `${lines} matching ${lines === 1 ? 'line' : 'lines'} in ${shown.found.files.length} ${shown.found.files.length === 1 ? 'file' : 'files'}` : 'No matches'}{shown.found.capped ? '. There are more: narrow the search to see them' : ''}</p>
-    {#if shown.found.unreadable.length}<p class="status">Not searched (not UTF-8 text): {shown.found.unreadable.join(', ')}</p>{/if}
+    {#each shown.found.unread as u (u.reason)}<Names what="Not searched ({u.reason})" names={u.paths} count={u.count} />{/each}
     {#each shown.found.files as f (f.path)}
       <h3 title={f.path}>{title(f.path)} <small>{f.path}</small></h3>
+      {#if f.big}<p class="status">Over 8 MB, so Orbis can't open or change it.</p>{/if}
       <ul>
         {#each f.hits as h (h.line)}
           {@const k = key(f, h.line)}
           <li>
-            {#if replacing}<input type="checkbox" checked={!off.has(k)} aria-label="Replace line {h.line + 1} of {f.path}" onclick={() => (off.has(k) ? off.delete(k) : off.add(k))} />{/if}
-            <button class="go" onclick={() => onopen(f.path, h.line)}><span class="n">{h.line + 1}</span>{#each h.pieces as p}{p.pre}{#if replacing}<del>{p.hit}</del><ins>{p.new}</ins>{:else}<mark>{p.hit}</mark>{/if}{/each}{h.tail}</button>
+            {#if replacing && !f.big}<input type="checkbox" checked={!off.has(k)} aria-label="Replace line {h.line + 1} of {f.path}" onclick={() => (off.has(k) ? off.delete(k) : off.add(k))} />{/if}
+            <button class="go" onclick={() => onopen(f.path, h.line)}><span class="n">{h.line + 1}</span>{#each h.pieces as p}{p.pre}{#if replacing && !f.big}<del>{p.hit}</del><ins>{p.new}</ins>{:else}<mark>{p.hit}</mark>{/if}{/each}{h.tail}</button>
           </li>
         {/each}
       </ul>

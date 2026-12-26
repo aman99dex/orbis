@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
-use orbis_vault::{Card, Find, Found, META_DIR, Properties, Reference, Vault, default_title, is_md, plain_text, split_ext, type_of};
+use orbis_vault::{Card, Find, Found, MAX_BODY, META_DIR, Properties, Reference, Vault, default_title, is_md, is_text, plain_text, split_ext, type_of};
 use rusqlite::{Connection, ErrorCode, OpenFlags, Row, TransactionBehavior, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
@@ -154,7 +154,9 @@ impl Index {
         let mut rows = st.query([])?;
         let mut out = HashSet::new();
         while let Some(r) = rows.next()? {
-            if !re.is_match(r.get_ref(1)?.as_str()?) {
+            // Text that isn't UTF-8 was changed on its way here; `Vault::find` says that it can't search it.
+            let body = r.get_ref(1)?.as_str()?;
+            if !re.is_match(body) && !body.contains('\u{FFFD}') {
                 out.insert(r.get(0)?);
             }
         }
@@ -285,6 +287,15 @@ impl Index {
         let mut st = db.prepare("SELECT dst, count(DISTINCT src) AS n FROM edges WHERE kind = 'tag' GROUP BY dst ORDER BY n DESC, dst")?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Text files only the start of which is kept here: searching doesn't reach the rest.
+    pub fn cut(&self) -> Result<Vec<String>> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT path FROM nodes WHERE size > ?1 ORDER BY path")?;
+        let rows = st.query_map([MAX_BODY as i64], |r| r.get(0))?;
+        // Drawings are read whole.
+        Ok(rows.filter(|p| p.as_ref().map_or(true, |p: &String| is_text(p) && !p.to_ascii_lowercase().ends_with(".excalidraw"))).collect::<rusqlite::Result<_>>()?)
     }
 
     /// Paths of files that link to `rel`.

@@ -516,6 +516,23 @@ async fn lists_search_lines_backlinks() {
     v.write_raw("notes/w.md", b"---\r\ntitle: W\r\n---\r\n\r\n# A\r\nx\r\n").unwrap();
     let r = ok(&c, "orbis_read", json!({"path": "notes/w.md", "section": "A"})).await;
     assert_eq!(r["content"], "# A\r\nx\r\n");
+
+    // What wasn't looked at is named.
+    assert!(ok(&c, "orbis_search", json!({"query": "zebra"})).await.get("partly").is_none());
+    ok(&c, "orbis_write", json!({"title": "long", "summary": "s", "content": format!("{}zebra #late", "word\n".repeat(60_000))})).await;
+    let s = ok(&c, "orbis_search", json!({"query": "zebra"})).await;
+    assert!(paths(&s).is_empty() && s["partly"].as_str().unwrap().contains("notes/long.md"), "{s}");
+    let t = ok(&c, "orbis_list", json!({"show": "tags"})).await;
+    assert!(t["tags"].get("late").is_none() && t["partly"].as_str().unwrap().contains("notes/long.md"), "{t}");
+    std::fs::remove_file(v.root.join("notes/ref.md")).unwrap();
+    let t = ok(&c, "orbis_list", json!({"show": "tasks"})).await;
+    assert_eq!(t["unread"], "couldn't be read: notes/ref.md");
+}
+
+#[test]
+fn a_long_list_of_paths_is_cut_short() {
+    let some = |n: usize| some_of(&(1..=n).map(|i| format!("{i}.md")).collect::<Vec<_>>());
+    assert_eq!((some(0), some(3).unwrap().as_str(), some(5).unwrap().as_str()), (None, "1.md, 2.md, 3.md", "1.md, 2.md, 3.md and 2 more"));
 }
 
 /// Two agents, each with its own server, on one folder.
