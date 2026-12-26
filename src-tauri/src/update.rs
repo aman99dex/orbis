@@ -95,9 +95,9 @@ fn writable(dir: &Path) -> bool {
 }
 
 /// Whether $APPIMAGE is the file this program runs from. Programs started from another AppImage, an
-/// editor's terminal say, inherit that one's name, and installing would put Orbis in its place.
-#[cfg(any(target_os = "linux", test))]
-fn own_appimage(exe: &Path, appdir: Option<&Path>) -> bool {
+/// editor's terminal say, inherit that one's name: installing would put Orbis in its place, and agents
+/// would start it instead of Orbis.
+pub(crate) fn own_appimage(exe: &Path, appdir: Option<&Path>) -> bool {
     appdir.is_none_or(|d| d.canonicalize().is_ok_and(|d| exe.starts_with(d)))
 }
 

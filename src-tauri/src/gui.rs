@@ -749,11 +749,7 @@ fn open_external(url: String) -> Cmd<()> {
 /// The one-liner that connects Claude Code to this Orbis.
 #[tauri::command(async)]
 fn agent_command(app: State<App>) -> String {
-    // Inside an AppImage the running binary lives in a temporary mount.
-    let exe = std::env::var_os("APPIMAGE")
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok())
-        .unwrap_or_else(|| "orbis".into());
+    let exe = crate::agents::own_exe();
     let root = app.folder().ix.v.root.clone();
     format!(r#"claude mcp add orbis --scope user -- "{}" mcp -root "{}""#, exe.display(), root.display())
 }
