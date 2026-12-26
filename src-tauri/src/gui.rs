@@ -856,6 +856,15 @@ fn set_fullscreen(window: WebviewWindow, on: bool) -> Cmd<()> {
 /// Where the main window was before it moved to another screen for a talk.
 static BEFORE_TALK: std::sync::Mutex<Option<tauri::PhysicalPosition<i32>>> = std::sync::Mutex::new(None);
 
+/// Where the presenter view goes on its screen, in the logical pixels a window is made with. At
+/// 200% a 1920x1080 screen has only 960x540 of them, less than the window would like.
+fn presenter_place(work: &tauri::PhysicalRect<i32, u32>, scale: f64) -> (tauri::LogicalPosition<f64>, tauri::LogicalSize<f64>) {
+    let at = work.position.to_logical::<f64>(scale);
+    let room = work.size.to_logical::<f64>(scale);
+    // 40 on each side, and the title bar.
+    (tauri::LogicalPosition::new(at.x + 40.0, at.y + 40.0), tauri::LogicalSize::new((room.width - 80.0).min(1100.0), (room.height - 112.0).min(720.0)))
+}
+
 /// Opens or closes the presenter view, a second window that shows only app content: it gets no
 /// permissions (capabilities/presenter.json) and no vault files. With a second screen the main
 /// window moves there for the audience. False means nothing was opened: one screen, not `anyway`.
@@ -895,8 +904,8 @@ fn presenter(handle: AppHandle, window: WebviewWindow, open: bool, anyway: bool)
         .on_navigation(may_navigate)
         .on_new_window(|_, _| NewWindowResponse::Deny);
     if let Some(h) = &here {
-        let at = h.position().to_logical::<f64>(h.scale_factor());
-        view = view.position(at.x + 40.0, at.y + 40.0);
+        let (at, size) = presenter_place(h.work_area(), h.scale_factor());
+        view = view.position(at.x, at.y).inner_size(size.width, size.height);
     }
     let view = view.build().map_err(fail)?;
     if let Some(m) = other {
@@ -1048,6 +1057,9 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
         .title("Orbis")
         .inner_size(1320.0, 840.0)
         .min_inner_size(720.0, 480.0)
+        // Scaled up, a small screen has less room than that: 1536x816 at 125%, 960x492 at 200%.
+        .prevent_overflow()
+        .center()
         .background_color(tauri::window::Color(23, 18, 43, 255))
         .on_navigation(may_navigate)
         .on_new_window(|_, _| NewWindowResponse::Deny);
@@ -1172,6 +1184,19 @@ pub fn run(root: Option<PathBuf>) -> tauri::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_presenter_view_fits_a_scaled_screen() {
+        // The screen's corner and its room without a taskbar in real pixels, and its scaling.
+        for (x, y, w, h, scale) in [(0, 0, 1920, 984, 2.0), (0, 0, 1920, 1008, 1.5), (-2560, 60, 2560, 1380, 1.25), (1920, 0, 3840, 2064, 1.0)] {
+            let work = tauri::PhysicalRect { position: (x, y).into(), size: (w, h).into() };
+            let (at, size) = presenter_place(&work, scale);
+            let (left, top) = (at.x * scale, at.y * scale);
+            // The smallest it can be is 640x420, and a title bar is about 32.
+            let (right, bottom) = (left + size.width.max(640.0) * scale, top + (size.height.max(420.0) + 32.0) * scale);
+            assert!(left >= x.into() && top >= y.into() && right <= f64::from(x) + f64::from(w) && bottom <= f64::from(y) + f64::from(h), "{w}x{h} at {scale}: {left},{top} to {right},{bottom}");
+        }
+    }
 
     #[test]
     fn save_conflict() {

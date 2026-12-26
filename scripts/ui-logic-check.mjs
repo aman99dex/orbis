@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import MarkdownIt from 'markdown-it'
 import { agentName, anchors, bodyOffset, diffLines, findFile, frontmatterLength, keepEdits, keepEndings, markBlocks, splitSlides, stripFrontmatter, tasks, toggleTask, wikilinks } from '../frontend/src/lib/changes.ts'
 import { hideComments, section } from '../frontend/src/lib/obsidian.ts'
-import { isMod } from '../frontend/src/lib/platform.ts'
+import { dropPoint, isMod } from '../frontend/src/lib/platform.ts'
 
 // Diff: applying the hunks to the old lines must give the new ones, for random edits.
 const apply = (a, b, hunks) => {
@@ -123,6 +123,8 @@ assert.deepEqual(keepEdits({ title: 'typed' }, null, fresh), fresh)
 // Ctrl is the editor's own on a Mac.
 const ctrl = { ctrlKey: true, metaKey: false }, meta = { ctrlKey: false, metaKey: true }
 assert.deepEqual([isMod(ctrl, 'mac'), isMod(meta, 'mac'), isMod(ctrl, 'windows'), isMod(ctrl, 'linux')], [false, true, true, true])
+// A drop lands under the pointer on a scaled screen too.
+assert.deepEqual(['windows', 'mac', 'linux'].map((on) => dropPoint({ x: 600, y: 300 }, 2, on)), [[300, 150], [600, 300], [600, 300]])
 // Obsidian habits.
 assert.equal(hideComments('a %%x%% b\n%%\ny\n%%\nc'), 'a  b\n\n\n\nc')
 assert.equal(hideComments('`%%a%%`\n```\n%%b%%\n```\n50% and %% alone'), '`%%a%%`\n```\n%%b%%\n```\n50% and %% alone')

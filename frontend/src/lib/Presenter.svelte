@@ -106,6 +106,8 @@
 
 <style>
   main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-rows: auto auto minmax(0, 1fr); gap: 12px 16px; height: 100vh; padding: 12px 16px; background: var(--sheet); }
+  /* In a short window (a small screen at 200%) the slides give way, so there is room to read the notes. */
+  main :global(.mini) { max-width: calc(max(120px, 100vh - 340px) * 16 / 9); }
   main > header { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
   h1 { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 20px; }
   h2 { flex: 1; margin: 0 0 4px; font-size: 16px; color: var(--ink-2); }

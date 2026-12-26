@@ -4,7 +4,7 @@
   import { onMount, untrack } from 'svelte'
   import * as api from './api'
   import Changes from './Changes.svelte'
-  import { isMod } from './platform'
+  import { isMod, onScale } from './platform'
   import { isDark, loadExcalidraw, onTheme, parseScene } from './scene'
 
   let { doc, active, onsaved, onerror, onchange }: {
@@ -212,12 +212,12 @@
     }).catch((e) => onerror(String(e)))
     const touched = ['pointerdown', 'keydown', 'paste', 'drop', 'click']
     for (const t of touched) window.addEventListener(t, arm, true)
-    const off = onTheme(() => canvas?.theme(isDark()))
+    const off = onTheme(() => canvas?.theme(isDark())), offScale = onScale(() => canvas?.refresh())
     // App flushes before it switches away, so nothing is left to save here.
     return () => {
       gone = true
       clearTimeout(timer)
-      off()
+      off(); offScale()
       for (const t of touched) window.removeEventListener(t, arm, true)
       close()
     }

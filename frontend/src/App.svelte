@@ -35,7 +35,7 @@
   import { agentActions } from './lib/agents.svelte'
   import AgentPanel from './lib/AgentPanel.svelte'
   import { chat, saveWith, waiting as asking, working } from './lib/acp.svelte'
-  import { isMod, modKey } from './lib/platform'
+  import { dropPoint, isMod, modKey } from './lib/platform'
   import { agentName, ago, findFile, frontmatterLength } from './lib/changes'
   import skill from '../../docs/agent-skill/SKILL.md?raw'
   import ViewPane from './lib/ViewPane.svelte'
@@ -973,7 +973,7 @@
       ? getCurrentWebview().onDragDropEvent((e) => {
           const p = e.payload
           dropping = p.type === 'enter' || p.type === 'over'
-          if (p.type === 'drop' && p.paths.length) dropped(p.paths, p.position.x / devicePixelRatio, p.position.y / devicePixelRatio)
+          if (p.type === 'drop' && p.paths.length) dropped(p.paths, ...dropPoint(p.position, devicePixelRatio))
         })
       : null
     const keys = (e: KeyboardEvent) => {
