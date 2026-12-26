@@ -1,5 +1,5 @@
 // Files Orbis can't show as text: each says the true reason and what to do, wherever it comes up.
-export default async ({ check, js, until, click, shot, menuItem, posOf, crumb, openItem }) => {
+export default async ({ check, js, until, click, key, shot, menuItem, posOf, crumb, openItem }) => {
   const rowAt = (name) => posOf(`[...document.querySelectorAll('.tree .row')].find(r => r.querySelector('.name')?.textContent === ${JSON.stringify(name)})`)
   const theme = (t) => js(`document.documentElement.dataset.theme = ${JSON.stringify(t)}`)
   const said = (sel) => js(`return document.querySelector(${JSON.stringify(sel)})?.innerText.replace(/\\n+/g, ' / ') ?? ''`)
@@ -27,4 +27,10 @@ export default async ({ check, js, until, click, shot, menuItem, posOf, crumb, o
   await until(`document.querySelector('.error')`)
   check('Duplicate says the same reason', (await said('.error')).includes('UTF-16') && !(await said('.error')).includes('large'), await said('.error'))
   await shot('unshown-duplicate')
+
+  await openItem('fine.txt')
+  await js(`window.__mock.write('templates/daily.md', 'caf\\ufffd {{date}}')`)
+  await key('d', 2)
+  check('today’s note is not made empty from a template that can’t be read', await until(`document.querySelector('.error')?.innerText.includes('templates/daily.md')`)
+    && !(await js(`try { return window.__mock.read('notes/daily/' + new Date().toLocaleDateString('sv') + '.md') != null } catch { return false }`)), `${await said('.error')} | ${await crumb()}`)
 }

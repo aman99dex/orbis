@@ -563,6 +563,9 @@ async fn resources_and_prompts() {
     std::fs::write(v.root.join("notes/old.txt"), b"caf\xe9").unwrap();
     let said = c.read_resource(rmcp::model::ReadResourceRequestParams::new("orbis://notes/old.txt")).await.unwrap_err().to_string();
     assert!(said.contains("UTF-8") && said.contains("can't be read"), "{said}");
+    let old = ok(&c, "orbis_read", json!({"path": "notes/old.txt"})).await;
+    assert!(old["warning"].as_str().unwrap().contains("UTF-8"), "{old}");
+    assert!(ok(&c, "orbis_read", json!({"path": "notes/d.md"})).await.get("warning").is_none());
     let names: Vec<_> = c.list_all_prompts().await.unwrap().into_iter().map(|p| p.name).collect();
     assert_eq!(names, ["load-context", "save-learnings"]);
     let p = c.get_prompt(rmcp::model::GetPromptRequestParams::new("load-context")).await.unwrap();

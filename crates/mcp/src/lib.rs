@@ -554,6 +554,9 @@ impl Server {
             }
             out["total_lines"] = total.into();
         }
+        if std::str::from_utf8(&raw).is_err() {
+            out["warning"] = "not saved as UTF-8: characters shown as \u{fffd} are others in the file, and it can't be edited here".into();
+        }
         let mut content: String = body.split_inclusive('\n').skip(skip).take(take).collect();
         let end = skip.saturating_add(take).min(total);
         let mut next = (section.is_none() && end < total).then_some(end + 1);

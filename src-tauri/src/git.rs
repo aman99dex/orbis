@@ -452,9 +452,16 @@ fn commit(folder: &Path, paths: &[String], message: &str, stop: &AtomicBool) -> 
     if !new.is_empty() {
         let out = with(&["add", "--intent-to-add"], &new)?;
         if !out.status.success() {
+            let stopped = stop.load(Relaxed);
+            if stopped {
+                held.release(); // or `undo` finds the index locked
+            }
             undo()?;
+            if stopped {
+                bail!("Stopped. Nothing was committed.");
+            }
+            bail!("Git couldn't add the new files.\n{}", said(&out));
         }
-        done(out, "Git couldn't add the new files.")?;
     }
     let out = with(&["commit", "--quiet", "--only", "-m", message], &names);
     let ok = out.as_ref().is_ok_and(|o| o.status.success());
@@ -1020,6 +1027,10 @@ mod tests {
         let tmp = repo();
         let d = tmp.path();
         fs::write(d.join("new.md"), "x\n").unwrap();
+        // Stopped at once, while the new file is still being added.
+        let e = super::commit(d, &own(&["new.md"]), "x", &AtomicBool::new(true)).unwrap_err().to_string();
+        assert_eq!(e, "Stopped. Nothing was committed.");
+        assert!(state(d).unwrap().files[0].untracked);
         hook(d, "pre-commit", "sleep 60");
         let e = stopped(|s| super::commit(d, &own(&["new.md"]), "x", s)).unwrap_err().to_string();
         assert_eq!(e, "Stopped. Nothing was committed.");

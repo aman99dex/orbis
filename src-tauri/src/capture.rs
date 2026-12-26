@@ -23,6 +23,10 @@ fn append(v: &Vault, text: &str, now: NaiveDateTime) -> Result<String> {
     let date = now.format("%Y-%m-%d").to_string();
     let path = format!("notes/daily/{date}.md");
     let was = if v.resolve(&path)?.exists() { Some(v.read_raw(&path)?) } else { None };
+    // Our UTF-8 line in a file saved another way would leave it readable by no program.
+    if was.as_ref().is_some_and(|w| w.contains(&0) || std::str::from_utf8(w).is_err()) {
+        bail!("Nothing was added: {path} isn't saved as UTF-8. Save it again as UTF-8 in a text editor, then press Enter here again.");
+    }
     let mut body = was.clone().unwrap_or_else(|| {
         let fill = |t: String| {
             // The same two fields `fill` in frontend/src/lib/notes.ts knows.
@@ -151,5 +155,10 @@ mod tests {
         append(&v, "y", now).unwrap();
         assert_eq!(v.read_raw(&path).unwrap(), b"## 2026-01-02 on 2026-01-02\n- 09:05 y\n");
         assert!(append(&v, &"a".repeat(MAX + 1), now).is_err());
+        for other in [&b"caf\xe9\n"[..], b"\xff\xfeh\0i\0", b"h\0i\0"] {
+            std::fs::write(v.root.join(&path), other).unwrap();
+            assert!(append(&v, "z", now).unwrap_err().to_string().contains(&path));
+            assert_eq!(v.read_raw(&path).unwrap(), other);
+        }
     }
 }
