@@ -578,7 +578,7 @@
     try {
       if (!(await leaveAll())) return
       const d = await api.openDoc(path)
-      if (!d.text) throw `${path} can't be duplicated: it isn't readable text, or it is too large`
+      if (!d.text) throw `${path} can’t be duplicated here. ${api.WHY[d.why ?? 'binary'][0]} You can copy it outside Orbis instead.`
       const dir = path.slice(0, path.lastIndexOf('/') + 1), file = path.slice(dir.length)
       const ext = file.match(/\.view\.json$/i)?.[0] ?? file.match(/(?<=.)\.[^.]*$/)?.[0] ?? ''
       const have = new Set(cards.map((c) => c.path.toLowerCase()))

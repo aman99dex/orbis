@@ -234,7 +234,7 @@ impl Vault {
             let mut raw = Vec::new();
             // A drawing cut short isn't valid JSON, so its words would be lost.
             let cap = if ext_of(rel) == ".excalidraw" { 16 << 20 } else { MAX_BODY };
-            fs::File::open(&abs)?.take(cap).read_to_end(&mut raw)?;
+            fs::File::open(&abs).with_context(|| format!("open {rel}"))?.take(cap).read_to_end(&mut raw)?;
             body = String::from_utf8_lossy(&raw).into_owned();
         }
         let mut c = Card::default();

@@ -11,7 +11,9 @@ export type Card = {
 }
 export type Value = string | number | boolean | (string | number | boolean)[]
 export type Props = Record<string, any>
-export type Doc = { card: Card; content: string; text: boolean; size: number; revision: string; props?: Props }
+export type Doc = { card: Card; content: string; text: boolean; why?: Why | null; size: number; revision: string; props?: Props }
+/** Why a file's text can't be shown (`as_text` in src-tauri/src/gui.rs). */
+export type Why = 'big' | 'utf16' | 'encoding' | 'binary'
 export type PropRow = { path: string; title: string; updated: number; props: Props }
 export type Reference = { path: string; line: string }
 export type Edge = { from: string; to: string; kind: string }
@@ -38,6 +40,13 @@ export function call<T>(cmd: string, args: Record<string, unknown> = {}): Promis
 export const root = () => call<string>('root')
 export const cards = () => call<Card[]>('cards')
 export const search = (q: string) => call<Card[]>('search', { q })
+/** The same in words, and what to do about it. */
+export const WHY: Record<Why, [string, string]> = {
+  big: ['It is over 8 MB, the most Orbis can open as text.', 'Open it in another app, or split it into smaller files.'],
+  utf16: ['It is saved as UTF-16, which old Notepad calls “Unicode”. Orbis opens UTF-8 text.', 'Open it in Notepad or another text editor and save it again with the encoding UTF-8.'],
+  encoding: ['It isn’t saved as UTF-8, the only kind of text Orbis opens.', 'If it is text, open it in a text editor and save it again with the encoding UTF-8.'],
+  binary: ['It isn’t text inside.', 'Open it from your computer with the app you normally use.'],
+}
 export const openDoc = (path: string) => call<Doc>('open_doc', { path })
 export const saveContent = (path: string, content: string, revision: string) => call<string>('save_content', { path, content, revision })
 /** Saves a pasted or dropped image in the folder; resolves to its path. The bytes go raw, not as JSON. */

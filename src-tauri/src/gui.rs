@@ -83,10 +83,26 @@ pub(crate) fn lock(saves: &Saves) -> std::sync::MutexGuard<'_, std::collections:
     saves.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A file's content if it can be edited as text. Text that isn't UTF-8 stays closed:
-/// saving a lossy copy would corrupt it.
-fn as_text(path: &str, raw: Vec<u8>) -> Option<String> {
-    (raw.len() <= MAX_TEXT && (orbis_vault::is_text(path) || orbis_vault::is_textual(path, &raw))).then(|| String::from_utf8(raw).ok()).flatten()
+/// The mark that Windows programs, old Notepad among them, put at the start of UTF-16 text.
+pub(crate) fn is_utf16(raw: &[u8]) -> bool {
+    raw.starts_with(&[0xff, 0xfe]) || raw.starts_with(&[0xfe, 0xff])
+}
+
+/// A file's content if it can be edited as text, or why not (`WHY` in frontend/src/lib/api.ts has the words).
+/// Text that isn't UTF-8 stays closed: saving a lossy copy would corrupt it.
+fn as_text(path: &str, raw: Vec<u8>) -> std::result::Result<String, &'static str> {
+    if orbis_vault::is_binary_ext(orbis_vault::split_ext(path).1) {
+        return Err("binary");
+    }
+    if is_utf16(&raw) {
+        return Err("utf16");
+    }
+    let zeros = raw.contains(&0);
+    match String::from_utf8(raw) {
+        Err(_) if !zeros => Err("encoding"),
+        Ok(text) if !zeros || orbis_vault::is_text(path) => if text.len() > MAX_TEXT { Err("big") } else { Ok(text) },
+        _ => Err("binary"),
+    }
 }
 
 /// Saves the editor buffer if the file is still what the editor started from.
@@ -104,8 +120,8 @@ fn save(v: &Vault, saves: &Saves, path: &str, content: &str, revision: &str) -> 
     let new = orbis_vault::revision_of(content.as_bytes());
     if new != revision {
         // `open_doc` gave no text for these, so whatever this is, it isn't an edit of the file.
-        if as_text(path, old.clone()).is_none() {
-            bail!("{path} isn't a text file that can be edited here");
+        if as_text(path, old.clone()).is_err() {
+            bail!("{path} can't be edited here; open it to see why");
         }
         // Saved once, it could never be opened or saved here again.
         if content.len() > MAX_TEXT {
@@ -131,6 +147,7 @@ struct Doc {
     card: Card,
     content: String,
     text: bool,
+    why: Option<&'static str>,
     size: u64,
     revision: String,
     props: Properties,
@@ -169,7 +186,7 @@ fn doc(v: &Vault, path: &str) -> Result<Doc> {
     let revision = orbis_vault::revision_of(&raw);
     let size = raw.len() as u64;
     let content = as_text(path, raw);
-    Ok(Doc { card, text: content.is_some(), content: content.unwrap_or_default(), size, revision, props })
+    Ok(Doc { card, text: content.is_ok(), why: content.as_ref().err().copied(), content: content.unwrap_or_default(), size, revision, props })
 }
 
 #[tauri::command(async)]
@@ -1218,12 +1235,56 @@ mod tests {
     #[test]
     fn any_text_opens_and_nothing_else() {
         for ok in ["a.c", "Makefile", "x.weird", "a.json", "a.md"] {
-            assert_eq!(as_text(ok, "é = 1\r\n".into()).as_deref(), Some("é = 1\r\n"), "{ok}");
+            assert_eq!(as_text(ok, "é = 1\r\n".into()).as_deref(), Ok("é = 1\r\n"), "{ok}");
         }
-        assert!(as_text("a.dat", vec![1, 0, 2]).is_none());
-        assert!(as_text("a.txt", vec![0xff, 0xfe]).is_none());
-        assert!(as_text("a.png", b"text".into()).is_none());
-        assert!(as_text("a.c", vec![b'a'; MAX_TEXT + 1]).is_none());
+        assert!(as_text("a.dat", vec![1, 0, 2]).is_err());
+        assert!(as_text("a.txt", vec![0xff, 0xfe]).is_err());
+        assert!(as_text("a.png", b"text".into()).is_err());
+        assert!(as_text("a.c", vec![b'a'; MAX_TEXT + 1]).is_err());
+    }
+
+    #[test]
+    fn a_file_that_does_not_open_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        let big = "x".repeat(MAX_TEXT + 1).into_bytes();
+        let utf16 = b"\xff\xfeh\0i\0".to_vec();
+        for (path, raw, why) in [
+            ("fine.md", b"hi".to_vec(), None),
+            ("big.txt", big.clone(), Some("big")),
+            ("big.rs", big.clone(), Some("big")),
+            ("big.weird", big.clone(), Some("big")),
+            ("notepad.txt", utf16.clone(), Some("utf16")),
+            ("notepad.ini", utf16.clone(), Some("utf16")),
+            ("other-end.md", b"\xfe\xff\0h\0i".to_vec(), Some("utf16")),
+            // Its size is not what keeps it closed.
+            ("long.md", [utf16, big.clone()].concat(), Some("utf16")),
+            ("western.md", b"caf\xe9".to_vec(), Some("encoding")),
+            ("western.py", b"caf\xe9".to_vec(), Some("encoding")),
+            ("picture.txt", b"\x89PNG\r\n\x1a\n\0\0".to_vec(), Some("binary")),
+            ("some.dat", vec![1, 0, 2], Some("binary")),
+            ("film.mp4", big, Some("binary")),
+        ] {
+            std::fs::write(dir.path().join(path), raw).unwrap();
+            let d = serde_json::to_value(doc(&v, path).unwrap()).unwrap();
+            assert_eq!((d["text"].as_bool(), d["why"].as_str()), (Some(why.is_none()), why), "{path}");
+        }
+        // The task list can still show a box in a file that is too big: ticking it doesn't blame the wrong thing.
+        let r = v.revision("big.txt").unwrap();
+        let said = save(&v, &Saves::default(), "big.txt", "x", &r).unwrap_err().to_string();
+        assert!(said.contains("big.txt") && !said.contains("isn't a text file"), "{said}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_program_holds_is_named() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        std::fs::write(dir.path().join("held.md"), "x").unwrap();
+        let _held = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.path().join("held.md")).unwrap();
+        let said = text(doc(&v, "held.md")).err().unwrap();
+        assert!(said.starts_with("open held.md: "), "{said}");
     }
 
     #[test]

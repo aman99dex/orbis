@@ -18,7 +18,7 @@ export type Repo = {
   branch: string | null; head: string | null; branches: string[]; busy: string | null
   files: GitFile[]; more: number
 }
-export type Side = { kind: 'none' | 'text' | 'odd' | 'binary' | 'big'; text: string; size: number }
+export type Side = { kind: 'none' | 'text' | 'odd' | 'utf16' | 'binary' | 'big'; text: string; size: number }
 
 /** Whether the folder is in a repository, so whether the sidebar offers Git. */
 export const here = writable(false)

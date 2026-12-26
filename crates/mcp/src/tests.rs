@@ -554,12 +554,15 @@ async fn two_agents_editing_at_once() {
 
 #[tokio::test]
 async fn resources_and_prompts() {
-    let (c, _v, _d) = doc().await;
+    let (c, v, _d) = doc().await;
     let all = c.list_all_resources().await.unwrap();
     assert_eq!((all[0].uri.as_str(), all[0].name.as_str()), ("orbis://notes/d.md", "D"));
     let r = c.read_resource(rmcp::model::ReadResourceRequestParams::new("orbis://notes/d.md")).await.unwrap();
     assert!(serde_json::to_string(&r).unwrap().contains("call Sam"));
     assert!(c.read_resource(rmcp::model::ReadResourceRequestParams::new("orbis://../secret.md")).await.is_err());
+    std::fs::write(v.root.join("notes/old.txt"), b"caf\xe9").unwrap();
+    let said = c.read_resource(rmcp::model::ReadResourceRequestParams::new("orbis://notes/old.txt")).await.unwrap_err().to_string();
+    assert!(said.contains("UTF-8") && said.contains("can't be read"), "{said}");
     let names: Vec<_> = c.list_all_prompts().await.unwrap().into_iter().map(|p| p.name).collect();
     assert_eq!(names, ["load-context", "save-learnings"]);
     let p = c.get_prompt(rmcp::model::GetPromptRequestParams::new("load-context")).await.unwrap();

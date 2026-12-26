@@ -77,7 +77,7 @@ pub struct File {
 /// One side of a comparison.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Side {
-    kind: &'static str, // none, text, odd (text with characters that aren't UTF-8), binary, big
+    kind: &'static str, // none, text, odd (text with characters that aren't UTF-8), utf16, binary, big
     text: String,
     size: u64,
 }
@@ -361,6 +361,9 @@ fn inside(folder: &Path, path: &str) -> Result<PathBuf> {
 
 fn side(raw: Vec<u8>) -> Side {
     let size = raw.len() as u64;
+    if crate::gui::is_utf16(&raw) {
+        return Side { kind: "utf16", text: String::new(), size };
+    }
     if raw.contains(&0) {
         return Side { kind: "binary", text: String::new(), size };
     }
@@ -847,6 +850,8 @@ mod tests {
         assert_eq!((b.new.kind, b.new.text.as_str()), ("odd", "caf\u{fffd}\n"));
         fs::write(d.join("a.md"), b"\0\x01").unwrap();
         assert_eq!(compare(d, "a.md", None).unwrap().new.kind, "binary");
+        fs::write(d.join("a.md"), b"\xff\xfeh\0i\0").unwrap();
+        assert_eq!(compare(d, "a.md", None).unwrap().new.kind, "utf16");
         fs::write(d.join("a.md"), vec![b'x'; MAX_TEXT as usize + 1]).unwrap();
         commit(d, &own(&["a.md"]), "big").unwrap();
         fs::remove_file(d.join("a.md")).unwrap();

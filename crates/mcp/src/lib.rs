@@ -268,7 +268,7 @@ fn read_text(v: &Vault, path: &str) -> Result<(String, String)> {
     let rel = existing(v, path)?;
     let raw = v.read_raw(&rel)?;
     if !is_textual(&rel, &raw) {
-        bail!("{rel} isn't a UTF-8 text file, so its content can't be edited");
+        bail!("{rel} isn't a UTF-8 text file, so it can't be read or edited as text");
     }
     Ok((rel, String::from_utf8(raw)?))
 }
