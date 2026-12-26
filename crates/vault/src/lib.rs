@@ -3,6 +3,7 @@
 
 mod find;
 mod links;
+mod swap;
 mod text;
 
 use std::fs;
@@ -1037,14 +1038,14 @@ fn write_over(abs: &Path, old: Option<&[u8]>, data: &[u8]) -> Result<()> {
     let mut tmp = b.tempfile_in(dir)?;
     tmp.write_all(data)?;
     tmp.as_file().sync_all()?;
-    let tmp = tempfile::TempPath::try_from_path(tmp.keep().map_err(|e| e.error)?.1)?; // an ordinary file from here on
+    let mut tmp = tempfile::TempPath::try_from_path(tmp.keep().map_err(|e| e.error)?.1)?; // an ordinary file from here on
     // Windows refuses to replace a file while another program (an agent, a virus
     // scanner, OneDrive) has it open, usually for milliseconds: try again for a second.
     for left in (0..20).rev() {
         // Looked at each time: what keeps it busy may be writing to it.
-        let error = match swap(&tmp, abs, old) {
-            Ok(true) => return Ok(()),
-            Ok(false) => bail!("CONFLICT: {name} was changed by another program just now"),
+        let error = match swap::swap(&mut tmp, abs, old, data, left == 0) {
+            Ok(None) => return Ok(()),
+            Ok(Some(more)) => bail!("CONFLICT: {name} was changed by another program just now{more}"),
             Err(e) if old.is_some() && e.kind() == std::io::ErrorKind::NotFound => bail!("CONFLICT: {name} was moved or deleted just now"),
             Err(e) => e,
         };
@@ -1056,34 +1057,6 @@ fn write_over(abs: &Path, old: Option<&[u8]>, data: &[u8]) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     unreachable!("the last try returns")
-}
-
-/// Puts `tmp` in the place of `abs`; false if that no longer holds `old`.
-fn swap(tmp: &Path, abs: &Path, old: Option<&[u8]>) -> std::io::Result<bool> {
-    // Opening it fails while another program has it open for writing, and none can start until it
-    // is replaced: nothing is written between the look at it and the rename.
-    let done = {
-        let _held = match look(abs, old, 1 | 4) { // FILE_SHARE_READ | FILE_SHARE_DELETE
-            Err(e) if old.is_none() && e.kind() == std::io::ErrorKind::NotFound => None,
-            Ok(None) => return Ok(false),
-            held => held?,
-        };
-        fs::rename(tmp, abs)
-    };
-    // Some disks (exFAT, network folders) never replace an open file, not even one only we have
-    // open. There, a program that writes right after this second look can still be missed. On
-    // every disk, so can one that puts a new file here during the rename.
-    if cfg!(windows) && done.is_err() {
-        return match look(abs, old, 0) {
-            Ok(Some(alone)) => {
-                drop(alone);
-                fs::rename(tmp, abs).map(|()| true)
-            }
-            Ok(None) => Ok(false),
-            Err(_) => done.map(|()| true),
-        };
-    }
-    done.map(|()| true)
 }
 
 /// The file, open, if it holds `old`. `share` is what others may do with it meanwhile (Windows only).
