@@ -64,16 +64,18 @@ export const folders = () => call<string[]>('folders')
 export const saveExport = async (path: string, ext: 'png' | 'svg', blob: Blob) =>
   call<string>('save_export', { path, ext, data: Array.from(new Uint8Array(await blob.arrayBuffer())) })
 export const createFolder = (path: string) => call<null>('create_folder', { path })
-/** Renames, and rewrites links to the file; how many files changed is announced as `orbis:links`. */
-export async function rename(path: string, to: string): Promise<string> {
-  const r = await call<{ path: string; updated: string[]; failed: string[] }>('rename', { path, to })
-  if (r.updated.length || r.failed.length) window.dispatchEvent(new CustomEvent('orbis:links', { detail: r }))
+/** `failed`: notes whose links couldn't be updated. `left`: moved files whose card or versions stayed behind. */
+export interface Moved { path: string; updated: string[]; failed: string[]; left: string[] }
+const moved = (r: Moved) => {
+  if (r.updated.length || r.failed.length || r.left.length) window.dispatchEvent(new CustomEvent('orbis:links', { detail: r }))
   return r.path
 }
+/** Renames, and rewrites links to the file; how many files changed is announced as `orbis:links`. */
+export async function rename(path: string, to: string): Promise<string> {
+  return moved(await call<Moved>('rename', { path, to }))
+}
 export async function renameFolder(path: string, to: string): Promise<string> {
-  const r = await call<{ path: string; updated: string[]; failed: string[] }>('rename_folder', { path, to })
-  if (r.updated.length || r.failed.length) window.dispatchEvent(new CustomEvent('orbis:links', { detail: r }))
-  return r.path
+  return moved(await call<Moved>('rename_folder', { path, to }))
 }
 export const trashFolder = (path: string) => call<boolean>('trash_folder', { path })
 export const rows = (folder: string) => call<PropRow[]>('rows', { folder })

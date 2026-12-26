@@ -788,7 +788,7 @@ impl Server {
         }
         // Their review keeps its own starting point; marking again would lose it.
         let marked: Vec<String> = self.ix.v.agent_changes().into_iter().map(|c| c.path).collect();
-        let Renamed { path: to, updated, failed } = self.ix.v.rename_linked(&from, &i.new_path)?;
+        let Renamed { path: to, updated, failed, left } = self.ix.v.rename_linked(&from, &i.new_path)?;
         self.ix.remove(&from)?;
         self.index(&to)?;
         for rel in &updated {
@@ -800,6 +800,9 @@ impl Server {
         let mut out = json!({"path": to, "updated_links": updated});
         if !failed.is_empty() {
             out["not_updated"] = json!(failed);
+        }
+        if !left.is_empty() {
+            out["left_behind"] = "its card or saved versions couldn't be moved and are still kept under the old name; moving the file back brings them back".into();
         }
         Ok(out)
     }

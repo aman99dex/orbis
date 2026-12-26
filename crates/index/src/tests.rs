@@ -136,6 +136,20 @@ fn big_hub_is_skipped() {
     assert_eq!(t.neighbors("notes/n0.md", 1).unwrap().0.len(), 1);
 }
 
+/// What a rename from a.md to b.md leaves on disk when Orbis is killed right after the move.
+#[test]
+fn a_rename_that_was_cut_short_is_finished_before_the_first_sync() {
+    let t = setup();
+    t.raw("b.md", "zebra");
+    t.raw("n.md", "[[a]]\n");
+    let notes = HashMap::from([("n.md", orbis_vault::revision_of(b"[[a]]\n"))]);
+    let record = serde_json::json!({"from": "a.md", "to": "b.md", "first": "", "stamp": null, "notes": notes});
+    t.raw(".orbis/rename.json", &record.to_string());
+    t.catch_up(|| {}).unwrap();
+    assert_eq!(t.backlinks("b.md").unwrap(), ["n.md"]);
+    assert!(!t.v.root.join(".orbis/rename.json").exists());
+}
+
 #[test]
 fn wikilink_survives_delete_and_rename_of_target() {
     let t = setup();

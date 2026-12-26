@@ -32,6 +32,11 @@ export default async ({ check, js, until, size, click, key, type, shot, at, butt
   await rename('Old name', 'New [name] #1')
   const moved = await disk('notes/New name 1.md').catch(() => '')
   check('a new note name loses # [ ] and the heading follows', moved === '# New name 1\n\nBody.\n', JSON.stringify(moved))
+  await js(`window.__mock.left = ['notes/Third name.md']`)
+  await rename('New name 1', 'Third name')
+  const said = await js(`return document.querySelector('.error')?.innerText ?? ''`)
+  check('a card that stayed behind after a rename is said', said.includes('notes/Third name.md') && said.includes('Rename it back'), said)
+  await js(`window.__mock.left = undefined`)
 
   // 3. Mixed line endings survive an edit.
   await agentWrites('notes/mixed.md', '# Mixed\r\none\ntwo\r\n'); await pause()

@@ -170,6 +170,13 @@ impl Index {
         self.sync_listed(|| {})
     }
 
+    /// The first `sync_listed` after opening. It also finishes a rename that was cut short, so
+    /// the notes that changes are read as they are after it.
+    pub fn catch_up(&self, listed: impl FnOnce()) -> Result<usize> {
+        self.v.finish_rename();
+        self.sync_listed(listed)
+    }
+
     /// `sync`, for a window that waits: when much is new, `listed` runs once every file is there by
     /// name, before the slow part of reading them all.
     pub fn sync_listed(&self, listed: impl FnOnce()) -> Result<usize> {

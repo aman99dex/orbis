@@ -263,7 +263,7 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
         if (next !== c && /\.md$/.test(p)) { write(p, next, true); updated.push(p) }
       }
       emit([a.path, a.to, ...updated])
-      return { path: a.to, updated, failed: [] }
+      return { path: a.to, updated, failed: [], left: (window as any).__mock.left ?? [] }
     }
     case 'rename_folder': {
       if (dirs.has(a.to)) throw `${a.to} already exists`
@@ -276,7 +276,7 @@ export async function invoke(cmd: string, a: Record<string, any>): Promise<unkno
         if (v) { versions.set(next(p), v); versions.delete(p) }
       }
       emit([])
-      return { path: a.to, updated: [], failed: [] }
+      return { path: a.to, updated: [], failed: [], left: [] }
     }
     case 'trash_folder': {
       if (!confirm(`Move ${a.path} and everything in it to the recycle bin?`)) return false

@@ -296,6 +296,19 @@ async fn append_card_history_move() {
 }
 
 #[tokio::test]
+async fn a_move_says_when_the_card_stayed_behind() {
+    let (c, v, _d) = connect().await;
+    std::fs::write(v.root.join("files/a.txt"), "a").unwrap();
+    v.set_title("files/a.txt", "Mine").unwrap();
+    std::fs::write(v.root.join(".orbis/meta/new"), "in the way").unwrap();
+    let m = ok(&c, "orbis_move", json!({"path": "files/a.txt", "new_path": "new/a.txt"})).await;
+    assert!(m["path"] == "new/a.txt" && m["left_behind"].as_str().unwrap().contains("old name"), "{m}");
+    // Moving it back is what the answer says to do.
+    assert_eq!(ok(&c, "orbis_move", json!({"path": "new/a.txt", "new_path": "files/a.txt"})).await["left_behind"], Value::Null);
+    assert_eq!(v.read("files/a.txt").unwrap().0.title, "Mine");
+}
+
+#[tokio::test]
 async fn parallel_edits_are_not_lost() {
     let (c, v, _d) = connect().await;
     let body: String = (0..20).map(|i| format!("slot{i};\n")).collect();

@@ -3,6 +3,7 @@
 
 mod find;
 mod links;
+mod moving;
 mod swap;
 mod text;
 
@@ -521,6 +522,18 @@ impl Vault {
 
     /// Renames a file inside the vault, card included. Never overwrites.
     pub fn rename(&self, from: &str, to: &str) -> Result<String> {
+        let ((from, a), (to, b)) = self.may_rename(from, to)?;
+        fs::create_dir_all(b.parent().unwrap())?;
+        fs::rename(&a, &b)?;
+        // The file has moved: an error now would leave the links to it as they were.
+        if let Err(e) = self.carry(&from, &to, false) {
+            eprintln!("orbis: the card or versions of {from} stayed behind: {e:#}");
+        }
+        Ok(to)
+    }
+
+    /// Both names, cleaned and as absolute paths, if the file `from` can be renamed to `to`.
+    fn may_rename(&self, from: &str, to: &str) -> Result<((String, PathBuf), (String, PathBuf))> {
         let ((from, a), (to, b)) = (self.at(from)?, self.at(to)?);
         if !a.is_file() {
             bail!("{from} is not a file");
@@ -537,35 +550,35 @@ impl Vault {
         if let Some(c) = name(&to).chars().find(|c| is_md(&to) && "#^[]|".contains(*c) && !name(&from).contains(*c)) {
             bail!("a note's name can't contain {c} because links to it wouldn't work");
         }
-        fs::create_dir_all(b.parent().unwrap())?;
-        fs::rename(&a, &b)?;
-        // The file has moved: an error now would leave the links to it as they were.
-        if let Err(e) = self.carry(&from, &to) {
-            eprintln!("orbis: the card or versions of {from} stayed behind: {e:#}");
-        }
-        Ok(to)
+        Ok(((from, a), (to, b)))
     }
 
     /// Moves what Orbis keeps about a file after the file itself: card, versions, agent mark.
-    fn carry(&self, from: &str, to: &str) -> Result<()> {
+    /// `again` finishes one that was cut short: what the new name has got since stays.
+    fn carry(&self, from: &str, to: &str, again: bool) -> Result<()> {
+        let goes = |a: &Path, b: &Path| a.exists() && !(again && b.exists() && !same_file::is_same_file(a, b).unwrap_or(false));
         let (sa, sb) = (self.sidecar_path(from)?, self.sidecar_path(to)?);
-        if sa.exists() {
+        if goes(&sa, &sb) {
             fs::create_dir_all(sb.parent().unwrap())?;
             fs::rename(sa, sb)?;
+            moving::step();
         }
         // Versions follow the file, joining any left by a deleted file of that name.
         let (ha, hb) = (self.history_dir(from)?, self.history_dir(to)?);
         for id in self.history(from)? {
             fs::create_dir_all(&hb)?;
             fs::rename(ha.join(&id), hb.join(&id))?;
+            moving::step();
         }
         let (ma, mb) = (self.mark_path(from)?, self.mark_path(to)?);
-        if ma.exists() {
+        if goes(&ma, &mb) {
             // It holds the path too, which a shortened name is found by.
             let mark = AgentChange { path: to.into(), ..self.read_mark(from)? };
             fs::create_dir_all(mb.parent().unwrap())?;
-            fs::rename(ma, &mb)?; // moved first: a name that only changes case is one file
-            write_atomic(&mb, &serde_json::to_vec(&mark)?)?;
+            write_atomic(&ma, &serde_json::to_vec(&mark)?)?; // before it moves: cut short here, it can still be moved later
+            moving::step();
+            fs::rename(ma, mb)?;
+            moving::step();
         }
         Ok(())
     }

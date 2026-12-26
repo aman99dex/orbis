@@ -432,6 +432,7 @@ struct Moved {
     path: String,
     updated: Vec<String>,
     failed: Vec<String>,
+    left: Vec<String>,
 }
 
 /// Renames and keeps the links to the file working.
@@ -440,7 +441,7 @@ fn rename(handle: AppHandle, app: State<App>, path: String, to: String) -> Cmd<M
     let f = app.folder();
     let mut written = lock(&f.saves);
     let _files = text(f.ix.v.lock())?;
-    let Renamed { path: new, updated, failed } = text(f.ix.v.rename_linked(&path, &to))?;
+    let Renamed { path: new, updated, failed, left } = text(f.ix.v.rename_linked(&path, &to))?;
     let mut paths = vec![path, new.clone()];
     paths.extend(updated.iter().filter(|p| **p != new).cloned());
     for p in &paths {
@@ -448,7 +449,7 @@ fn rename(handle: AppHandle, app: State<App>, path: String, to: String) -> Cmd<M
         reindex(&f, p);
     }
     changed(&handle, paths);
-    Ok(Moved { path: new, updated, failed })
+    Ok(Moved { path: new, updated, failed, left })
 }
 
 #[tauri::command(async)]
@@ -456,7 +457,7 @@ fn rename_folder(handle: AppHandle, app: State<App>, path: String, to: String) -
     let f = app.folder();
     let mut written = lock(&f.saves);
     let _files = text(f.ix.v.lock())?;
-    let (Renamed { path: new, updated, failed }, moves) = text(f.ix.v.rename_folder(&path, &to))?;
+    let (Renamed { path: new, updated, failed, left }, moves) = text(f.ix.v.rename_folder(&path, &to))?;
     let mut paths: Vec<String> = moves.into_iter().flat_map(|(a, b)| [a, b]).collect();
     paths.extend(updated.iter().cloned());
     paths.sort();
@@ -466,7 +467,7 @@ fn rename_folder(handle: AppHandle, app: State<App>, path: String, to: String) -
         reindex(&f, p);
     }
     changed(&handle, vec![]);
-    Ok(Moved { path: new, updated, failed })
+    Ok(Moved { path: new, updated, failed, left })
 }
 
 #[tauri::command(async)]
@@ -1020,7 +1021,7 @@ fn open(handle: &AppHandle, root: &Path) -> Result<Folder> {
 fn sync_behind(handle: &AppHandle, f: Arc<Folder>) {
     let handle = handle.clone();
     std::thread::spawn(move || {
-        if let Err(e) = f.ix.sync_listed(|| changed(&handle, Vec::new())) {
+        if let Err(e) = f.ix.catch_up(|| changed(&handle, Vec::new())) {
             eprintln!("orbis: initial sync: {e:#}");
         }
         changed(&handle, Vec::new());

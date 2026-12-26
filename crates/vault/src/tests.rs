@@ -789,7 +789,7 @@ fn restore_never_replaces_what_it_could_not_read() {
     assert_eq!(v.read_raw("notes/a.md").unwrap(), b"newest");
 }
 
-fn link_dir(at: &Path, to: &Path) {
+pub(crate) fn link_dir(at: &Path, to: &Path) {
     #[cfg(windows)]
     assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap().status.success());
     #[cfg(unix)]

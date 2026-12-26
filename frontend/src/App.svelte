@@ -1063,9 +1063,12 @@
     window.addEventListener('mousedown', side, true)
     window.addEventListener('mouseup', side, true)
     const links = (e: Event) => {
-      const { updated, failed } = (e as CustomEvent<{ updated: string[]; failed: string[] }>).detail
+      const { updated, failed, left } = (e as CustomEvent<api.Moved>).detail
       if (updated.length) notice = `Updated links in ${updated.length} ${updated.length === 1 ? 'note' : 'notes'}`
-      if (failed.length) error = `Couldn't update the links in ${failed.join(', ')}`
+      const wrong = []
+      if (failed.length) wrong.push(`Couldn't update the links in ${failed.join(', ')}`)
+      if (left.length) wrong.push(`The card or old versions of ${left.length === 1 ? left[0] : `${left.length} files`} couldn't be moved too. Rename it back to have them again`)
+      if (wrong.length) error = wrong.join('. ')
     }
     window.addEventListener('orbis:links', links)
     return () => { for (const t of presses) window.removeEventListener(t, pressed, true); for (const t of holds) window.removeEventListener(t, hold, true); small.removeEventListener('change', resized); window.removeEventListener('blur', intoFrame); clearTimeout(watch); off(); offClose(); offDrop?.then((f) => f()); window.removeEventListener('keydown', keys); window.removeEventListener('keydown', early, true); window.removeEventListener('mousedown', side, true); window.removeEventListener('mouseup', side, true); window.removeEventListener('orbis:links', links) }
