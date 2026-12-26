@@ -30,6 +30,7 @@ export default async ({ check, js, until, click, key, shot, menuItem, posOf, cru
 
   await openItem('fine.txt')
   await js(`window.__mock.write('templates/daily.md', 'caf\\ufffd {{date}}')`)
+  await until(`[...document.querySelectorAll('.tree .row .name')].some(n => n.textContent === 'templates')`) // the page has heard of it
   await key('d', 2)
   check('today’s note is not made empty from a template that can’t be read', await until(`document.querySelector('.error')?.innerText.includes('templates/daily.md')`)
     && !(await js(`try { return window.__mock.read('notes/daily/' + new Date().toLocaleDateString('sv') + '.md') != null } catch { return false }`)), `${await said('.error')} | ${await crumb()}`)
