@@ -499,8 +499,9 @@ impl Chat {
     }
 
     fn refuse(&self, rpc: &Value, options: &Value, tool: &str, why: &anyhow::Error) {
-        lock(&self.talk).reply(rpc, options, "reject_once");
+        // Before the answer: Claude may end the turn at once, and the page hears of that from another thread.
         self.say(json!({ "kind": "note", "text": short(&format!("Orbis said no to {}: {why:#}.", if tool.is_empty() { "a tool" } else { tool })) }));
+        lock(&self.talk).reply(rpc, options, "reject_once");
     }
 
     /// Puts a change to the person, in place of `old` if that one is out of date.
@@ -542,8 +543,8 @@ impl Chat {
                 }
                 Err(e) => {
                     if lock(&self.talk).asks.remove(&id).is_some() {
-                        self.refuse(&ask.rpc, &ask.options, &ask.tool, &e);
                         self.say(json!({ "kind": "settled", "id": id, "how": "stale" }));
+                        self.refuse(&ask.rpc, &ask.options, &ask.tool, &e);
                     }
                     return Ok(());
                 }
@@ -556,11 +557,11 @@ impl Chat {
             let c = t.calls.entry(ask.call).or_default();
             c.tool = ask.tool;
             c.allowed = Some((id, ask.change, ask.auto));
-        }
-        t.reply(&ask.rpc, &ask.options, if yes { "allow_once" } else { "reject_once" });
-        drop(t);
-        if !yes {
-            self.say(json!({ "kind": "settled", "id": id, "how": "rejected" }));
+            t.reply(&ask.rpc, &ask.options, "allow_once");
+        } else {
+            drop(t);
+            self.say(json!({ "kind": "settled", "id": id, "how": "rejected" })); // first, as in `refuse`
+            lock(&self.talk).reply(&ask.rpc, &ask.options, "reject_once");
         }
         Ok(())
     }
@@ -568,15 +569,12 @@ impl Chat {
     /// Answers these questions as cancelled.
     fn withdraw(&self, which: impl Fn(&Ask) -> bool) {
         let mut t = lock(&self.talk);
-        let gone: Vec<u32> = t.asks.iter().filter(|(_, a)| which(a)).map(|(id, _)| *id).collect();
-        for id in &gone {
-            if let Some(a) = t.asks.remove(id) {
-                t.reply(&a.rpc, &a.options, "cancelled");
-            }
-        }
+        let ids: Vec<u32> = t.asks.iter().filter(|(_, a)| which(a)).map(|(id, _)| *id).collect();
+        let gone: Vec<_> = ids.into_iter().filter_map(|id| Some((id, t.asks.remove(&id)?))).collect();
         drop(t);
-        for id in gone {
+        for (id, a) in gone {
             self.say(json!({ "kind": "settled", "id": id, "how": "withdrawn" }));
+            lock(&self.talk).reply(&a.rpc, &a.options, "cancelled");
         }
     }
 
