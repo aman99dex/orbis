@@ -49,7 +49,7 @@ async function restart(to, whole) {
   const fresh = () => { const r = ui.running(); return r.length === 1 && r[0].id !== old.id && ui.version() === to && r[0] }
   let now = await until(fresh, 15000)
   // The warning only holds for 15 seconds, which a slow machine can use up.
-  if (!now && terminal && ui.version() !== to) await ui.press('Restart to install').catch(() => {})
+  if (!now && terminal && ui.version() !== to) await (ui.pressTwice ?? ui.press)('Restart to install').catch(() => {})
   now ||= await until(fresh, 120000)
   check(`it installs ${to} and starts again by itself`, !!now, `${ui.version()}, ${Math.round((Date.now() - started) / 1000)} s, ${JSON.stringify(ui.running())}`)
   check('what was typed just before is saved', typed())

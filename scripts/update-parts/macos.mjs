@@ -32,7 +32,12 @@ function run(argv) {
   if (op === 'has') return JSON.stringify(!!find((e) => named(e, a)))
   if (op === 'area') return JSON.stringify(!!area(a))
   if (op === 'button') return JSON.stringify(!!button(a))
-  if (op === 'press') { const e = button(a); if (e) e[4].actions.byName('AXPress').perform(); return JSON.stringify(!!e) }
+  if (op === 'press') { // finding it takes seconds, so a second press doesn't look again
+    const e = button(a), press = () => e[4].actions.byName('AXPress').perform()
+    if (e) press()
+    if (e && b) { delay(2); try { press() } catch (gone) {} }
+    return JSON.stringify(!!e)
+  }
   if (op === 'key') { front(); const how = a.using ? [{ using: a.using }] : []; a.code === undefined ? se.keystroke(a.text, ...how) : se.keyCode(a.code, ...how); return 'true' }
   if (op === 'type') { // at the end of the text area that says a.within, then a.press at once
     const to = area(a.within), then = a.press && button(a.press)
@@ -50,10 +55,10 @@ export default ({ product, exe }) => {
   const bundle = exe ?? `/Applications/${product}.app`
   const inside = join(bundle, 'Contents/MacOS')
   const running = () => windows(execFileSync('ps', ['-axo', 'pid=,command=']).toString(), (_, c) => c.startsWith(inside + '/'))
-  function tell(op, a) {
+  function tell(op, a, b) {
     const [p] = running()
     if (!p) throw new Error('Orbis is not running')
-    return JSON.parse(execFileSync('osascript', ['-l', 'JavaScript', '-e', JXA, JSON.stringify([p.id, op, a])], { timeout: 60000 }).toString())
+    return JSON.parse(execFileSync('osascript', ['-l', 'JavaScript', '-e', JXA, JSON.stringify([p.id, op, a, b])], { timeout: 60000 }).toString())
   }
   const must = async (what, op, a, ms = 30000) => { if (!(await until(() => tell(op, a), ms))) throw new Error(`${what}: nothing found`) }
   const self = {
@@ -61,6 +66,7 @@ export default ({ product, exe }) => {
     line: () => tell('texts'),
     all: () => tell('texts'),
     press: (t) => must(`button ${t}`, 'press', t),
+    pressTwice: async (t) => tell('press', t, true),
     async palette(words, label) {
       tell('key', { text: 'k', using: 'command down' })
       await must('the palette', 'area', 'Search files and commands')
