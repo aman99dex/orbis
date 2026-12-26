@@ -550,7 +550,7 @@
       } finally {
         const said = error // what the move couldn't do; opening clears it
         for (const { side, at, m } of held) if (shown(side)) await open(moved(at, from, now), { m, side })
-        error ||= said
+        error = [said, error].filter(Boolean).join('. ')
       }
     } catch (e) { fail(e) }
   }

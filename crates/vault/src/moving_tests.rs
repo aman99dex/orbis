@@ -135,10 +135,11 @@ fn a_rename_killed_anywhere_is_finished() {
 
 #[test]
 fn a_longer_name_that_ends_the_same_is_another() {
-    let (_d, v) = open(&[("Work/a.md", "a"), ("My Work/a.md", "b"), ("n.md", "---\nlinks:\n- My Work/a.md\n- Work/a.md\n---\n"), ("m.md", "---\nlinks: [My Work/a.md, Work/a.md]\n---\n")]);
+    let (_d, v) = open(&[("Work/a.md", "a"), ("My Work/a.md", "b"), ("n.md", "---\nlinks:\n- My Work/a.md\n- Work/a.md\n---\n"), ("m.md", "---\nlinks: [My Work/a.md, Work/a.md]\n---\n"), ("l.md", "---\nlinks: [\n  Work/a.md,\n  My Work/a.md,\n  Work/a.md\n]\n---\n")]);
     v.rename_folder("Work", "Job").unwrap();
     assert_eq!(raw(&v, "n.md"), "---\nlinks:\n- My Work/a.md\n- Job/a.md\n---\n");
     assert_eq!(raw(&v, "m.md"), "---\nlinks: [My Work/a.md, Job/a.md]\n---\n");
+    assert_eq!(raw(&v, "l.md"), "---\nlinks: [\n  Job/a.md,\n  My Work/a.md,\n  Job/a.md\n]\n---\n");
 }
 
 #[test]
@@ -149,6 +150,12 @@ fn a_file_made_under_the_new_name_meanwhile_stays() {
     assert_eq!((raw(&v, "a.md"), raw(&v, "b.md")), ("ours".into(), "theirs".into()));
     swap::rename_new(&a, &v.root.join("c.md")).unwrap();
     assert_eq!(raw(&v, "c.md"), "ours");
+    // Longer than Windows takes in one go.
+    let deep = v.root.join("d".repeat(120)).join("e".repeat(120));
+    fs::create_dir_all(&deep).unwrap();
+    swap::rename_new(&v.root.join("c.md"), &deep.join("c.md")).unwrap();
+    assert_eq!(swap::rename_new(&b, &deep.join("c.md")).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read_to_string(deep.join("c.md")).unwrap(), "ours");
 }
 
 /// The next rename finishes it as well, whichever file it is about.

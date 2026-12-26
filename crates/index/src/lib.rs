@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::sync_channel;
+use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -71,6 +71,21 @@ pub struct Index {
     db: Mutex<Connection>,
     /// Whether this process has cleared away what a killed one left in the folder.
     tidied: AtomicBool,
+}
+
+/// From `Index::bulk`; back to normal when it is dropped.
+struct Bulk<'a> {
+    ix: &'a Index,
+    stop: Option<SyncSender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Bulk<'_> {
+    fn drop(&mut self) {
+        self.stop.take();
+        let _ = self.thread.take().map(|t| t.join());
+        let _ = self.ix.empties_log(true);
+    }
 }
 
 /// Filters for search/list. Empty means "any".
@@ -208,10 +223,13 @@ impl Index {
             }
             Ok(())
         })?;
+        let bulk = if changed.len() > 500 { self.bulk().ok() } else { None }; // without it, it is only slower
         if names.len() > 500 {
             // Another process may have read some of them by now: what it has is more than a name.
             let there = |db: &Connection, d: &Doc| db.prepare_cached("SELECT 1 FROM nodes WHERE path=?")?.exists([&d.card.path]);
-            self.write(|db| names.iter().try_for_each(|d| if there(db, d)? { Ok(()) } else { insert(db, d) }))?;
+            for some in names.chunks(1000) {
+                self.write(|db| some.iter().try_for_each(|d| if there(db, d)? { Ok(()) } else { insert(db, d) }))?;
+            }
             listed();
         }
         drop(names);
@@ -221,6 +239,7 @@ impl Index {
             n += docs.len();
             self.save(docs)
         })?;
+        drop(bulk);
         let unlinked: i64 = self.db().query_row("PRAGMA application_id", [], |r| r.get(0))?;
         if !changed.is_empty() || !known.is_empty() || unlinked != 0 {
             self.write(|db| {
@@ -234,6 +253,29 @@ impl Index {
             self.v.tidy(temps, SystemTime::now());
         }
         Ok(n)
+    }
+
+    /// While a lot is saved, the slow part of it, writing the log into the database and waiting for
+    /// the disk, is done by a connection of its own. Nobody waits for that one.
+    fn bulk(&self) -> Result<Bulk<'_>> {
+        let log = Connection::open(self.v.root.join(META_DIR).join("index.db"))?;
+        self.empties_log(false)?;
+        let (stop, stopped) = sync_channel::<()>(0);
+        let thread = std::thread::spawn(move || {
+            loop {
+                let last = stopped.recv_timeout(Duration::from_millis(250)) == Err(RecvTimeoutError::Disconnected);
+                let _ = log.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+                if last {
+                    return;
+                }
+            }
+        });
+        Ok(Bulk { ix: self, stop: Some(stop), thread: Some(thread) })
+    }
+
+    /// Whether this connection writes the log into the database itself, as SQLite does unless told not to.
+    fn empties_log(&self, yes: bool) -> Result<()> {
+        Ok(self.db().pragma_update_and_check(None, "wal_autocheckpoint", if yes { 1000 } else { 0 }, |_| Ok(()))?)
     }
 
     /// Saves one batch of a sync. Marked in the file (`application_id`) until `[[links]]` are worked

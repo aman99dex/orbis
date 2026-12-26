@@ -439,6 +439,8 @@ fn reading_a_big_folder_gives_what_reading_each_file_gives() {
     assert_eq!(t.sync().unwrap(), all.len());
     let big = contents(&t);
     assert!(big.iter().any(|l| l.contains("card 604")), "cards are read");
+    let log: i64 = t.ix.db().query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0)).unwrap();
+    assert_eq!(log, 1000, "it empties its log itself again");
 
     let one = Connection::open_in_memory().unwrap();
     one.execute_batch(SCHEMA).unwrap();

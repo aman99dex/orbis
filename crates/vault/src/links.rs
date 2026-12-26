@@ -269,7 +269,7 @@ fn relink(text: &str, was: &str, src: &str, moves: &HashMap<String, String>, old
             // Wikilinks were dealt with above; editing one twice would mangle it.
             let done = text[..i].ends_with("[[") || edits.iter().any(|e| e.0 < i + from.len() && i < e.1);
             // After a space it may be the end of a longer name ("Old Work/a.md"), unless the entry starts there.
-            let lead = text[..i].trim_end_matches(' ');
+            let lead = text[..i].trim_end();
             let starts = before != Some(' ')
                 || lead.ends_with([',', '[', ':'])
                 || lead.strip_suffix('-').is_some_and(|l| l.rsplit('\n').next().unwrap_or(l).trim().is_empty());

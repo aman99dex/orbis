@@ -123,9 +123,13 @@ mod windows {
     }
 
     pub fn rename_new(a: &Path, b: &Path) -> io::Result<()> {
-        // Windows takes long paths only as `canonicalize` gives them.
         let wide = |p: &Path| -> io::Result<Vec<u16>> {
-            let full = fs::canonicalize(p.parent().unwrap_or(p))?.join(p.file_name().unwrap_or_default());
+            let mut full = std::path::absolute(p)?;
+            // Windows takes long paths only as `canonicalize` gives them. Others stay as they are:
+            // that form allows names Windows can't open again, such as con.md.
+            if full.as_os_str().len() >= 248 {
+                full = fs::canonicalize(p.parent().unwrap_or(p))?.join(p.file_name().unwrap_or_default());
+            }
             Ok(full.as_os_str().encode_wide().chain([0]).collect())
         };
         let (a, b) = (wide(a)?, wide(b)?);
