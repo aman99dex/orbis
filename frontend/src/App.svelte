@@ -542,12 +542,15 @@
       const held = sides.filter((s) => s.path && within(s.path, from)).map((s) => ({ side: s, at: s.path!, m: s.mode }))
       for (const { side } of held) { side.path = null; side.doc = null } // no editor may save to the old name while it moves
       let now = from
+      error = ''
       try {
         if (to !== from) now = await call(from, to)
         follow(from, now)
         await then(now)
       } finally {
+        const said = error // what the move couldn't do; opening clears it
         for (const { side, at, m } of held) if (shown(side)) await open(moved(at, from, now), { m, side })
+        error ||= said
       }
     } catch (e) { fail(e) }
   }
