@@ -79,8 +79,10 @@ fn closed(p: &std::path::Path) -> std::fs::File {
 }
 
 #[cfg(unix)]
-fn closed(p: &std::path::Path) {
+fn closed(p: &std::path::Path) -> std::fs::Permissions {
+    let had = std::fs::metadata(p).unwrap().permissions();
     std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    had
 }
 
 #[test]
