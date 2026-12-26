@@ -78,7 +78,7 @@ fn a_link_is_neither_followed_nor_removed() {
     crate::tests::link_dir(&link, out.path());
     crate::tests::link_dir(&d.path().join("linked"), out.path());
     fs::create_dir_all(v.root.join(META_DIR).join("meta")).unwrap();
-    crate::tests::link_dir(&v.root.join(META_DIR).join("meta/sub"), out.path());
+    crate::tests::link_dir(&v.root.join(META_DIR).join("meta").join("sub"), out.path());
     tidy(&v, 8);
     // Even when a folder on the way became a link after the walk.
     v.tidy(vec![v.root.join("linked/.orbis-tmp-aB3xY9")], SystemTime::now() + DAY * 8);

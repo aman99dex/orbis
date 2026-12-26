@@ -442,7 +442,7 @@ fn reading_a_big_folder_gives_what_reading_each_file_gives() {
 
     let one = Connection::open_in_memory().unwrap();
     one.execute_batch(SCHEMA).unwrap();
-    let one = Index { v: t.v.clone(), db: Mutex::new(one) };
+    let one = Index { v: t.v.clone(), db: Mutex::new(one), tidied: AtomicBool::new(true) };
     all.iter().for_each(|rel| one.put(rel).unwrap());
     assert!(contents(&one) == big);
 
@@ -552,11 +552,8 @@ fn how_long() {
 
 /// Linux can't be told when a file was made.
 #[test]
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)] // elsewhere the day a file was last changed can't be set
 fn opening_clears_away_what_a_killed_orbis_left() {
-    #[cfg(target_os = "macos")]
-    use std::os::macos::fs::FileTimesExt;
-    #[cfg(windows)]
     use std::os::windows::fs::FileTimesExt;
     let t = setup();
     t.raw("notes/a.md", "a");

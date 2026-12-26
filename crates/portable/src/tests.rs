@@ -142,11 +142,8 @@ fn cap_counts_real_bytes() {
 
 /// Linux can't be told when a file was made.
 #[test]
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)] // elsewhere the day a file was last changed can't be set
 fn an_export_clears_away_what_a_killed_one_left() {
-    #[cfg(target_os = "macos")]
-    use std::os::macos::fs::FileTimesExt;
-    #[cfg(windows)]
     use std::os::windows::fs::FileTimesExt;
     let (_d, v) = vault();
     let out = tempfile::tempdir().unwrap();
