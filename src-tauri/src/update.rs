@@ -60,10 +60,16 @@ pub fn init(handle: &AppHandle) {
     }
 }
 
+/// Releases hold nothing for other processors: such a copy was built from the source.
+fn released(os: &str, arch: &str) -> bool {
+    os == "macos" || arch == "x86_64"
+}
+
 /// Why this copy can't replace itself, if it can't.
-fn blocked(os: &str, bundle: Option<BundleType>, exe: &Path, appimage: Option<&Path>, writable: impl Fn(&Path) -> bool) -> Option<&'static str> {
+fn blocked(os: &str, arch: &str, bundle: Option<BundleType>, exe: &Path, appimage: Option<&Path>, writable: impl Fn(&Path) -> bool) -> Option<&'static str> {
     const OTHER: &str = "This copy of Orbis can't update itself.";
     match (os, bundle) {
+        _ if !released(os, arch) => Some(OTHER),
         ("windows", Some(BundleType::Nsis)) => None,
         ("windows", None) => Some("This portable copy can't update itself."),
         ("linux", Some(BundleType::Deb)) => Some("The .deb package can't update itself."),
@@ -76,6 +82,7 @@ fn blocked(os: &str, bundle: Option<BundleType>, exe: &Path, appimage: Option<&P
         // hidden copy, is read-only.
         ("macos", _) => match exe.ancestors().nth(3).filter(|a| a.extension().is_some_and(|e| e == "app")).and_then(Path::parent) {
             Some(dir) if writable(dir) => None,
+            Some(dir) if dir.starts_with("/Volumes") || dir.iter().any(|d| d == "AppTranslocation") => Some("Move Orbis to the Applications folder in Finder, then open it from there."),
             Some(_) => Some("Orbis can't replace itself where it is. Move it to a folder you can write to."),
             None => Some(OTHER),
         },
@@ -87,16 +94,26 @@ fn writable(dir: &Path) -> bool {
     tempfile::tempfile_in(dir).is_ok()
 }
 
+/// Whether $APPIMAGE is the file this program runs from. Programs started from another AppImage, an
+/// editor's terminal say, inherit that one's name, and installing would put Orbis in its place.
+#[cfg(any(target_os = "linux", test))]
+fn own_appimage(exe: &Path, appdir: Option<&Path>) -> bool {
+    appdir.is_none_or(|d| d.canonicalize().is_ok_and(|d| exe.starts_with(d)))
+}
+
 fn why_not(handle: &AppHandle) -> Option<&'static str> {
     let exe = std::env::current_exe().unwrap_or_default();
     #[cfg(target_os = "linux")]
-    let appimage = handle.env().appimage.map(std::path::PathBuf::from);
+    let appimage = {
+        let env = handle.env();
+        env.appimage.map(std::path::PathBuf::from).filter(|_| own_appimage(&exe, env.appdir.as_deref().map(Path::new)))
+    };
     #[cfg(not(target_os = "linux"))]
     let appimage: Option<std::path::PathBuf> = {
         let _ = handle;
         None
     };
-    blocked(std::env::consts::OS, bundle_type(), &exe, appimage.as_deref(), writable)
+    blocked(std::env::consts::OS, std::env::consts::ARCH, bundle_type(), &exe, appimage.as_deref(), writable)
 }
 
 #[tauri::command(async)]
@@ -108,8 +125,12 @@ pub fn update_offered(handle: AppHandle) -> bool {
 pub async fn update_check(handle: AppHandle) -> Cmd<Option<Ready>> {
     let state = handle.try_state::<Updates>().ok_or(OFF)?;
     let at_exit = handle.clone();
-    let updater = handle
-        .updater_builder()
+    let mut updater = handle.updater_builder();
+    if !released(std::env::consts::OS, std::env::consts::ARCH) {
+        // It still hears of a newer version, where the plugin would only fail to find its file.
+        updater = updater.target(format!("{}-x86_64", std::env::consts::OS));
+    }
+    let updater = updater
         .timeout(Duration::from_secs(20))
         // Windows runs this before it starts the installer, which may still refuse. The plugin's
         // own hook hides every window, so Orbis would go on unseen; with this one nothing is
@@ -225,6 +246,15 @@ fn running(exe: &Path) -> usize {
     found
 }
 
+/// What the page gets when installing fails. macOS may not get the old app back to its place, and then
+/// the person must hear where it is: shown as it is (lib/Update.svelte).
+fn failed(e: &tauri_plugin_updater::Error) -> String {
+    match e {
+        tauri_plugin_updater::Error::PreviousAppNotRestored(at) => format!("Orbis was moved to {}. Move it back, or download Orbis again.", at.display()),
+        e => e.to_string(),
+    }
+}
+
 /// Installs what was downloaded and restarts. The page saves what is typed before it calls this.
 #[tauri::command(async)]
 pub fn update_install(handle: AppHandle) -> Cmd<()> {
@@ -242,7 +272,7 @@ pub fn update_install(handle: AppHandle) -> Cmd<()> {
     // On Windows a started installer ends the process inside this call; an error leaves us as we were.
     update.install(bytes).map_err(|e| {
         eprintln!("orbis: update: {e}");
-        e.to_string()
+        failed(&e)
     })?;
     handle.state::<Terminals>().close_all();
     handle.state::<crate::acp::Agent>().close();
@@ -280,16 +310,43 @@ mod tests {
         let (yes, no) = (|_: &Path| true, |_: &Path| false);
         let exe = Path::new("/Applications/Orbis.app/Contents/MacOS/orbis");
         let image = Some(Path::new("/home/a/Orbis.AppImage"));
-        assert_eq!(blocked("windows", Some(BundleType::Nsis), exe, None, no), None);
-        assert!(blocked("windows", None, exe, None, yes).unwrap().contains("portable"));
-        assert!(blocked("linux", Some(BundleType::Deb), exe, None, yes).unwrap().contains(".deb"));
-        assert_eq!(blocked("linux", Some(BundleType::AppImage), exe, image, yes), None);
-        assert!(blocked("linux", Some(BundleType::AppImage), exe, image, no).is_some());
-        assert!(blocked("linux", Some(BundleType::AppImage), exe, None, yes).is_some());
-        assert!(blocked("linux", None, exe, None, yes).is_some());
-        assert_eq!(blocked("macos", Some(BundleType::App), exe, None, |d| d == Path::new("/Applications")), None);
-        assert!(blocked("macos", Some(BundleType::App), exe, None, no).is_some());
-        assert!(blocked("macos", Some(BundleType::App), Path::new("/src/target/release/orbis"), None, yes).is_some());
+        assert_eq!(blocked("windows", "x86_64", Some(BundleType::Nsis), exe, None, no), None);
+        assert!(blocked("windows", "x86_64", None, exe, None, yes).unwrap().contains("portable"));
+        assert!(blocked("linux", "x86_64", Some(BundleType::Deb), exe, None, yes).unwrap().contains(".deb"));
+        assert_eq!(blocked("linux", "x86_64", Some(BundleType::AppImage), exe, image, yes), None);
+        assert!(blocked("linux", "x86_64", Some(BundleType::AppImage), exe, image, no).is_some());
+        assert!(blocked("linux", "x86_64", Some(BundleType::AppImage), exe, None, yes).is_some());
+        assert!(blocked("linux", "x86_64", None, exe, None, yes).is_some());
+        assert_eq!(blocked("macos", "x86_64", Some(BundleType::App), exe, None, |d| d == Path::new("/Applications")), None);
+        assert!(blocked("macos", "x86_64", Some(BundleType::App), exe, None, no).is_some());
+        assert!(blocked("macos", "x86_64", Some(BundleType::App), Path::new("/src/target/release/orbis"), None, yes).is_some());
+        // An admin may be able to write there; a disk image or macOS's hidden copy has to be moved.
+        for hidden in ["/Volumes/Orbis/Orbis.app/Contents/MacOS/orbis", "/private/var/folders/x/T/AppTranslocation/1-2/d/Orbis.app/Contents/MacOS/orbis"] {
+            assert!(blocked("macos", "aarch64", Some(BundleType::App), Path::new(hidden), None, no).unwrap().contains("Applications"));
+        }
+        assert_eq!(blocked("macos", "aarch64", Some(BundleType::App), exe, None, yes), None);
+        // No release has a file for these.
+        assert!(blocked("linux", "aarch64", Some(BundleType::AppImage), exe, image, yes).is_some());
+        assert!(blocked("windows", "aarch64", Some(BundleType::Nsis), exe, None, yes).is_some());
+    }
+
+    #[test]
+    fn another_programs_appimage_is_not_ours() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ours, theirs) = (dir.path().join(".mount_Orbis"), dir.path().join(".mount_Editor"));
+        std::fs::create_dir_all(&ours).unwrap();
+        std::fs::create_dir_all(&theirs).unwrap();
+        let exe = ours.canonicalize().unwrap().join("usr/bin/orbis");
+        assert!(own_appimage(&exe, Some(&ours)));
+        assert!(own_appimage(&exe, None));
+        assert!(!own_appimage(&exe, Some(&theirs)));
+        assert!(!own_appimage(&exe, Some(&dir.path().join("gone"))));
+    }
+
+    #[test]
+    fn says_where_the_old_app_went() {
+        let said = failed(&tauri_plugin_updater::Error::PreviousAppNotRestored("/Users/a/Orbis (previous version).app".into()));
+        assert!(said.starts_with("Orbis was moved to /Users/a/Orbis (previous version).app."), "{said}");
     }
 
     #[cfg(windows)]

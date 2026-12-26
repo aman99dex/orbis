@@ -30,7 +30,7 @@ export const updateCommands = ({ files }: With): Record<string, (a: any) => unkn
     update_install: () => {
       note('install')
       if (there().capture) throw 'Close quick capture, then try again.'
-      if (there().refused) throw 'Windows refused to start the installer'
+      if (there().refused) throw there().refused
       return new Promise(() => {})
     },
   }

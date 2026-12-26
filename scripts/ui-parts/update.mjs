@@ -60,6 +60,7 @@ export default async ({ send, check, js, until, size, click, key, type, shot, at
   await key('Escape'); await key('k', 2)
   check('nothing can be done meanwhile', await js(`return !!document.querySelector('dialog[open] #update-title') && !document.querySelector('[role=combobox]')`))
   await shot('update-installing')
+  check('nor can the window be closed, which could leave half a program', (await js(`return await window.__canClose()`)) === false)
 
   // A program still running is warned about once, as on closing.
   await there({ version: '9.0.0' })
@@ -83,12 +84,18 @@ export default async ({ send, check, js, until, size, click, key, type, shot, at
   await click(await button('Restart to install'))
   check('and the second click goes ahead', await installs())
 
-  await there({ version: '9.0.0', refused: true })
+  await there({ version: '9.0.0', refused: 'Windows refused to start the installer' })
   await restart()
   check('an installer that won’t start leaves a usable window', await says('Couldn’t install the update. Try again later.') && (await js(`return !document.querySelector('dialog[open]')`)), await bar())
   await key('k', 2)
   check('(the palette opens)', await js(`return !!document.querySelector('[role=combobox]')`))
   await key('Escape')
+
+  check('and it closes again', (await js(`return await window.__canClose()`)) === true)
+
+  await there({ version: '9.0.0', refused: 'Orbis was moved to /Users/a/Orbis (previous version).app. Move it back, or download Orbis again.' })
+  await restart()
+  check('an old app left elsewhere is named', await says('Orbis was moved to /Users/a/Orbis (previous version).app.'), await bar())
 
   await there({ version: '9.0.0', capture: true })
   await restart()

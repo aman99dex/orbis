@@ -157,6 +157,7 @@ export function onVaultChanged(cb: (paths: string[]) => void): () => void {
 /** `canClose` runs before the window closes; resolving false keeps it open. */
 export function onClose(canClose: () => Promise<boolean>, dirty: () => boolean): () => void {
   if (mock) {
+    (window as any).__canClose = canClose
     const h = (e: BeforeUnloadEvent) => { if (dirty()) { canClose(); e.preventDefault() } }
     window.addEventListener('beforeunload', h)
     return () => window.removeEventListener('beforeunload', h)
