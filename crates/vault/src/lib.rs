@@ -190,17 +190,37 @@ impl Vault {
         self.kept("meta", rel, ".json")
     }
 
+    /// Whether files in this folder can have such cards at all: there is a place for them, not a link.
+    pub fn has_sidecars(&self, folder: &str) -> bool {
+        let mut dir = self.root.join(META_DIR).join("meta");
+        // Joining nothing adds a slash, and a name with one at its end is what the link leads to.
+        if !folder.is_empty() {
+            dir.push(folder);
+        }
+        self.own(dir).is_ok_and(|dir| dir.is_dir())
+    }
+
+    /// What the disk says of the card for `rel`, if it has one. Only for a folder that `has_sidecars`
+    /// has just said yes to: the way there is not checked for links again.
+    pub fn sidecar_meta(&self, rel: &str) -> Option<fs::Metadata> {
+        fs::symlink_metadata(self.place("meta", rel, ".json")).ok().filter(|m| !m.is_symlink())
+    }
+
+    fn kept(&self, what: &str, rel: &str, suffix: &str) -> Result<PathBuf> {
+        self.own(self.place(what, rel, suffix))
+    }
+
     /// Where Orbis keeps something about the file `rel`: under its own name with `suffix`, or a
     /// shortened one if the disk doesn't take a name that long.
-    fn kept(&self, what: &str, rel: &str, suffix: &str) -> Result<PathBuf> {
+    fn place(&self, what: &str, rel: &str, suffix: &str) -> PathBuf {
         let dir = self.root.join(META_DIR).join(what);
         let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
         let long = |s: &str| if cfg!(windows) { s.encode_utf16().count() } else { s.len() };
         if long(name) + suffix.len() <= 255 {
-            return self.own(dir.join(format!("{rel}{suffix}")));
+            return dir.join(format!("{rel}{suffix}"));
         }
         let start: String = name.chars().take(40).collect();
-        self.own(dir.join(folder).join(format!("{start}~{}{suffix}", revision_of(name.as_bytes()))))
+        dir.join(folder).join(format!("{start}~{}{suffix}", revision_of(name.as_bytes())))
     }
 
     /// Calls `f` for every content file; hidden files and folders are skipped,

@@ -819,6 +819,7 @@ fn nothing_is_kept_through_a_link() {
         fs::create_dir_all(v.root.join(META_DIR).join(what)).unwrap();
         link_dir(&v.root.join(META_DIR).join(what).join("sub"), &out);
     }
+    assert!(!v.has_sidecars("sub") && v.has_sidecars(""));
     assert!(v.set_title("sub/package", "Mine").is_err());
     assert!(v.snapshot("sub/package").is_err());
     assert!(v.mark_agent("sub/package", "x", true).is_err());
@@ -830,6 +831,9 @@ fn nothing_is_kept_through_a_link() {
     assert_eq!(v.read_raw("sub/package").unwrap(), b"x");
     assert_eq!(fs::read_to_string(out.join("package.json")).unwrap(), "precious");
     assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+    fs::rename(v.root.join(META_DIR).join("meta"), d.path().join("old meta")).unwrap();
+    link_dir(&v.root.join(META_DIR).join("meta"), &out);
+    assert!(!v.has_sidecars(""));
 }
 
 /// The name of the next version can be worked out, so a link can be waiting there.
