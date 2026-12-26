@@ -8,7 +8,8 @@ older can't update themselves: those people install the first signed version by 
 
 They update themselves: the Windows installer's copy, the macOS app in a writable folder, the
 AppImage in a writable folder. The portable `.exe`, the `.deb` and source builds point to the
-download page.
+download page, and so does a Mac app run from the disk image or from the hidden copy macOS makes of a
+download that was not moved in Finder.
 
 ## Setting up the key (once)
 

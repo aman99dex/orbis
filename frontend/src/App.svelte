@@ -754,6 +754,7 @@
   // A failed save keeps the window open once; a conflict until it is resolved.
   let closeWarned = false
   async function canClose() {
+    if (update?.installing()) return false // it restarts by itself
     if (await leaveAll()) return mayEnd('Close Orbis again')
     if (sides.some((s) => editors[s.id]?.conflicted())) { closeWarned = false; return false }
     if (closeWarned) return mayEnd('Close Orbis again')
