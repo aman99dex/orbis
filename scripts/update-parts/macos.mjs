@@ -9,13 +9,15 @@ import { until, windows } from './util.mjs'
 // Runs inside osascript. `find` walks the window; every element is [role, title, value, description, itself].
 export const JXA = `
 const se = Application('System Events')
+// A value can be a reference to another element, and turning that into words ends the script.
+const words = (v) => typeof v === 'string' ? v : ''
 function walk(el, seen) {
   let kids, roles
   try { kids = el.uiElements; roles = kids.role() } catch (e) { return }
   const all = (p) => { try { return kids[p]() } catch (e) { return [] } }
   const titles = all('title'), values = all('value'), about = all('description')
   for (let i = 0; i < roles.length; i++) {
-    const e = [roles[i], String(titles[i] || ''), String(values[i] || ''), String(about[i] || ''), kids[i]]
+    const e = [roles[i], words(titles[i]), words(values[i]), words(about[i]), kids[i]]
     if (seen(e) || walk(kids[i], seen)) return true
   }
 }
