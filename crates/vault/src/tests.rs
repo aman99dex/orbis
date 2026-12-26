@@ -641,7 +641,7 @@ fn nothing_is_written_between_the_look_and_the_replacing() {
                         std::thread::sleep(wait);
                         theirs.write_all(b" THEIR WORK").unwrap();
                     });
-                    let said = write_over(&abs, Some(b"old"), b"ours");
+                    let said = write_over(&abs, Some(b"old"), b"ours", false);
                     t.join().unwrap();
                     assert_eq!(fs::read_to_string(&abs).unwrap(), "old THEIR WORK", "Orbis said {said:?}");
                 }
@@ -679,6 +679,17 @@ fn a_file_put_in_place_at_the_same_moment_is_never_lost() {
     v.replace_raw("notes/a.md", &fs::read(&abs).unwrap(), b"next").unwrap();
     assert_eq!(fs::read(&abs).unwrap(), b"next");
     assert!(fs::read_dir(&folder).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".orbis-tmp-")));
+}
+
+/// Two programs make the same new file at the same moment: the later one hears of it.
+#[test]
+fn a_new_file_never_replaces_one_made_just_now() {
+    let (_d, v) = open();
+    v.write_new("notes/a.md", b"theirs").unwrap();
+    let said = v.write_new("notes/a.md", b"ours").unwrap_err().to_string();
+    assert!(said.starts_with("CONFLICT: a.md"), "{said}");
+    assert_eq!(v.read_raw("notes/a.md").unwrap(), b"theirs");
+    assert_eq!(fs::read_dir(v.root.join("notes")).unwrap().count(), 1, "no temp file is left");
 }
 
 /// A program that keeps the folder open for writing doesn't stop saves.

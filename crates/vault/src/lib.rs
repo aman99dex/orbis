@@ -350,10 +350,10 @@ impl Vault {
                 None => content.to_vec(),
             };
             self.snapshot(&c.path)?;
-            write_over(&through(&abs), was.as_deref(), &out)?;
+            write_over(&through(&abs), was.as_deref(), &out, was.is_none())?;
         } else {
             self.snapshot(&c.path)?;
-            write_over(&through(&abs), was.as_deref(), content)?;
+            write_over(&through(&abs), was.as_deref(), content, was.is_none())?;
             strip_body_links(&mut c, &String::from_utf8_lossy(content), &[]);
             self.write_sidecar(&c)?;
         }
@@ -366,10 +366,15 @@ impl Vault {
         write_atomic(&through(&self.resolve(rel)?), content)
     }
 
+    /// `write_raw`, if there is no such file yet, not even one another program made a moment ago.
+    pub fn write_new(&self, rel: &str, content: &[u8]) -> Result<()> {
+        write_over(&through(&self.resolve(rel)?), None, content, true)
+    }
+
     /// `write_raw`, if the file still holds `old`. For every change worked out from what was read:
     /// other programs don't take our lock.
     pub fn replace_raw(&self, rel: &str, old: &[u8], content: &[u8]) -> Result<()> {
-        write_over(&through(&self.resolve(rel)?), Some(old), content)
+        write_over(&through(&self.resolve(rel)?), Some(old), content, false)
     }
 
     /// Changes only the title.
@@ -574,7 +579,7 @@ impl Vault {
     pub fn restore(&self, rel: &str, id: &str) -> Result<()> {
         let data = self.version(rel, id)?;
         if !self.resolve(rel)?.exists() {
-            return self.write_raw(rel, &data);
+            return self.write_new(rel, &data);
         }
         let now = self.read_raw(rel)?;
         self.snapshot(rel)?;
@@ -1011,11 +1016,11 @@ fn through(abs: &Path) -> PathBuf {
 
 /// Temp file + rename, so a crash never leaves half a file.
 fn write_atomic(abs: &Path, data: &[u8]) -> Result<()> {
-    write_over(abs, None, data)
+    write_over(abs, None, data, false)
 }
 
-/// `write_atomic`; with `old`, only over a file that still holds exactly that.
-fn write_over(abs: &Path, old: Option<&[u8]>, data: &[u8]) -> Result<()> {
+/// `write_atomic`; with `old`, only over a file that still holds exactly that; with `new`, only where there is none.
+fn write_over(abs: &Path, old: Option<&[u8]>, data: &[u8], new: bool) -> Result<()> {
     let dir = abs.parent().context("no parent folder")?;
     let file = abs.file_name().context("no file name")?;
     fs::create_dir_all(dir)?;
@@ -1043,11 +1048,24 @@ fn write_over(abs: &Path, old: Option<&[u8]>, data: &[u8]) -> Result<()> {
     // scanner, OneDrive) has it open, usually for milliseconds: try again for a second.
     for left in (0..20).rev() {
         // Looked at each time: what keeps it busy may be writing to it.
-        let error = match swap::swap(&mut tmp, abs, old, data, left == 0) {
-            Ok(None) => return Ok(()),
-            Ok(Some(more)) => bail!("CONFLICT: {name} was changed by another program just now{more}"),
-            Err(e) if old.is_some() && e.kind() == std::io::ErrorKind::NotFound => bail!("CONFLICT: {name} was moved or deleted just now"),
-            Err(e) => e,
+        let error = if new {
+            match tmp.persist_noclobber(abs) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => bail!("CONFLICT: {name} was made by another program just now"),
+                // Some disks (exFAT, network folders) can only replace.
+                Err(e) if cfg!(not(windows)) && !abs.exists() => return fs::rename(&e.path, abs).with_context(|| format!("Can't save {name}")),
+                Err(e) => {
+                    tmp = e.path;
+                    e.error
+                }
+            }
+        } else {
+            match swap::swap(&mut tmp, abs, old, data, left == 0) {
+                Ok(None) => return Ok(()),
+                Ok(Some(more)) => bail!("CONFLICT: {name} was changed by another program just now{more}"),
+                Err(e) if old.is_some() && e.kind() == std::io::ErrorKind::NotFound => bail!("CONFLICT: {name} was moved or deleted just now"),
+                Err(e) => e,
+            }
         };
         let busy = cfg!(windows) && (error.kind() == std::io::ErrorKind::PermissionDenied || matches!(error.raw_os_error(), Some(32 | 33)));
         if !busy || left == 0 {

@@ -232,7 +232,7 @@ fn new_file(v: &Vault, kind: &str, title: &str, folder: Option<&str>) -> Result<
     };
     // No card yet, so the title follows what the person writes.
     if untitled {
-        v.write_raw(&path, if ext == ".md" { "# " } else { &body }.as_bytes())?;
+        v.write_new(&path, if ext == ".md" { "# " } else { &body }.as_bytes())?;
         return Ok(path);
     }
     let card = Card { path, title, created_by: "human".into(), ..Default::default() };
@@ -265,7 +265,7 @@ fn export_file(v: &Vault, path: &str, ext: &str, data: &[u8]) -> Result<String> 
         return Err(anyhow!("can only export png or svg"));
     }
     let to = v.free_path(&format!("{}.{ext}", orbis_vault::split_ext(path).0));
-    v.write_raw(&to, data)?;
+    v.write_new(&to, data)?;
     Ok(to)
 }
 
@@ -292,7 +292,7 @@ fn new_image(v: &Vault, data: &[u8]) -> Result<String> {
     let ext = image_ext(data).context("that isn't a PNG, JPEG, GIF, WebP, AVIF or BMP image")?;
     let name = format!("pasted-{}.{ext}", chrono::Local::now().format("%Y-%m-%d-%H%M%S"));
     let path = v.new_path("image", Some("images"), &name);
-    v.write_raw(&path, data)?;
+    v.write_new(&path, data)?;
     Ok(path)
 }
 
@@ -592,7 +592,7 @@ fn new_text(v: &Vault, path: &str, content: &str) -> Result<bool> {
     if v.resolve(path)?.exists() {
         return Ok(false);
     }
-    v.write_raw(path, content.as_bytes())?;
+    v.write_new(path, content.as_bytes())?;
     Ok(true)
 }
 

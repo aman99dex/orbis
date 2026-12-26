@@ -50,7 +50,7 @@ fn append(v: &Vault, text: &str, now: NaiveDateTime) -> Result<String> {
     body.extend_from_slice(line.as_bytes());
     match was {
         Some(was) => v.replace_raw(&path, &was, &body)?,
-        None => v.write_raw(&path, &body)?,
+        None => v.write_new(&path, &body)?,
     }
     Ok(path)
 }
