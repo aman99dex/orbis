@@ -1059,7 +1059,8 @@ fn start(handle: &AppHandle, flag: Option<PathBuf>) -> Result<()> {
         .inner_size(1320.0, 840.0)
         .min_inner_size(720.0, 480.0)
         // Scaled up, a small screen has less room than that: 1536x816 at 125%, 960x492 at 200%.
-        .prevent_overflow()
+        // The margin is the invisible edge Windows gives a window without a frame.
+        .prevent_overflow_with_margin(tauri::LogicalSize::new(16.0, 9.0))
         .center()
         .background_color(tauri::window::Color(23, 18, 43, 255))
         .on_navigation(may_navigate)

@@ -98,7 +98,7 @@ fn a_rename_killed_anywhere_is_finished() {
     let to_file = |v: &Vault, a: &str, b: &str| drop(v.rename_linked(a, b).unwrap());
     let to_folder = |v: &Vault, a: &str, b: &str| drop(v.rename_folder(a, b).unwrap());
     type Rename<'a> = &'a dyn Fn(&Vault, &str, &str);
-    let cases: [(Rename, &str, &str); 6] = [
+    let cases: [(Rename, &str, &str); 7] = [
         (&to_file, "Work/plan.md", "x/new/todo.md"),
         // The new name is a bare link's to another file, which must stay with that file.
         (&to_file, "Work/plan.md", "big.md"),
@@ -106,6 +106,8 @@ fn a_rename_killed_anywhere_is_finished() {
         (&to_file, "Work/plan.md", "Work/Plan.md"),
         (&to_folder, "Work", "Archive/Old work"),
         (&to_folder, "Work", "work"),
+        // The old name is in the new one, so links that are done must not be done again.
+        (&to_folder, "Work", "Old Work"),
     ];
     for (rename, from, to) in cases {
         let (_d, v) = full();
@@ -129,6 +131,24 @@ fn a_rename_killed_anywhere_is_finished() {
             assert_eq!(state(&v), if n == 1 { before.clone() } else { want.clone() });
         }
     }
+}
+
+#[test]
+fn a_longer_name_that_ends_the_same_is_another() {
+    let (_d, v) = open(&[("Work/a.md", "a"), ("My Work/a.md", "b"), ("n.md", "---\nlinks:\n- My Work/a.md\n- Work/a.md\n---\n"), ("m.md", "---\nlinks: [My Work/a.md, Work/a.md]\n---\n")]);
+    v.rename_folder("Work", "Job").unwrap();
+    assert_eq!(raw(&v, "n.md"), "---\nlinks:\n- My Work/a.md\n- Job/a.md\n---\n");
+    assert_eq!(raw(&v, "m.md"), "---\nlinks: [My Work/a.md, Job/a.md]\n---\n");
+}
+
+#[test]
+fn a_file_made_under_the_new_name_meanwhile_stays() {
+    let (_d, v) = open(&[("a.md", "ours"), ("b.md", "theirs")]);
+    let (a, b) = (v.root.join("a.md"), v.root.join("b.md"));
+    assert_eq!(swap::rename_new(&a, &b).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!((raw(&v, "a.md"), raw(&v, "b.md")), ("ours".into(), "theirs".into()));
+    swap::rename_new(&a, &v.root.join("c.md")).unwrap();
+    assert_eq!(raw(&v, "c.md"), "ours");
 }
 
 /// The next rename finishes it as well, whichever file it is about.

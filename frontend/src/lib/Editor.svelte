@@ -189,7 +189,10 @@
       return true
     } catch (e) {
       status = 'unsaved'
-      if (String(e).startsWith('CONFLICT')) conflict = true
+      if (String(e).startsWith('CONFLICT')) {
+        conflict = true
+        if (String(e).includes('Another text saved')) onerror(String(e)) // it names the file that text is in
+      }
       else {
         if (String(e) !== told) onerror((told = String(e))) // once, however often it is tried
         clearTimeout(timer)

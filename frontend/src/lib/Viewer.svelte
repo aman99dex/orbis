@@ -78,6 +78,7 @@
       box.checked = !on
       if (!String(e).startsWith('CONFLICT')) { error = String(e); return }
       error = 'This note changed on disk, so it was reloaded. Tick the box again.'
+      if (String(e).includes('Another text saved')) error = `${e}. ${error}` // it names the file that text is in
       const fresh = await api.openDoc(path)
       local = { of, rev, content: fresh.content, revision: fresh.revision }
     }

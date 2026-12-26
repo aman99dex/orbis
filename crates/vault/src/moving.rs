@@ -10,7 +10,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::links::Names;
-use crate::{Lock, META_DIR, Renamed, Vault, write_atomic};
+use crate::{Lock, META_DIR, Renamed, Vault, swap, write_atomic};
 
 /// No rename of ours writes down more than this.
 const MAX: u64 = 64 << 20;
@@ -51,7 +51,7 @@ impl Vault {
             eprintln!("orbis: this rename can't be finished later if it is cut short: {e:#}");
         }
         step();
-        if let Err(e) = b.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::rename(&a, &b)) {
+        if let Err(e) = b.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| swap::rename_new(&a, &b)) {
             self.moving_done();
             return Err(e.into());
         }

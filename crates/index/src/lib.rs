@@ -207,7 +207,9 @@ impl Index {
             Ok(())
         })?;
         if names.len() > 500 {
-            self.write(|db| names.iter().try_for_each(|d| insert(db, d)))?;
+            // Another process may have read some of them by now: what it has is more than a name.
+            let there = |db: &Connection, d: &Doc| db.prepare_cached("SELECT 1 FROM nodes WHERE path=?")?.exists([&d.card.path]);
+            self.write(|db| names.iter().try_for_each(|d| if there(db, d)? { Ok(()) } else { insert(db, d) }))?;
             listed();
         }
         drop(names);
@@ -215,15 +217,31 @@ impl Index {
         let mut n = 0;
         self.load_all(&changed, |docs| {
             n += docs.len();
-            self.write(|db| docs.iter().try_for_each(|(_, d)| insert(db, d)))
+            self.save(docs)
         })?;
-        if !changed.is_empty() || !known.is_empty() {
+        let unlinked: i64 = self.db().query_row("PRAGMA application_id", [], |r| r.get(0))?;
+        if !changed.is_empty() || !known.is_empty() || unlinked != 0 {
             self.write(|db| {
                 known.keys().try_for_each(|gone| delete(db, gone).map(drop))?;
-                resolve_wikilinks(db)
+                resolve_wikilinks(db)?;
+                Ok(db.pragma_update(None, "application_id", 0)?)
             })?;
         }
         Ok(n)
+    }
+
+    /// Saves one batch of a sync. Marked in the file (`application_id`) until `[[links]]` are worked
+    /// out at the end: a sync that never got there is known by it.
+    fn save(&self, docs: &[(usize, Doc)]) -> Result<()> {
+        let start = Instant::now();
+        self.write(|db| {
+            docs.iter().try_for_each(|(_, d)| insert(db, d))?;
+            Ok(db.pragma_update(None, "application_id", 1)?)
+        })?;
+        // Whoever waits to read or write only looks now and then, and would find it taken again
+        // each time. Reading files goes on meanwhile.
+        std::thread::sleep(start.elapsed() / 8);
+        Ok(())
     }
 
     /// (Re)indexes one file now.

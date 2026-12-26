@@ -14,6 +14,17 @@ impl std::ops::Deref for T {
     }
 }
 
+#[test]
+fn links_are_worked_out_after_a_sync_that_was_cut_short() {
+    let t = setup();
+    t.raw("a.md", "to [[b]]\n");
+    t.raw("b.md", "b\n");
+    let files: Vec<_> = ["a.md", "b.md"].map(|p| (p.to_string(), t.ix.stamp(p, &fs::metadata(t.v.root.join(p)).unwrap(), false))).into();
+    t.ix.load_all(&files, |docs| t.ix.save(docs)).unwrap(); // killed here
+    assert_eq!(t.ix.sync().unwrap(), 0, "nothing is read again");
+    assert_eq!(t.ix.backlinks("b.md").unwrap(), ["a.md"]);
+}
+
 fn setup() -> T {
     let dir = tempfile::tempdir().unwrap();
     let v = Vault::open(dir.path()).unwrap();

@@ -78,6 +78,7 @@
     } catch (e) {
       // How far an install got before failing differs by system, so nothing is claimed about it.
       said = /^(Close quick capture|Orbis was moved to )/.test(String(e)) ? String(e) : 'Couldn’t install the update. Try again later.'
+      if (said.startsWith('Orbis was moved to ')) ready = null // trying again can't work, and would hide where it is
     }
     busy = ''
     wait?.close()

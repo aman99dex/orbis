@@ -61,13 +61,43 @@ pub(crate) fn swap(tmp: &mut TempPath, abs: &Path, old: Option<&[u8]>, _data: &[
         Ok(Some(alone)) => {
             drop(alone);
             if windows::put(tmp, abs, folder.as_ref().and(ready.as_ref())).is_err() {
-                drop(folder); // nobody has the file open, so it is this that the disk doesn't take
+                drop(folder); // it may be this that the disk doesn't take
+                match look(abs, old, 0)? { // someone may have it open again, or have written to it
+                    Some(alone) => drop(alone),
+                    None => return Ok(Some(String::new())),
+                }
                 fs::rename(&*tmp, abs)?;
             }
             Ok(None)
         }
         Ok(None) => Ok(Some(String::new())),
         Err(_) => done.map(|()| None),
+    }
+}
+
+/// Moves the file or folder `a` to `b`. Another program may have made a file `b` since it was
+/// looked for: that one stays, and this fails.
+pub(crate) fn rename_new(a: &Path, b: &Path) -> io::Result<()> {
+    // Only letter case changes: `b` is `a` itself. And a folder is never put in the place of a file or a full folder.
+    if a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() || a.is_dir() {
+        return fs::rename(a, b);
+    }
+    #[cfg(windows)]
+    return windows::rename_new(a, b);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        match renameat_with(CWD, a, CWD, b, RenameFlags::NOREPLACE).map_err(io::Error::from) {
+            Err(e) if !matches!(e.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound) => {} // some disks can't; the plain way tells what is wrong
+            done => return done,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if b.symlink_metadata().is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        fs::rename(a, b)
     }
 }
 
@@ -78,6 +108,7 @@ mod windows {
     use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Wdk::Storage::FileSystem::{FILE_RENAME_INFORMATION, FileRenameInformation, FileRenameInformationEx, NtSetInformationFile};
     use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
     /// While this is open nobody can put a file into the folder by renaming; making, reading and writing files goes on.
     pub fn hold(dir: &Path) -> io::Result<fs::File> {
@@ -89,6 +120,17 @@ mod windows {
     pub fn is_at(file: &fs::File, path: &Path) -> io::Result<bool> {
         let there = same_file::Handle::from_file(open(path, 0x80)?); // FILE_READ_ATTRIBUTES: nothing scans it for viruses first
         Ok(there.ok().zip(same_file::Handle::from_file(file.try_clone()?).ok()).is_some_and(|(a, b)| a == b))
+    }
+
+    pub fn rename_new(a: &Path, b: &Path) -> io::Result<()> {
+        // Windows takes long paths only as `canonicalize` gives them.
+        let wide = |p: &Path| -> io::Result<Vec<u16>> {
+            let full = fs::canonicalize(p.parent().unwrap_or(p))?.join(p.file_name().unwrap_or_default());
+            Ok(full.as_os_str().encode_wide().chain([0]).collect())
+        };
+        let (a, b) = (wide(a)?, wide(b)?);
+        // SAFETY: both end in a zero and live until the call returns.
+        if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 0) } == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
     }
 
     pub fn open(path: &Path, access: u32) -> io::Result<fs::File> {
