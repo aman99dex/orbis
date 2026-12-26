@@ -247,6 +247,9 @@ Every file has a **card**: title, summary, tags, project, who wrote it, session.
 frontmatter; everything else in a sidecar JSON. Agents read cards first (10 results ≈ 1k tokens) and open
 full files only when needed. The writing agent supplies the summary, so Orbis needs no LLM of its own.
 
+If Orbis or the computer stops in the middle of a save, import or export, an unfinished `.orbis-tmp-…` file can
+stay behind. Orbis moves it to the recycle bin after a week, in case it holds text that was never saved.
+
 ## Develop
 
 ```

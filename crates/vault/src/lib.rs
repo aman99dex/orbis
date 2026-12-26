@@ -6,6 +6,7 @@ mod links;
 mod moving;
 mod swap;
 mod text;
+mod tidy;
 
 use std::fs;
 use std::io::{Read as _, Write as _};
@@ -21,6 +22,7 @@ use sha2::{Digest, Sha256};
 pub use find::{Changed, Find, Found, Listed, Outcome, Pick, Tag, Task, Unread, pattern, toggle_task};
 pub use links::{Reference, Renamed};
 pub use text::{default_title, extract_links, plain_text, slug, split_frontmatter};
+pub use tidy::{TEMP, tidy_exports};
 
 /// Frontmatter keys that make up the card; every other key is a property.
 pub const CARD_KEYS: [&str; 7] = ["title", "summary", "tags", "project", "links", "created_by", "session"];
@@ -115,8 +117,12 @@ impl Vault {
     /// Takes the folder's write lock, shared by every Orbis process. Hold it from reading a
     /// file to writing it back. Not reentrant: take it once, at the outermost operation.
     pub fn lock(&self) -> Result<Lock> {
+        self.lock_within(500)
+    }
+
+    fn lock_within(&self, tries: u32) -> Result<Lock> {
         let file = fs::File::options().create(true).truncate(false).write(true).open(self.own(self.root.join(META_DIR).join("lock"))?)?;
-        for _ in 0..500 {
+        for _ in 0..tries {
             match file.try_lock() {
                 Ok(()) => return Ok(Lock(Some(file))),
                 Err(fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(20)),
@@ -227,12 +233,24 @@ impl Vault {
     /// Calls `f` for every content file; hidden files and folders are skipped,
     /// and so are entries the OS won't let us stat.
     pub fn walk(&self, f: impl FnMut(String, fs::Metadata) -> Result<()>) -> Result<()> {
+        self.walk_all(f, |_| {}).map(drop)
+    }
+
+    /// `walk`; returns the temp files and folders it went past, for `tidy`.
+    pub fn walk_past(&self, f: impl FnMut(String, fs::Metadata) -> Result<()>) -> Result<Vec<PathBuf>> {
         self.walk_all(f, |_| {})
     }
 
-    /// `walk`, which tells `missed` of folders that couldn't be listed.
-    fn walk_all(&self, mut f: impl FnMut(String, fs::Metadata) -> Result<()>, mut missed: impl FnMut(String)) -> Result<()> {
-        for e in walkdir::WalkDir::new(&self.root).sort_by_file_name().into_iter().filter_entry(visible) {
+    /// `walk_past`, which tells `missed` of folders that couldn't be listed.
+    fn walk_all(&self, mut f: impl FnMut(String, fs::Metadata) -> Result<()>, mut missed: impl FnMut(String)) -> Result<Vec<PathBuf>> {
+        let mut temps = Vec::new();
+        let shown = |e: &walkdir::DirEntry| {
+            if tidy::is_temp(e.file_name()) {
+                temps.push(e.path().to_path_buf());
+            }
+            visible(e)
+        };
+        for e in walkdir::WalkDir::new(&self.root).sort_by_file_name().into_iter().filter_entry(shown) {
             let e = match e {
                 Ok(e) => e,
                 Err(e) => {
@@ -250,7 +268,7 @@ impl Vault {
                 f(self.rel(e.path())?, meta)?;
             }
         }
-        Ok(())
+        Ok(temps)
     }
 
     /// The card and, for text files, the body without frontmatter (capped at 256 KiB).
@@ -1082,7 +1100,7 @@ fn write_over(abs: &Path, old: Option<&[u8]>, data: &[u8], new: bool) -> Result<
         bail!("Can't save {name}: it is read-only");
     }
     let mut b = tempfile::Builder::new();
-    b.prefix(".orbis-tmp-");
+    b.prefix(TEMP);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

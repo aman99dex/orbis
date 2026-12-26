@@ -549,3 +549,23 @@ fn how_long() {
         println!("find {text}: {:?}, {} files, cut short: {}", t.elapsed(), found.files.len(), found.capped);
     }
 }
+
+/// Linux can't be told when a file was made.
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn opening_clears_away_what_a_killed_orbis_left() {
+    #[cfg(target_os = "macos")]
+    use std::os::macos::fs::FileTimesExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::FileTimesExt;
+    let t = setup();
+    t.raw("notes/a.md", "a");
+    let [old, fresh] = ["notes/.orbis-tmp-aB3xY9", "notes/.orbis-tmp-Zz81Qp"].map(|p| t.v.root.join(p));
+    for p in [&old, &fresh] {
+        fs::write(p, "typed").unwrap();
+    }
+    let then = SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60);
+    fs::File::options().write(true).open(&old).unwrap().set_times(fs::FileTimes::new().set_modified(then).set_created(then)).unwrap();
+    assert_eq!(t.sync().unwrap(), 1);
+    assert!(!old.exists() && fresh.exists());
+}

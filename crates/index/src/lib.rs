@@ -8,10 +8,10 @@ mod watch;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use orbis_vault::{Card, Find, Found, MAX_BODY, META_DIR, Properties, Reference, Vault, default_title, is_md, is_text, plain_text, split_ext, type_of};
@@ -69,6 +69,8 @@ pub struct Index {
     pub v: Vault,
     // ponytail: one connection per process; WAL + busy_timeout handle the GUI/MCP pair
     db: Mutex<Connection>,
+    /// Whether this process has cleared away what a killed one left in the folder.
+    tidied: AtomicBool,
 }
 
 /// Filters for search/list. Empty means "any".
@@ -130,7 +132,7 @@ impl Index {
     /// Opens (or creates) the cache at <vault>/.orbis/index.db.
     pub fn open(v: Vault) -> Result<Self> {
         let db = open_db(&v.root.join(META_DIR).join("index.db"))?;
-        Ok(Self { v, db: Mutex::new(db) })
+        Ok(Self { v, db: Mutex::new(db), tidied: AtomicBool::new(false) })
     }
 
     /// `Vault::find`, which opens only the code whose words here can match.
@@ -189,7 +191,7 @@ impl Index {
         let (mut changed, mut names) = (Vec::new(), Vec::new());
         // Asked once for each folder, not for every file: looking for links on the way is slow.
         let mut has_cards: HashMap<String, bool> = HashMap::new();
-        self.v.walk(|rel, meta| {
+        let temps = self.v.walk_past(|rel, meta| {
             let folder = folder_of(&rel);
             let cards = has_cards.get(folder).copied().unwrap_or_else(|| {
                 let found = self.v.has_sidecars(folder);
@@ -226,6 +228,10 @@ impl Index {
                 resolve_wikilinks(db)?;
                 Ok(db.pragma_update(None, "application_id", 0)?)
             })?;
+        }
+        // Last, so nobody waits for it.
+        if !self.tidied.swap(true, Ordering::Relaxed) {
+            self.v.tidy(temps, SystemTime::now());
         }
         Ok(n)
     }
